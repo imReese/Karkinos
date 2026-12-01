@@ -354,12 +354,13 @@ def _build_strategy_gate(strategy_fp: str) -> dict[str, Any]:
 def _patch_persistence_modules(
     monkeypatch: pytest.MonkeyPatch, target_sh: datetime
 ) -> None:
+    import account_truth.broker_evidence as broker_ev_mod
     import server.db as db_mod
     import server.persistence.connection as conn_mod
     import server.persistence.event_log as ev_log_mod
 
     fixed_dt = _fixed_datetime_type(lambda fixed=target_sh: fixed)
-    for module in (db_mod, conn_mod, ev_log_mod):
+    for module in (broker_ev_mod, db_mod, conn_mod, ev_log_mod):
         monkeypatch.setattr(module, "datetime", fixed_dt)
 
 
@@ -579,45 +580,39 @@ def _setup_environment(
     symbols = _freeze_market(store, market_dates)
 
     # Ledger holdings matching reconciled broker statement (cash=190_000, 600001*500, 018125*1000)
-    db.insert_ledger_entry_sync(
-        entry_type="cash_deposit",
-        timestamp="2026-11-20T08:30:00+08:00",
-        amount=196_753.30,
-        asset_class="cash",
-        source_ref="deposit-initial",
-    )
-    db.insert_ledger_entry_sync(
-        entry_type="trade_buy",
-        timestamp="2026-11-20T10:00:00+08:00",
-        amount=5_000.0,
-        symbol="600001",
-        direction="buy",
-        quantity=500.0,
-        price=10.0,
-        fee_breakdown_json=json.dumps({"commission": 0.0, "total_fee": 0.0}),
-        asset_class="stock",
-        source_ref="seed-600001",
-    )
-    db.insert_ledger_entry_sync(
-        entry_type="trade_buy",
-        timestamp="2026-11-20T10:05:00+08:00",
-        amount=1_753.30,
-        symbol="018125",
-        direction="buy",
-        quantity=1_000.0,
-        price=1.7533,
-        fee_breakdown_json=json.dumps({"commission": 0.0, "total_fee": 0.0}),
-        asset_class="open_end_fund",
-        source_ref="seed-018125",
-    )
-    import_run_id = _seed_reconciled_statement(
-        db,
-        cash_balance=190_000.0,
-        stock_qty=500.0,
-        stock_px=10.0,
-        fund_qty=1_000.0,
-        fund_px=1.7533,
-    )
+    with monkeypatch.context() as scoped:
+        _patch_persistence_modules(scoped, datetime(2026, 11, 20, 10, 6, tzinfo=_SH))
+        db.insert_ledger_entry_sync(
+            entry_type="cash_deposit",
+            timestamp="2026-11-20T08:30:00+08:00",
+            amount=196_753.30,
+            asset_class="cash",
+            source_ref="deposit-initial",
+        )
+        db.insert_ledger_entry_sync(
+            entry_type="trade_buy",
+            timestamp="2026-11-20T10:00:00+08:00",
+            amount=5_000.0,
+            symbol="600001",
+            direction="buy",
+            quantity=500.0,
+            price=10.0,
+            fee_breakdown_json=json.dumps({"commission": 0.0, "total_fee": 0.0}),
+            asset_class="stock",
+            source_ref="seed-600001",
+        )
+        db.insert_ledger_entry_sync(
+            entry_type="trade_buy",
+            timestamp="2026-11-20T10:05:00+08:00",
+            amount=1_753.30,
+            symbol="018125",
+            direction="buy",
+            quantity=1_000.0,
+            price=1.7533,
+            fee_breakdown_json=json.dumps({"commission": 0.0, "total_fee": 0.0}),
+            asset_class="open_end_fund",
+            source_ref="seed-018125",
+        )
 
     # 1) 2026-11-25 confirmed NAV published before the 2026-11-26 09:30 estimate incident
     if with_unresolved_incident:
@@ -672,6 +667,22 @@ def _setup_environment(
         )
     else:
         incident_ref = None
+
+    friday_import_time = datetime(2026, 11, 27, 8, 50, tzinfo=_SH)
+    with monkeypatch.context() as scoped:
+        _patch_persistence_modules(scoped, friday_import_time)
+        import_run_id = _seed_reconciled_statement(
+            db,
+            cash_balance=190_000.0,
+            stock_qty=500.0,
+            stock_px=10.0,
+            fund_qty=1_000.0,
+            fund_px=1.7533,
+        )
+
+    imported = BrokerEvidenceRepository(db.path).get_import_run(import_run_id)
+    assert imported is not None
+    assert datetime.fromisoformat(imported.created_at) == friday_import_time
 
     _patch_clocks(monkeypatch, current_clock)
 
