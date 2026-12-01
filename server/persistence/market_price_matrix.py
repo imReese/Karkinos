@@ -15,8 +15,7 @@ from server.contracts.quote_ingestion import (
 )
 from server.persistence.connection import connect_sqlite
 from server.persistence.financial_fact_event_payloads import (
-    sql_utc_ms_cutoff_bound,
-    sql_utc_timestamp_ms_expr,
+    register_quote_timestamp_sql,
 )
 
 _MAX_IDENTITIES_PER_QUERY = 400
@@ -104,7 +103,9 @@ def read_historical_price_matrix(
     if symbol_batch_size <= 0 or symbol_batch_size > _MAX_IDENTITIES_PER_QUERY:
         raise ValueError("historical price matrix identity batch size is invalid")
     as_of_utc = normalize_as_of_utc(as_of)
-    as_of_utc_ms = None if as_of_utc is None else sql_utc_ms_cutoff_bound(as_of_utc)
+    as_of_utc_key = (
+        None if as_of_utc is None else as_of_utc.isoformat(timespec="microseconds")
+    )
 
     matrix: dict[InstrumentKey, list[dict[str, Any]]] = {}
     meta_database_path = app_database_path.parent / "meta.db"
@@ -124,7 +125,7 @@ def read_historical_price_matrix(
                 instrument_keys=None,
                 start_date=start_date,
                 end_date=end_date,
-                as_of_utc_ms=as_of_utc_ms,
+                as_of_utc_key=as_of_utc_key,
             )
             grouped_rows: dict[InstrumentKey, list[dict[str, Any]]] = {}
             for row in rows:
@@ -157,7 +158,7 @@ def read_historical_price_matrix(
             instrument_keys=chunk,
             start_date=start_date,
             end_date=end_date,
-            as_of_utc_ms=as_of_utc_ms,
+            as_of_utc_key=as_of_utc_key,
         )
         grouped_rows = {}
         for row in rows:
@@ -232,12 +233,14 @@ def _read_chunk(
     instrument_keys: list[InstrumentKey] | None,
     start_date: str,
     end_date: str,
-    as_of_utc_ms: str | None = None,
+    as_of_utc_key: str | None = None,
 ) -> list[tuple[Any, ...]]:
     if not app_database_path.is_file():
         return []
     uri = _read_only_uri(app_database_path)
     with connect_sqlite(uri, uri_attachments=True, timeout=1.0) as connection:
+        if as_of_utc_key is not None:
+            register_quote_timestamp_sql(connection)
         bars_table: str | None = None
         bar_columns: set[str] = set()
         if meta_database_path.is_file():
@@ -269,7 +272,7 @@ def _read_chunk(
             include_daily_closes=include_daily_closes,
             include_quotes=bool(quote_columns),
             quote_columns=quote_columns,
-            as_of_utc_ms=as_of_utc_ms,
+            as_of_utc_key=as_of_utc_key,
         )
         params: list[object] = []
         if symbols is not None:
@@ -310,7 +313,7 @@ def _matrix_sql(
     include_daily_closes: bool,
     include_quotes: bool,
     quote_columns: set[str],
-    as_of_utc_ms: str | None = None,
+    as_of_utc_key: str | None = None,
 ) -> tuple[str, list[object]]:
     ctes: list[str] = []
     cte_params: list[object] = []
@@ -332,25 +335,29 @@ def _matrix_sql(
         bar_captured = "bars.updated_at" if has_updated_at else "NULL"
         bar_as_of_main = ""
         bar_as_of_prior = ""
-        if as_of_utc_ms is not None:
+        if as_of_utc_key is not None:
             if has_updated_at:
                 bar_as_of_prior = (
-                    f"\n              AND (prior.updated_at IS NULL OR trim(prior.updated_at) = '' "
-                    f"OR {sql_utc_timestamp_ms_expr('prior.updated_at')} <= ?)"
-                    f"\n              AND {sql_utc_timestamp_ms_expr('prior.timestamp')} <= ?"
+                    "\n              AND (prior.updated_at IS NULL OR trim(prior.updated_at) = '' "
+                    "OR quote_timestamp_utc(prior.updated_at) <= ?)"
+                    "\n              AND quote_timestamp_utc(prior.timestamp) <= ?"
                 )
                 bar_as_of_main = (
-                    f"\n              AND (bars.updated_at IS NULL OR trim(bars.updated_at) = '' "
-                    f"OR {sql_utc_timestamp_ms_expr('bars.updated_at')} <= ?)"
-                    f"\n              AND {sql_utc_timestamp_ms_expr('bars.timestamp')} <= ?"
+                    "\n              AND (bars.updated_at IS NULL OR trim(bars.updated_at) = '' "
+                    "OR quote_timestamp_utc(bars.updated_at) <= ?)"
+                    "\n              AND quote_timestamp_utc(bars.timestamp) <= ?"
                 )
-                cte_params.extend([as_of_utc_ms, as_of_utc_ms])
-                arm_params.extend([as_of_utc_ms, as_of_utc_ms])
+                cte_params.extend([as_of_utc_key, as_of_utc_key])
+                arm_params.extend([as_of_utc_key, as_of_utc_key])
             else:
-                bar_as_of_prior = f"\n              AND {sql_utc_timestamp_ms_expr('prior.timestamp')} <= ?"
-                bar_as_of_main = f"\n              AND {sql_utc_timestamp_ms_expr('bars.timestamp')} <= ?"
-                cte_params.append(as_of_utc_ms)
-                arm_params.append(as_of_utc_ms)
+                bar_as_of_prior = (
+                    "\n              AND quote_timestamp_utc(prior.timestamp) <= ?"
+                )
+                bar_as_of_main = (
+                    "\n              AND quote_timestamp_utc(bars.timestamp) <= ?"
+                )
+                cte_params.append(as_of_utc_key)
+                arm_params.append(as_of_utc_key)
         ctes.append(f"""
             prior_bar_cutoffs AS (
                 SELECT
@@ -413,19 +420,15 @@ def _matrix_sql(
         )
         close_as_of_prior = ""
         close_as_of_main = ""
-        if as_of_utc_ms is not None:
+        if as_of_utc_key is not None:
             close_as_of_prior = (
-                f"\n              AND prior.captured_at IS NOT NULL "
-                f"AND trim(prior.captured_at) != '' "
-                f"AND {sql_utc_timestamp_ms_expr('prior.captured_at')} <= ?"
+                "\n              AND quote_timestamp_utc(prior.captured_at) <= ?"
             )
             close_as_of_main = (
-                f"\n              AND closes.captured_at IS NOT NULL "
-                f"AND trim(closes.captured_at) != '' "
-                f"AND {sql_utc_timestamp_ms_expr('closes.captured_at')} <= ?"
+                "\n              AND quote_timestamp_utc(closes.captured_at) <= ?"
             )
-            cte_params.append(as_of_utc_ms)
-            arm_params.append(as_of_utc_ms)
+            cte_params.append(as_of_utc_key)
+            arm_params.append(as_of_utc_key)
         ctes.append(f"""
             prior_close_cutoffs AS (
                 SELECT
@@ -513,19 +516,15 @@ def _matrix_sql(
         created_col = "quotes.created_at" if "created_at" in quote_columns else "NULL"
         quote_as_of_prior = ""
         quote_as_of_main = ""
-        if as_of_utc_ms is not None and "created_at" in quote_columns:
+        if as_of_utc_key is not None and "created_at" in quote_columns:
             quote_as_of_prior = (
-                f"\n              AND prior.created_at IS NOT NULL "
-                f"AND trim(prior.created_at) != '' "
-                f"AND {sql_utc_timestamp_ms_expr('prior.created_at')} <= ?"
+                "\n              AND quote_timestamp_utc(prior.created_at) <= ?"
             )
             quote_as_of_main = (
-                f"\n              AND quotes.created_at IS NOT NULL "
-                f"AND trim(quotes.created_at) != '' "
-                f"AND {sql_utc_timestamp_ms_expr('quotes.created_at')} <= ?"
+                "\n              AND quote_timestamp_utc(quotes.created_at) <= ?"
             )
-            cte_params.append(as_of_utc_ms)
-            arm_params.append(as_of_utc_ms)
+            cte_params.append(as_of_utc_key)
+            arm_params.append(as_of_utc_key)
         type_join = (
             ""
             if is_symbol_query

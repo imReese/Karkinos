@@ -203,6 +203,55 @@ def test_as_of_exact_boundary_and_subsecond_isolation(tmp_path) -> None:
     assert before_exact is None
 
 
+@pytest.mark.parametrize("legacy_null_instant", [False, True])
+@pytest.mark.parametrize("cutoff_microsecond", [500_000, 500_123])
+def test_submillisecond_later_captures_cannot_displace_visible_quote(
+    tmp_path, legacy_null_instant, cutoff_microsecond
+) -> None:
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    cutoff = datetime(2026, 11, 27, 9, 45, 0, cutoff_microsecond, tzinfo=_SH)
+
+    def insert(event_time: datetime, capture_time: str, price: float) -> None:
+        _insert_quote_row(
+            db,
+            symbol="601985",
+            asset_class="stock",
+            instrument_type="stock",
+            price=price,
+            timestamp=event_time.isoformat(),
+            created_at=capture_time,
+            quote_source="tencent_realtime_quote",
+        )
+        if legacy_null_instant:
+            with sqlite3.connect(db.path) as conn:
+                conn.execute("UPDATE quote_snapshots SET quote_instant_utc = NULL")
+
+    def lookup(as_of: datetime) -> dict | None:
+        return db.get_latest_quote_before_date_sync(
+            "601985", "2026-11-28", instrument_type="stock", as_of=as_of
+        )
+
+    insert(cutoff - timedelta(seconds=2), cutoff.isoformat(), 9.83)
+    visible = lookup(cutoff)
+    assert visible is not None and visible["price"] == pytest.approx(9.83)
+    assert lookup(cutoff - timedelta(microseconds=1)) is None
+
+    # Market times are already visible, but their actual capture times are not.
+    # Mix historical naive Shanghai and aware UTC timestamps in the same ms.
+    for offset in range(1, 41):
+        captured = cutoff + timedelta(microseconds=offset)
+        capture_time = (
+            captured.replace(tzinfo=None).isoformat()
+            if offset % 2
+            else captured.astimezone(ZoneInfo("UTC")).isoformat()
+        )
+        insert(cutoff - timedelta(microseconds=40 - offset), capture_time, 10.0)
+
+    assert lookup(cutoff) == visible
+    assert lookup(cutoff - timedelta(microseconds=1)) is None
+
+
 def test_as_of_handles_historical_timezone_naive_timestamps(tmp_path) -> None:
     """Historical naive created_at/timestamp strings use Asia/Shanghai wall clock."""
     db = AppDatabase(tmp_path / "app.db")

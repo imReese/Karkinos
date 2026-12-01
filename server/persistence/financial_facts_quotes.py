@@ -21,8 +21,7 @@ from server.persistence.financial_fact_event_payloads import (
     latest_quote_event_payload,
     quote_instant_storage_key,
     quote_observation_rank,
-    sql_utc_ms_cutoff_bound,
-    sql_utc_timestamp_ms_expr,
+    register_quote_timestamp_sql,
 )
 from server.persistence.market_bar_facts import (
     get_latest_market_bar_before_date,
@@ -894,9 +893,7 @@ def _quote_before_date_branch(
     symbol: str,
     instant_upper_bound: str,
     nav_bound: str,
-    trade_date_ms_bound: str,
     as_of_utc_key: str | None,
-    as_of_ms_bound: str | None,
     published_fund_only: bool,
     null_instant: bool,
 ) -> tuple[str, list[object]]:
@@ -919,13 +916,13 @@ def _quote_before_date_branch(
     )
     if null_instant:
         where_parts.append("quote_instant_utc IS NULL")
-        ts_expr = sql_utc_timestamp_ms_expr("timestamp")
+        ts_expr = "quote_timestamp_utc(timestamp)"
         if resolved_type == "open_end_fund":
             where_parts.append(f"(({ts_expr} < ?) OR ({nav_date_before}))")
-            params.extend((trade_date_ms_bound, nav_bound))
+            params.extend((instant_upper_bound, nav_bound))
         else:
             where_parts.append(f"{ts_expr} < ?")
-            params.append(trade_date_ms_bound)
+            params.append(instant_upper_bound)
     else:
         where_parts.append("quote_instant_utc IS NOT NULL")
         if resolved_type == "open_end_fund":
@@ -935,18 +932,15 @@ def _quote_before_date_branch(
             where_parts.append("quote_instant_utc < ?")
             params.append(instant_upper_bound)
 
-    if as_of_utc_key is not None and as_of_ms_bound is not None:
-        where_parts.append(
-            f"created_at IS NOT NULL AND trim(created_at) != '' "
-            f"AND {sql_utc_timestamp_ms_expr('created_at')} <= ?"
-        )
-        params.append(as_of_ms_bound)
+    if as_of_utc_key is not None:
+        where_parts.append("quote_timestamp_utc(created_at) <= ?")
+        params.append(as_of_utc_key)
         if null_instant:
             where_parts.append(
-                f"(timestamp IS NULL OR trim(timestamp) = '' "
-                f"OR {sql_utc_timestamp_ms_expr('timestamp')} <= ?)"
+                "(timestamp IS NULL OR trim(timestamp) = '' "
+                "OR quote_timestamp_utc(timestamp) <= ?)"
             )
-            params.append(as_of_ms_bound)
+            params.append(as_of_utc_key)
         else:
             where_parts.append("quote_instant_utc <= ?")
             params.append(as_of_utc_key)
@@ -987,15 +981,11 @@ def read_latest_quote_before_date_on_connection(
     resolved_type, _ = _canonical_quote_identity(instrument_type)
     nav_bound = str(trade_date or "").strip()[:10]
     instant_upper_bound = quote_instant_storage_key(f"{nav_bound}T00:00:00+08:00")
-    trade_date_utc = datetime.fromisoformat(instant_upper_bound)
-    trade_date_ms_bound = (
-        f"{trade_date_utc:%Y-%m-%d %H:%M:%S}.{trade_date_utc.microsecond // 1000:03d}"
-    )
     as_of_utc = normalize_as_of_utc(as_of)
     as_of_utc_key = (
         None if as_of_utc is None else as_of_utc.isoformat(timespec="microseconds")
     )
-    as_of_ms_bound = None if as_of_utc is None else sql_utc_ms_cutoff_bound(as_of_utc)
+    register_quote_timestamp_sql(conn)
 
     branches = [False]
     if resolved_type == "open_end_fund":
@@ -1010,9 +1000,7 @@ def read_latest_quote_before_date_on_connection(
                 symbol=symbol,
                 instant_upper_bound=instant_upper_bound,
                 nav_bound=nav_bound,
-                trade_date_ms_bound=trade_date_ms_bound,
                 as_of_utc_key=as_of_utc_key,
-                as_of_ms_bound=as_of_ms_bound,
                 published_fund_only=published_fund_only,
                 null_instant=null_instant,
             )

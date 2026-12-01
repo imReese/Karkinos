@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from core.types import InstrumentKey, InstrumentType
 from server.db import AppDatabase
@@ -144,3 +148,70 @@ def test_market_price_matrix_separates_etf_from_legacy_open_end_fund(tmp_path) -
     assert matrix[keys[0]][0]["instrument_type"] == "etf"
     assert matrix[keys[1]][0]["price"] == 1.25
     assert matrix[keys[1]][0]["instrument_type"] == "open_end_fund"
+
+
+@pytest.mark.parametrize("source", ["quote", "close", "bar"])
+def test_matrix_prior_date_uses_only_microsecond_visible_captures(
+    tmp_path, source
+) -> None:
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    cutoff = datetime(2026, 8, 27, 9, 45, 0, 500_000, tzinfo=ZoneInfo("Asia/Shanghai"))
+    rows = [
+        ("2026-08-25", 10.0, cutoff.isoformat()),
+        ("2026-08-26", 11.0, (cutoff + timedelta(microseconds=1)).isoformat()),
+    ]
+    if source == "quote":
+        with sqlite3.connect(db.path) as conn:
+            conn.executemany(
+                """INSERT INTO quote_snapshots (
+                    symbol, asset_class, instrument_type, price, timestamp,
+                    created_at, quote_source, quote_status, identity_provenance
+                ) VALUES ('600001', 'stock', 'stock', ?, ?, ?, 'fixture', 'live',
+                          'explicit_canonical')""",
+                [
+                    (price, f"{day}T15:00:00+08:00", captured)
+                    for day, price, captured in rows
+                ],
+            )
+    elif source == "close":
+        with sqlite3.connect(db.path) as conn:
+            conn.executemany(
+                """INSERT INTO daily_close_snapshots_v2 (
+                    symbol, instrument_type, trade_date, close_price, source,
+                    captured_at, identity_provenance
+                ) VALUES ('600001', 'stock', ?, ?, 'fixture', ?, 'explicit_canonical')""",
+                rows,
+            )
+    else:
+        with sqlite3.connect(tmp_path / "meta.db") as conn:
+            conn.execute("""CREATE TABLE market_bars (
+                symbol TEXT, instrument_type TEXT, frequency TEXT, timestamp TEXT,
+                close REAL, identity_provenance TEXT, updated_at TEXT
+            )""")
+            conn.executemany(
+                """INSERT INTO market_bars VALUES (
+                    '600001', 'stock', '1d', ?, ?, 'explicit_canonical', ?
+                )""",
+                [
+                    (f"{day}T15:00:00+08:00", price, captured)
+                    for day, price, captured in rows
+                ],
+            )
+    key = InstrumentKey("600001", InstrumentType.STOCK)
+
+    def history(as_of: datetime) -> list[dict]:
+        return db.get_historical_price_matrix_sync(
+            instrument_keys=[key],
+            start_date="2026-08-27",
+            end_date="2026-08-27",
+            as_of=as_of,
+        ).get(key, [])
+
+    assert [(r["trade_date"], r["price"]) for r in history(cutoff)] == [
+        ("2026-08-25", 10.0)
+    ]
+    assert [
+        (r["trade_date"], r["price"])
+        for r in history(cutoff + timedelta(microseconds=1))
+    ] == [("2026-08-26", 11.0)]
