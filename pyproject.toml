@@ -13,7 +13,7 @@ dependencies = [
     "akshare>=1.18.97",
     "tushare>=1.4.29",
     "tdxaidata==1.0.2",
-    "pandas>=3.1.1",
+    "pandas>=3.1.2",
     "numpy>=2.5.5",
     "pyarrow>=26.0.1",
     "httpx>=0.29.0",
