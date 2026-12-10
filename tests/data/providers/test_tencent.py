@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
+import pandas as pd
 import pytest
 
 from core.types import AssetClass, BarFrequency, Symbol
@@ -14,6 +16,7 @@ from data.providers.tencent import (
     fetch_tencent_realtime_quote,
     resolve_tencent_market_prefix,
 )
+from data.store import DataStore
 
 
 def test_resolve_tencent_market_prefix() -> None:
@@ -133,6 +136,31 @@ def test_tencent_source_interface() -> None:
     assert quote is not None
     assert quote["price"] == 8.85
     assert quote["provider_name"] == "tencent"
+
+
+def test_tencent_daily_bars_append_to_session_date_cache(tmp_path) -> None:
+    source = TencentSource()
+    store = DataStore(tmp_path)
+    symbol = Symbol("600001")
+    store.save_bars(
+        symbol,
+        BarFrequency.DAILY,
+        pd.DataFrame({"timestamp": pd.to_datetime(["2026-09-01"]), "close": [10.0]}),
+        instrument_type="stock",
+    )
+    incoming = pd.DataFrame(
+        {"date": ["2026-09-01", "2026-09-02"], "close": [10.0, 11.0]}
+    )
+    with patch("akshare.stock_zh_a_hist_tx", return_value=incoming):
+        bars = source.fetch_bars(symbol, datetime(2026, 9, 1), datetime(2026, 9, 2))
+    store.append_bars(symbol, BarFrequency.DAILY, bars, instrument_type="stock")
+    loaded = store.load_bars(symbol, BarFrequency.DAILY, instrument_type="stock")
+    assert loaded is not None
+    assert (
+        loaded["timestamp"].tolist()
+        == pd.to_datetime(["2026-09-01", "2026-09-02"]).tolist()
+    )
+    assert loaded["close"].tolist() == [10.0, 11.0]
 
 
 def test_tencent_daily_bar_provider_descriptor() -> None:

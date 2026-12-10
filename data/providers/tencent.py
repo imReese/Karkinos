@@ -799,9 +799,10 @@ class TencentSource(DataSource):
             "amount": "amount",
         }
         df = df.rename(columns=col_map)
-        df["timestamp"] = pd.to_datetime(df["timestamp"]).dt.tz_localize(
-            _CHINA_MARKET_TZ
-        )
+        # This API returns trading dates, not intraday observation instants.
+        # Match the legacy daily-bar store's Shanghai session-date convention
+        # instead of mixing aware timestamps into its date-keyed cache.
+        df["timestamp"] = pd.to_datetime(df["timestamp"]).dt.normalize()
         return df.reset_index(drop=True)
 
     def fetch_ticks(
