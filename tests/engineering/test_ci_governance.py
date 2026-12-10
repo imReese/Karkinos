@@ -61,15 +61,15 @@ def test_trading_safety_always_contributes_to_promotion_gate() -> None:
     suite_lists = [
         json.loads(value) for value in re.findall(r"backend_suites='([^']+)'", plan)
     ]
-    assert suite_lists == [
+    assert [[entry["suite"] for entry in suites] for suites in suite_lists] == [
         [
-            "ordinary-1",
-            "ordinary-2",
-            "ordinary-3",
-            "ordinary-4",
+            "backend-1",
+            "backend-2",
+            "backend-3",
+            "backend-4",
             "database-format",
             "trading-safety",
-            "product-smoke",
+            "python-product-smoke",
         ],
         ["scripts", "database-format", "trading-safety"],
     ]
@@ -77,7 +77,7 @@ def test_trading_safety_always_contributes_to_promotion_gate() -> None:
         "trading-safety)" in suite_step["run"]
         and "-m trading_safety" in suite_step["run"]
     )
-    coverage_id, coverage = _named_job(config, "Python coverage")
+    coverage_id, coverage = _named_job(config, "Combined Python coverage")
     _, gate = _named_job(config, "Promotion Gate")
     assert gate["if"] == "${{ always() }}"
     assert python_id in gate["needs"]

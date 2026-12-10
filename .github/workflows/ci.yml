@@ -66,10 +66,23 @@ jobs:
             has_backend_changes="true"
           fi
           if [[ "${has_backend_changes}" == "true" ]]; then
-            backend_suites='["ordinary-1","ordinary-2","ordinary-3","ordinary-4","database-format","trading-safety","product-smoke"]'
+            backend_suites='[
+              {"suite":"backend-1","label":"Backend tests (1/4)"},
+              {"suite":"backend-2","label":"Backend tests (2/4)"},
+              {"suite":"backend-3","label":"Backend tests (3/4)"},
+              {"suite":"backend-4","label":"Backend tests (4/4)"},
+              {"suite":"database-format","label":"Database format conformance"},
+              {"suite":"trading-safety","label":"Trading safety invariants"},
+              {"suite":"python-product-smoke","label":"Python product smoke"}
+            ]'
           else
-            backend_suites='["scripts","database-format","trading-safety"]'
+            backend_suites='[
+              {"suite":"scripts","label":"Script tests"},
+              {"suite":"database-format","label":"Database format conformance"},
+              {"suite":"trading-safety","label":"Trading safety invariants"}
+            ]'
           fi
+          backend_suites="$(jq -c . <<< "${backend_suites}")"
           {
             echo "base_sha=${base_sha}"
             echo "incoming_base_sha=${incoming_base}"
@@ -189,14 +202,14 @@ jobs:
         run: docker run --rm -v "${GITHUB_WORKSPACE}:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f detect --source /repo --no-git --redact --verbose
 
   backend:
-    name: Python tests (${{ matrix.suite }})
+    name: ${{ matrix.label }}
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(needs.plan.outputs.backend_suites) }}
+        include: ${{ fromJSON(needs.plan.outputs.backend_suites) }}
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -224,9 +237,9 @@ jobs:
           parallel=(-n auto --dist loadfile --max-worker-restart=0)
           measured=(--durations=20 --cov --cov-report= --cov-fail-under=0)
           case "${SUITE}" in
-            ordinary-[1-4])
+            backend-[1-4])
               uv run --locked python -m pytest "${parallel[@]}" \
-                --ci-shard "${SUITE#ordinary-}/4" \
+                --ci-shard "${SUITE#backend-}/4" \
                 -m "not trading_safety and not product_smoke and not database_format" \
                 "${measured[@]}"
               ;;
@@ -239,7 +252,7 @@ jobs:
             trading-safety)
               uv run --locked python -m pytest "${parallel[@]}" -m trading_safety "${measured[@]}"
               ;;
-            product-smoke)
+            python-product-smoke)
               uv run --locked python -m pytest "${parallel[@]}" -m product_smoke -vv "${measured[@]}"
               ;;
             *) echo "Unknown Python suite: ${SUITE}" >&2; exit 1 ;;
@@ -257,7 +270,7 @@ jobs:
           retention-days: 7
 
   python-coverage:
-    name: Python coverage
+    name: Combined Python coverage
     needs: [plan, backend]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -301,7 +314,7 @@ jobs:
           from pathlib import Path
 
           root = Path("reports/ci/coverage-parts")
-          expected = {f"coverage-{suite}" for suite in json.loads(os.environ["EXPECTED_SUITES"])}
+          expected = {f"coverage-{entry['suite']}" for entry in json.loads(os.environ["EXPECTED_SUITES"])}
           entries = list(root.iterdir())
           if {entry.name for entry in entries} != expected or any(
               not entry.is_file() or entry.stat().st_size == 0 for entry in entries
@@ -338,7 +351,7 @@ jobs:
       - run: npm --prefix web run test
 
   product-smoke:
-    name: Product smoke
+    name: Browser product smoke
     needs: [plan, python-quality, repository-integrity, secret-scan]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
