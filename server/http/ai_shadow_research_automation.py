@@ -251,7 +251,7 @@ def create_router(
         state = get_app_state()
         if state.db is None:
             raise HTTPException(status_code=503, detail="Database is not initialized")
-        return build_read_service(state).status()
+        return await asyncio.to_thread(lambda: build_read_service(state).status())
 
     @router.get("/shadow-automation/readiness")
     async def get_shadow_research_readiness() -> dict[str, Any]:
@@ -260,7 +260,9 @@ def create_router(
         state = get_app_state()
         if state.db is None:
             raise HTTPException(status_code=503, detail="Database is not initialized")
-        return build_read_service(state).readiness_status()
+        return await asyncio.to_thread(
+            lambda: build_read_service(state).readiness_status()
+        )
 
     @router.get("/shadow-automation/worker-jobs")
     async def get_shadow_research_worker_jobs() -> dict[str, Any]:

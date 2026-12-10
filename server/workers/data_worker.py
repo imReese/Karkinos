@@ -616,7 +616,9 @@ async def _execute_daily_market_job(
             if is_release_activation_guarded():
                 raise WorkerExecutionAborted("release_activation_started")
             try:
-                store.heartbeat(job.lease, now=datetime.now(timezone.utc))
+                await asyncio.to_thread(
+                    store.heartbeat, job.lease, now=datetime.now(timezone.utc)
+                )
             except Exception as exc:
                 raise WorkerExecutionAborted(f"{label}_job_lease_lost") from exc
 
@@ -1132,7 +1134,27 @@ async def run_data_worker(config) -> None:
                     await execute_market_job(market_job)
             await asyncio.sleep(5)
 
+    async def consume_with_lock_retry():
+        while True:
+            try:
+                await consume()
+                return
+            except sqlite3.OperationalError as exc:
+                if (
+                    "database is locked" not in str(exc).lower()
+                    and "database table is locked" not in str(exc).lower()
+                ):
+                    raise
+                # SQLite rolls back the rejected queue transaction. Restart the
+                # scheduling pass with a fresh clock, not the entire worker.
+                # An uncertain running provider thread still raises
+                # WorkerExecutionAborted and must terminate the worker.
+                logger.warning("Data worker queue temporarily locked; retrying")
+                await asyncio.sleep(5)
+
     try:
-        await run_with_presence(controls, "data_worker_heartbeat", owner, consume())
+        await run_with_presence(
+            controls, "data_worker_heartbeat", owner, consume_with_lock_retry()
+        )
     finally:
         preparation_stop.set()

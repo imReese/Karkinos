@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
+import threading
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
@@ -335,44 +337,62 @@ class AiShadowResearchWorker:
         if remaining <= 0:
             raise TimeoutError("research_worker_job_deadline_elapsed")
         runner_task = asyncio.create_task(runner.run_once())
-        heartbeat_task = asyncio.create_task(
-            self._heartbeat(
-                job_id=job_id,
-                lease_generation=lease_generation,
-                runner_task=runner_task,
-            )
-        )
-        try:
-            return await asyncio.wait_for(runner_task, timeout=remaining)
-        finally:
-            heartbeat_task.cancel()
-            try:
-                await heartbeat_task
-            except asyncio.CancelledError:
-                pass
+        # Dataset verification and local research are allowed to perform
+        # synchronous work. Their event loop must not own the lease's clock.
+        stopped = threading.Event()
+        lease_errors: list[Exception] = []
+        loop = asyncio.get_running_loop()
 
-    async def _heartbeat(
-        self,
-        *,
-        job_id: str,
-        lease_generation: int,
-        runner_task: asyncio.Task[dict[str, Any]],
-    ) -> None:
-        while True:
-            await asyncio.sleep(self._heartbeat_seconds)
-            renewed = await asyncio.to_thread(
-                self._store.renew_lease,
-                job_id=job_id,
-                lease_owner=self._lease_owner,
-                lease_generation=lease_generation,
-                renewed_at=self._now(),
-                lease_seconds=self._lease_seconds,
-            )
-            if not renewed:
-                runner_task.cancel()
+        def heartbeat() -> None:
+            interval = self._heartbeat_seconds
+            while not stopped.wait(interval):
+                try:
+                    renewed = self._store.renew_lease(
+                        job_id=job_id,
+                        lease_owner=self._lease_owner,
+                        lease_generation=lease_generation,
+                        renewed_at=self._now(),
+                        lease_seconds=self._lease_seconds,
+                    )
+                    if not renewed:
+                        raise AiShadowResearchWorkerLeaseLost(
+                            "research_worker_lease_renewal_failed"
+                        )
+                    interval = self._heartbeat_seconds
+                except Exception as exc:
+                    if (
+                        isinstance(exc, sqlite3.OperationalError)
+                        and "locked" in str(exc).lower()
+                    ):
+                        # A transient writer conflict is not a lease transfer.
+                        # The store checks the original generation and expiry
+                        # again with a fresh clock at the next renewal.
+                        interval = min(1, self._heartbeat_seconds)
+                        continue
+                    lease_errors.append(exc)
+                    loop.call_soon_threadsafe(runner_task.cancel)
+                    return
+
+        keeper = threading.Thread(
+            target=heartbeat, name="shadow-research-lease", daemon=True
+        )
+        keeper.start()
+        try:
+            result = await asyncio.wait_for(runner_task, timeout=remaining)
+        except asyncio.CancelledError:
+            if lease_errors:
                 raise AiShadowResearchWorkerLeaseLost(
                     "research_worker_lease_renewal_failed"
-                )
+                ) from lease_errors[0]
+            raise
+        finally:
+            stopped.set()
+            await asyncio.to_thread(keeper.join)
+        if lease_errors:
+            raise AiShadowResearchWorkerLeaseLost(
+                "research_worker_lease_renewal_failed"
+            ) from lease_errors[0]
+        return result
 
     def _build_external_service(
         self, execution_fence: ProviderExecutionFence

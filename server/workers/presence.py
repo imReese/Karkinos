@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sqlite3
 from datetime import datetime, timezone
 
 
@@ -22,7 +23,18 @@ async def run_with_presence(controls, key: str, owner: str, work) -> None:
 
     async def heartbeat():
         while True:
-            write("ready")
+            try:
+                write("ready")
+            except sqlite3.OperationalError as exc:
+                if (
+                    "database is locked" not in str(exc).lower()
+                    and "database table is locked" not in str(exc).lower()
+                ):
+                    raise
+                # A blocked heartbeat is not a successful readiness observation.
+                # Retry the write without cancelling otherwise healthy job work.
+                await asyncio.sleep(1)
+                continue
             await asyncio.sleep(20)
 
     try:

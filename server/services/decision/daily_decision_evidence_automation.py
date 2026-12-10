@@ -353,10 +353,21 @@ async def run_daily_decision_evidence_automation_loop(
         schedule_state["last_poll_started_at"] = now_dt.isoformat()
         schedule_state["current_stage"] = "evaluating_schedule"
         try:
-            schedule = project_daily_candidate_background_schedule(
+            schedule = await asyncio.to_thread(
+                project_daily_candidate_background_schedule,
                 db=state.db,
                 now=now_dt,
             )
+            # A slow persisted read must not claim a window that has already
+            # elapsed. Re-read its exact current scheduling state instead.
+            if schedule.get("due") and not in_daily_candidate_decision_window(
+                current_time(), plan_date=str(schedule.get("run_date") or "")
+            ):
+                schedule = await asyncio.to_thread(
+                    project_daily_candidate_background_schedule,
+                    db=state.db,
+                    now=current_time(),
+                )
             previous_status = schedule_state.get("latest_schedule_status")
             schedule_status = str(schedule.get("status") or "unknown")
             schedule_state["last_successful_schedule_check_at"] = now_dt.isoformat()

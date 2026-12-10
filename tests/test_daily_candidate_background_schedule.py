@@ -77,6 +77,46 @@ def _seed_calendar(db: AppDatabase, *, is_trading_day: bool = True) -> None:
     )
 
 
+@pytest.mark.asyncio
+async def test_slow_schedule_read_does_not_claim_elapsed_decision_window(
+    tmp_path, monkeypatch
+):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    _seed_calendar(db)
+    clock = [DECISION_TIME]
+    reads = []
+    original = automation_module.project_daily_candidate_background_schedule
+
+    def delayed_read(*, db, now: datetime):
+        result = original(db=db, now=now)
+        reads.append(result["status"])
+        if result["due"]:
+            clock[0] = DECISION_TIME.replace(minute=46)
+        return result
+
+    monkeypatch.setattr(
+        automation_module, "project_daily_candidate_background_schedule", delayed_read
+    )
+
+    async def stop(_seconds):
+        raise asyncio.CancelledError
+
+    state = SimpleNamespace(db=db, trading_controls=None, notifier=None)
+    with pytest.raises(asyncio.CancelledError):
+        await run_daily_decision_evidence_automation_loop(
+            state=state, interval_seconds=1, clock=lambda: clock[0], sleep=stop
+        )
+    assert reads == ["due", "missed_decision_window"]
+    assert (
+        state.daily_candidate_schedule_state["latest_schedule_status"]
+        == "missed_decision_window"
+    )
+    assert not db.list_automation_runs_sync(
+        run_type=DAILY_CANDIDATE_BACKGROUND_ATTEMPT_RUN_TYPE, run_date=RUN_DATE
+    )
+
+
 def _record_daily_run(db: AppDatabase) -> None:
     db.upsert_automation_run_sync(
         {

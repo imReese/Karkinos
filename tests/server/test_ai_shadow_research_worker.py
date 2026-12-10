@@ -282,6 +282,43 @@ async def test_takeover_waits_for_in_flight_send_and_old_thread_cannot_persist(
 
 
 @pytest.mark.unit
+@pytest.mark.asyncio
+async def test_worker_renews_lease_during_blocking_local_research(
+    tmp_path, monkeypatch
+):
+    state, policy = _state(tmp_path)
+    store = AiShadowResearchWorkerJobStore(state.require_database().path)
+    now = datetime(2026, 9, 4, 18, 0, tzinfo=SHANGHAI)
+    _enqueue_direct(state=state, policy=policy, store=store, enqueued_at=now)
+    renewed = threading.Event()
+    original = store.renew_lease
+
+    def renew(**kwargs):
+        result = original(**kwargs)
+        if result:
+            renewed.set()
+        return result
+
+    monkeypatch.setattr(store, "renew_lease", renew)
+
+    class Runner:
+        async def run_once(self):
+            # The local verifier can hold the async loop without yielding.
+            assert renewed.wait(3), "lease must renew while the event loop is busy"
+            return {"run_status": "completed"}
+
+    worker = AiShadowResearchWorker(
+        state=state,
+        store=store,
+        service_builder=lambda _fence: Runner(),
+        now=lambda: now,
+        heartbeat_seconds=1,
+    )
+    result = await worker.run_one()
+    assert result is not None and result["disposition"] == "completed"
+
+
+@pytest.mark.unit
 @pytest.mark.trading_safety
 @pytest.mark.asyncio
 async def test_restarted_worker_consumes_stale_job_once(tmp_path: Path) -> None:

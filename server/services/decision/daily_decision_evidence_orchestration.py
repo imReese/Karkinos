@@ -73,7 +73,8 @@ async def run_claimed_daily_candidate_preparation_check(
         return
     run = object_dict(claim.get("run"))
     try:
-        preparation = build_preparation_check(
+        preparation = await asyncio.to_thread(
+            build_preparation_check,
             state,
             run_date=run_date,
         )

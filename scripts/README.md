@@ -39,6 +39,14 @@ Behavior:
 * Background runtimes start in an independent session so closing the launcher
   session does not terminate the runtime manager.
 
+On macOS the launcher uses `caffeinate -i -s` to prevent ordinary idle sleep
+and request system wakefulness on AC power. It cannot guarantee execution
+while a laptop's lid is closed or macOS enters system sleep on battery. Keep
+the host awake throughout the overnight research interval and the reviewed
+morning decision window. A suspended host cannot renew job leases or capture
+timely market evidence; a later wake is not a timely decision run. Prefer an
+always-on host for unattended daily operation.
+
 Source startup waits up to 180 seconds for readiness by default. Override
 `KARKINOS_STARTUP_HEALTH_TIMEOUT_SECONDS` for a measured local startup need
 (development accepts at most 300 seconds). Database preparation checks whole-file

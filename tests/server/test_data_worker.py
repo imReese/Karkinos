@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from threading import Event
 from types import SimpleNamespace
@@ -420,6 +421,29 @@ async def test_presence_stops_when_worker_exits_and_does_not_claim_job_success()
     await run_with_presence(controls, "data_worker_heartbeat", "worker", work())
     statuses = [call.args[1]["status"] for call in controls.set_value.call_args_list]
     assert statuses == ["ready", "stopped"]
+
+
+@pytest.mark.asyncio
+async def test_presence_recovers_from_transient_sqlite_writer_contention():
+    ready = asyncio.Event()
+    controls = Mock()
+    statuses = []
+
+    def write(key, payload):
+        if not statuses:
+            statuses.append("locked")
+            raise sqlite3.OperationalError("database is locked")
+        statuses.append(payload["status"])
+        if payload["status"] == "ready":
+            ready.set()
+
+    controls.set_value.side_effect = write
+
+    async def work():
+        await asyncio.wait_for(ready.wait(), timeout=3)
+
+    await run_with_presence(controls, "data_worker_heartbeat", "worker", work())
+    assert statuses == ["locked", "ready", "stopped"]
 
 
 @pytest.mark.parametrize("worker", ["data", "research"])
