@@ -127,20 +127,25 @@ and product journey checks. Trading safety runs independently of quality
 results once source identity is established. No path classifier can skip these
 correctness checks.
 
-One Python job runs four disjoint groups: ordinary tests with
+Independent Python jobs run four disjoint groups: ordinary tests with
 `-m "not trading_safety and not product_smoke and not database_format"`,
 database format conformance with `-m database_format`, trading safety with
 `-m trading_safety`, and Python product smoke with `-m product_smoke`.
-Each test runs once. The job accumulates coverage locally and enforces the existing
-85% threshold after all four groups. A failed group does not skip the remaining
-groups and still fails the job. Dedicated smoke tests must not also carry the
-trading-safety marker. The small browser safety smoke remains a separate job.
+Ordinary tests are divided into four deterministic shards, preserving test-file
+groups and balancing by collected test counts. Each runner retains local xdist
+parallelism. Every test runs once; failed shards do not cancel the others.
+Full backend verification requires every shard's immutable coverage part, combines
+them in a separate job, and enforces the existing 85% threshold. The Promotion Gate
+requires both test and combined-coverage jobs to succeed. Non-backend changes retain
+the targeted script tests, database-format and trading-safety checks without
+claiming full coverage. Dedicated smoke tests must not also carry the trading-safety
+marker. The small browser safety smoke remains a separate job.
 
-The backend job allows 45 minutes for coverage and the real 60-session forward
-book, independent evaluation, account qualification and recommendation publication
-journey, alongside the other Python groups.
-Product smoke prints each test name and reports the slowest tests so long replays
-can be located without weakening the checks or extending the job limit.
+Each Python test group has a 45-minute limit. The real 60-session forward book,
+independent evaluation, account qualification and recommendation publication
+journey remains in product smoke. Each group reports its slowest tests; product
+smoke also prints each test name so long replays can be located without weakening
+checks or extending the job limit.
 
 Full-scope supply tests also exercise a continuous trading week with real SQLite
 provider-budget reservations and next-opening deadlines. They include the maximum

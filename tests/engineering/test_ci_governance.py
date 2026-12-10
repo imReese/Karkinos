@@ -50,20 +50,45 @@ def test_single_ci_workflow_verifies_every_dev_push_and_pull_request() -> None:
 
 def test_trading_safety_always_contributes_to_promotion_gate() -> None:
     config = _workflow(".github/workflows/ci.yml")
-    python_id, python = _named_job(config, "Python tests")
-    trading = next(
+    python_id = "backend"
+    python = config["jobs"][python_id]
+    suite_step = next(
         step
         for step in python["steps"]
-        if step.get("name") == "Trading safety invariants"
+        if step.get("name") == "Run assigned Python suite"
     )
+    plan = config["jobs"]["plan"]["steps"][-1]["run"]
+    suite_lists = [
+        json.loads(value) for value in re.findall(r"backend_suites='([^']+)'", plan)
+    ]
+    assert suite_lists == [
+        [
+            "ordinary-1",
+            "ordinary-2",
+            "ordinary-3",
+            "ordinary-4",
+            "database-format",
+            "trading-safety",
+            "product-smoke",
+        ],
+        ["scripts", "database-format", "trading-safety"],
+    ]
+    assert (
+        "trading-safety)" in suite_step["run"]
+        and "-m trading_safety" in suite_step["run"]
+    )
+    coverage_id, coverage = _named_job(config, "Python coverage")
     _, gate = _named_job(config, "Promotion Gate")
     assert gate["if"] == "${{ always() }}"
     assert python_id in gate["needs"]
+    assert coverage_id in gate["needs"]
+    assert python_id in coverage["needs"]
     assert python["needs"] == "plan"
     assert "if" not in python
-    assert trading["if"] == "${{ !cancelled() }}"
+    assert python["strategy"]["fail-fast"] == "false"
     assert python.get("continue-on-error", "false") == "false"
-    assert trading.get("continue-on-error", "false") == "false"
+    assert suite_step.get("continue-on-error", "false") == "false"
+    assert "if" not in suite_step
 
 
 def test_promotion_gate_rejects_unsuccessful_dependencies_and_empty_results(

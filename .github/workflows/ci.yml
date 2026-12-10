@@ -27,6 +27,7 @@ jobs:
       incoming_base_sha: ${{ steps.plan.outputs.incoming_base_sha }}
       commit_sha: ${{ steps.plan.outputs.commit_sha }}
       has_backend_changes: ${{ steps.plan.outputs.has_backend_changes }}
+      backend_suites: ${{ steps.plan.outputs.backend_suites }}
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,14 +62,20 @@ jobs:
           changed_files="$(git diff --name-only "${base_sha}" "${commit_sha}")"
           non_backend_pattern='^(docs/|web/|scripts/|tests/scripts/|[A-Za-z0-9_.-]+\.md$|\.gitignore$)'
           has_backend_changes="false"
-          if [[ -n "${changed_files}" ]] && echo "${changed_files}" | grep -qE -v "${non_backend_pattern}"; then
+          if [[ -n "${changed_files}" ]] && grep -qE -v "${non_backend_pattern}" <<< "${changed_files}"; then
             has_backend_changes="true"
+          fi
+          if [[ "${has_backend_changes}" == "true" ]]; then
+            backend_suites='["ordinary-1","ordinary-2","ordinary-3","ordinary-4","database-format","trading-safety","product-smoke"]'
+          else
+            backend_suites='["scripts","database-format","trading-safety"]'
           fi
           {
             echo "base_sha=${base_sha}"
             echo "incoming_base_sha=${incoming_base}"
             echo "commit_sha=${commit_sha}"
             echo "has_backend_changes=${has_backend_changes}"
+            echo "backend_suites=${backend_suites}"
           } >> "${GITHUB_OUTPUT}"
 
   python-quality:
@@ -182,10 +189,14 @@ jobs:
         run: docker run --rm -v "${GITHUB_WORKSPACE}:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f detect --source /repo --no-git --redact --verbose
 
   backend:
-    name: Python tests
+    name: Python tests (${{ matrix.suite }})
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.plan.outputs.backend_suites) }}
     steps:
       - name: Checkout exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -202,48 +213,107 @@ jobs:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
       - run: uv sync --locked --extra server --extra dev
-      - name: Backend tests
+      - name: Run assigned Python suite
         shell: bash
         env:
-          HAS_BACKEND_CHANGES: ${{ needs.plan.outputs.has_backend_changes }}
+          SUITE: ${{ matrix.suite }}
+          PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
           mkdir -p reports/ci
-          if [[ "${HAS_BACKEND_CHANGES}" == "true" ]]; then
-            echo "Core backend changes detected; running full test suite."
-            uv run --locked python -m pytest -n auto --dist loadfile --max-worker-restart=0 \
-              -m "not trading_safety and not product_smoke and not database_format" \
-              --cov --cov-report= --cov-fail-under=0
-          else
-            echo "No core backend changes detected; running targeted script tests."
-            uv run --locked python -m pytest tests/scripts/ \
-              --cov --cov-report= --cov-fail-under=0
-          fi
-      - name: Database format conformance
-        if: ${{ !cancelled() }}
-        run: >-
-          uv run --locked python -m pytest -m database_format
-          --cov --cov-append --cov-report= --cov-fail-under=0
-      - name: Trading safety invariants
-        if: ${{ !cancelled() }}
-        run: >-
-          uv run --locked python -m pytest -n auto --dist loadfile --max-worker-restart=0
-          -m trading_safety
-          --cov --cov-append --cov-report= --cov-fail-under=0
-      - name: Python product smoke
-        if: ${{ !cancelled() && needs.plan.outputs.has_backend_changes == 'true' }}
+          parallel=(-n auto --dist loadfile --max-worker-restart=0)
+          measured=(--durations=20 --cov --cov-report= --cov-fail-under=0)
+          case "${SUITE}" in
+            ordinary-[1-4])
+              uv run --locked python -m pytest "${parallel[@]}" \
+                --ci-shard "${SUITE#ordinary-}/4" \
+                -m "not trading_safety and not product_smoke and not database_format" \
+                "${measured[@]}"
+              ;;
+            scripts)
+              uv run --locked python -m pytest tests/scripts/ "${measured[@]}"
+              ;;
+            database-format)
+              uv run --locked python -m pytest -m database_format "${measured[@]}"
+              ;;
+            trading-safety)
+              uv run --locked python -m pytest "${parallel[@]}" -m trading_safety "${measured[@]}"
+              ;;
+            product-smoke)
+              uv run --locked python -m pytest "${parallel[@]}" -m product_smoke -vv "${measured[@]}"
+              ;;
+            *) echo "Unknown Python suite: ${SUITE}" >&2; exit 1 ;;
+          esac
+          test -s .coverage
+          mv .coverage "reports/ci/coverage-${SUITE}"
+      - name: Upload Python coverage part
+        if: ${{ needs.plan.outputs.has_backend_changes == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-coverage-${{ matrix.suite }}
+          path: reports/ci/coverage-${{ matrix.suite }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  python-coverage:
+    name: Python coverage
+    needs: [plan, backend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact source
+        if: ${{ needs.plan.outputs.has_backend_changes == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.commit_sha }}
+      - name: Set up Python
+        if: ${{ needs.plan.outputs.has_backend_changes == 'true' }}
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12.13"
+      - name: Set up uv
+        if: ${{ needs.plan.outputs.has_backend_changes == 'true' }}
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - if: ${{ needs.plan.outputs.has_backend_changes == 'true' }}
+        run: uv sync --locked --extra server --extra dev
+      - name: Download every coverage part
+        if: ${{ needs.plan.outputs.has_backend_changes == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-coverage-*
+          path: reports/ci/coverage-parts
+          merge-multiple: true
+      - name: Check combined Python coverage
+        if: ${{ needs.plan.outputs.has_backend_changes == 'true' }}
         env:
-          PYTHONUNBUFFERED: "1"
-        run: >-
-          uv run --locked python -m pytest -n auto --dist loadfile --max-worker-restart=0
-          -m product_smoke -vv
-          --durations=20
-          --cov --cov-append --cov-report= --cov-fail-under=0
-      - name: Check Python coverage
-        if: ${{ !cancelled() && needs.plan.outputs.has_backend_changes == 'true' }}
+          EXPECTED_SUITES: ${{ needs.plan.outputs.backend_suites }}
+        shell: bash
         run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("reports/ci/coverage-parts")
+          expected = {f"coverage-{suite}" for suite in json.loads(os.environ["EXPECTED_SUITES"])}
+          entries = list(root.iterdir())
+          if {entry.name for entry in entries} != expected or any(
+              not entry.is_file() or entry.stat().st_size == 0 for entry in entries
+          ):
+              raise SystemExit("Python coverage parts missing, empty, or unexpected")
+          PY
+          uv run --locked coverage combine reports/ci/coverage-parts/coverage-*
           uv run --locked coverage report
           uv run --locked coverage xml
+      - name: Confirm targeted verification
+        if: ${{ needs.plan.outputs.has_backend_changes != 'true' }}
+        run: echo "Targeted script, database-format and trading-safety checks passed; full coverage is not required."
 
   frontend:
     name: Frontend checks
@@ -323,7 +393,7 @@ jobs:
   promotion-gate:
     name: Promotion Gate
     if: ${{ always() }}
-    needs: [plan, python-quality, repository-integrity, secret-scan, backend, frontend, product-smoke, workflow-security]
+    needs: [plan, python-quality, repository-integrity, secret-scan, backend, python-coverage, frontend, product-smoke, workflow-security]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

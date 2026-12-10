@@ -10,6 +10,14 @@ import pytest
 from core.types import Symbol
 
 
+def pytest_addoption(parser) -> None:
+    parser.addoption(
+        "--ci-shard",
+        metavar="INDEX/TOTAL",
+        help="Run one deterministic, file-preserving shard of the collected tests",
+    )
+
+
 def pytest_collection_modifyitems(config, items) -> None:
     """Apply coarse test layers from stable paths instead of per-test boilerplate."""
     for item in items:
@@ -25,6 +33,40 @@ def pytest_collection_modifyitems(config, items) -> None:
 
         if _is_slow_test(path, name):
             item.add_marker(pytest.mark.slow)
+
+    shard = config.getoption("--ci-shard")
+    if shard is None:
+        return
+    try:
+        index, total = map(int, shard.split("/"))
+        if not 1 <= index <= total:
+            raise ValueError
+    except ValueError:
+        raise pytest.UsageError(
+            "--ci-shard must be INDEX/TOTAL with 1 <= INDEX <= TOTAL"
+        ) from None
+
+    # Keep all tests from a file together, as xdist's loadfile already does.
+    # Test counts provide a deterministic workload proxy without depending on
+    # mutable past timing artifacts or a manually maintained test inventory.
+    counts: dict[str, int] = {}
+    for item in items:
+        path = item.path.relative_to(config.rootpath).as_posix()
+        counts[path] = counts.get(path, 0) + 1
+    if total > len(counts):
+        raise pytest.UsageError("--ci-shard total exceeds the collected test files")
+    assignments: dict[str, int] = {}
+    loads = [0] * total
+    for path, count in sorted(counts.items(), key=lambda entry: (-entry[1], entry[0])):
+        target = min(range(total), key=lambda slot: (loads[slot], slot))
+        assignments[path] = target + 1
+        loads[target] += count
+    selected, deselected = [], []
+    for item in items:
+        path = item.path.relative_to(config.rootpath).as_posix()
+        (selected if assignments[path] == index else deselected).append(item)
+    items[:] = selected
+    config.hook.pytest_deselected(items=deselected)
 
 
 def _is_api_contract_test(path: str) -> bool:
