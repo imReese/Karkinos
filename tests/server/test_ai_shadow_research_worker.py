@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -283,8 +284,9 @@ async def test_takeover_waits_for_in_flight_send_and_old_thread_cannot_persist(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("transient_lock", [False, True])
 async def test_worker_renews_lease_during_blocking_local_research(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, transient_lock
 ):
     state, policy = _state(tmp_path)
     store = AiShadowResearchWorkerJobStore(state.require_database().path)
@@ -292,8 +294,13 @@ async def test_worker_renews_lease_during_blocking_local_research(
     _enqueue_direct(state=state, policy=policy, store=store, enqueued_at=now)
     renewed = threading.Event()
     original = store.renew_lease
+    attempts = 0
 
     def renew(**kwargs):
+        nonlocal attempts
+        attempts += 1
+        if transient_lock and attempts == 1:
+            raise sqlite3.OperationalError("database is locked")
         result = original(**kwargs)
         if result:
             renewed.set()
@@ -304,7 +311,7 @@ async def test_worker_renews_lease_during_blocking_local_research(
     class Runner:
         async def run_once(self):
             # The local verifier can hold the async loop without yielding.
-            assert renewed.wait(3), "lease must renew while the event loop is busy"
+            assert renewed.wait(4), "lease must renew while the event loop is busy"
             return {"run_status": "completed"}
 
     worker = AiShadowResearchWorker(

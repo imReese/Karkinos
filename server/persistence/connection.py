@@ -132,6 +132,14 @@ def assert_foreign_key_integrity(conn: sqlite3.Connection) -> None:
         raise RuntimeError("sqlite_foreign_key_check_failed: " + details)
 
 
+def is_sqlite_lock_contention(error: BaseException) -> bool:
+    """Classify transient writer contention at the persistence boundary."""
+    if not isinstance(error, sqlite3.OperationalError):
+        return False
+    message = str(error).lower()
+    return "database is locked" in message or "database table is locked" in message
+
+
 def retry_on_locked(
     max_retries: int = 5,
     initial_delay_sec: float = 0.05,
@@ -148,11 +156,7 @@ def retry_on_locked(
                 try:
                     return func(*args, **kwargs)
                 except sqlite3.OperationalError as exc:
-                    err_msg = str(exc).lower()
-                    if (
-                        "database is locked" in err_msg
-                        or "database table is locked" in err_msg
-                    ) and attempt < max_retries - 1:
+                    if is_sqlite_lock_contention(exc) and attempt < max_retries - 1:
                         jittered_delay = delay * random.uniform(0.5, 1.5)
                         time.sleep(min(jittered_delay, max_delay_sec))
                         delay = min(delay * backoff_factor, max_delay_sec)

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import sqlite3
 import threading
 import uuid
 from collections.abc import Callable, Mapping
@@ -24,6 +23,7 @@ from server.contracts.ai_shadow_research_automation import (
     ShadowResearchPolicy,
 )
 from server.dependencies import AppState
+from server.persistence.connection import is_sqlite_lock_contention
 from server.release_activation import wait_for_release_activation
 from server.services.ai_shadow.ai_shadow_research_job_scheduler import (
     shadow_research_provider_config_fingerprint,
@@ -360,10 +360,7 @@ class AiShadowResearchWorker:
                         )
                     interval = self._heartbeat_seconds
                 except Exception as exc:
-                    if (
-                        isinstance(exc, sqlite3.OperationalError)
-                        and "locked" in str(exc).lower()
-                    ):
+                    if is_sqlite_lock_contention(exc):
                         # A transient writer conflict is not a lease transfer.
                         # The store checks the original generation and expiry
                         # again with a fresh clock at the next renewal.

@@ -28,7 +28,7 @@ from data.source_policy import (
 from server.contracts.jobs import JobRun, JobStore
 from server.db import AppDatabase
 from server.persistence.automation_runs import AutomationRunRepository
-from server.persistence.connection import connect_sqlite
+from server.persistence.connection import connect_sqlite, is_sqlite_lock_contention
 from server.persistence.jobs import JobQueuePaused, SQLiteJobStore, job_id_for
 from server.persistence.market_daily_call_budget import (
     BUDGET_DEFERRED_CODE,
@@ -1140,10 +1140,7 @@ async def run_data_worker(config) -> None:
                 await consume()
                 return
             except sqlite3.OperationalError as exc:
-                if (
-                    "database is locked" not in str(exc).lower()
-                    and "database table is locked" not in str(exc).lower()
-                ):
+                if not is_sqlite_lock_contention(exc):
                     raise
                 # SQLite rolls back the rejected queue transaction. Restart the
                 # scheduling pass with a fresh clock, not the entire worker.
