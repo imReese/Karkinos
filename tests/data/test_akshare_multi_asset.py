@@ -667,6 +667,7 @@ class TestAKShareFetchLatest:
         assert result["day_change_pct"] == pytest.approx(0.0049)
         assert result["provider_name"] == "sina"
         assert result["quote_source"] == "sina_fund_estimate"
+        assert result["quote_status"] == "estimated"
         assert result["metadata"]["upstream_group"] == "sina"
         mock_name_map.assert_not_called()
         mock_daily.assert_not_called()

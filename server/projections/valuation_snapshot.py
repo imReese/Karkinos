@@ -16,7 +16,7 @@ from domain.position_presence import (
 )
 from server.contracts.financial_values import strip_financial_storage_mirrors
 from server.contracts.quote_ingestion import (
-    quote_authority_conflict_fields,
+    quote_observation_conflict_fields,
     quote_timestamp_instant,
 )
 from server.ledger.models import LedgerEntry
@@ -143,7 +143,7 @@ def select_latest_observation_rows(
         newest_instant = max(by_instant)
         newest_observations = by_instant[newest_instant]
         for left, right in itertools.combinations(newest_observations, 2):
-            conflict_fields = quote_authority_conflict_fields(left, right)
+            conflict_fields = quote_observation_conflict_fields(left, right)
             if conflict_fields:
                 raise ValueError(
                     "quote authority facts conflict at the same timestamp "

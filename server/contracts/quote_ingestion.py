@@ -256,6 +256,49 @@ def quote_authority_conflict_fields(
     return tuple(conflicts)
 
 
+def quote_observation_conflict_fields(
+    left: Mapping[str, Any], right: Mapping[str, Any]
+) -> tuple[str, ...]:
+    """Compare independent same-instant observations, not audit-record bindings."""
+    conflicts = quote_authority_conflict_fields(left, right)
+    if "nav_date" in conflicts and missing_fund_estimate_nav_metadata(left, right):
+        return tuple(field for field in conflicts if field != "nav_date")
+    return conflicts
+
+
+def missing_fund_estimate_nav_metadata(
+    left: Mapping[str, Any], right: Mapping[str, Any]
+) -> bool:
+    """Recognize an omitted base-NAV date on the *same* non-authoritative estimate.
+
+    The pricing date of a published NAV is never optional in this comparison.
+    A second explicit, different base date or an estimate-price change remains
+    a conflict. No date is inferred for the incomplete observation.
+    """
+    source = str(left.get("quote_source") or "").strip().lower()
+    if (
+        not is_fund_estimate_quote_source(source)
+        or source != str(right.get("quote_source") or "").strip().lower()
+    ):
+        return False
+    left_instant = quote_timestamp_instant(
+        left.get("quote_timestamp") or left.get("timestamp")
+    )
+    if left_instant == _MIN_QUOTE_INSTANT or left_instant != quote_timestamp_instant(
+        right.get("quote_timestamp") or right.get("timestamp")
+    ):
+        return False
+    left_price = _normalized_authority_value(left.get("price"), numeric=True)
+    right_price = _normalized_authority_value(right.get("price"), numeric=True)
+    if left_price is None or left_price != right_price:
+        return False
+    left_date = str(left.get("nav_date") or "").strip()
+    right_date = str(right.get("nav_date") or "").strip()
+    return bool(left_date) != bool(right_date) and bool(
+        fund_nav_pricing_date(left_date or right_date, None)
+    )
+
+
 def _authority_value(
     row: Mapping[str, Any], aliases: tuple[str, ...]
 ) -> tuple[bool, Any]:
@@ -499,8 +542,10 @@ __all__ = [
     "historical_observation_rank",
     "historical_observation_status",
     "historical_observation_within_as_of",
+    "missing_fund_estimate_nav_metadata",
     "normalize_as_of_utc",
     "quote_authority_conflict_fields",
+    "quote_observation_conflict_fields",
     "quote_timestamp_instant",
     "select_best_historical_observations",
     "validate_quote_authority_time",

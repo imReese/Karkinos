@@ -349,6 +349,70 @@ def test_unpublished_estimate_is_disposed_against_original_published_nav(
     assert db.get_latest_quote_sync("000001", "open_end_fund")["price"] == 10.5
 
 
+def test_unpublished_duplicate_estimate_with_missing_base_date_can_be_retired(
+    db, monkeypatch
+):
+    from server.persistence import financial_facts_quote_ingestion_uow as ingestion
+
+    clock = [datetime(2026, 9, 4, 7, 0, 1, tzinfo=timezone.utc)]
+    db._financial_facts._now = lambda tz=None: clock[0]
+    monkeypatch.setattr(
+        "server.persistence.event_log.datetime",
+        SimpleNamespace(now=lambda *args, **kwargs: clock[0]),
+    )
+    prior = replace(
+        _quote("000001"),
+        asset_type="open_end_fund",
+        quote_source="sina_fund_estimate",
+        provider_name="sina",
+        quote_status="estimated",
+        nav_date="2026-09-03",
+        daily_close_price=None,
+        daily_close_date=None,
+    )
+    db.persist_quote_ingestion_sync(prior)
+    run_id = "legacy-missing-estimate-base-date"
+    db.create_quote_fetch_run(
+        run_id=run_id,
+        started_at="2026-09-04T15:02:00+08:00",
+        trigger="scheduler_poll",
+        status="running",
+        provider="sina",
+        asset_type="open_end_fund",
+        symbol_count=1,
+        metadata={
+            "requested_symbols": [prior.symbol],
+            "instrument_types": ["open_end_fund"],
+        },
+    )
+    clock[0] = datetime(2026, 9, 4, 7, 2, 30, tzinfo=timezone.utc)
+    db.persist_quote_ingestion_sync(replace(prior, nav_date=None, fetch_run_id=run_id))
+
+    # Reproduce a pre-fix incident without adopting or rewriting the proposal.
+    original = ingestion.quote_observation_conflict_fields
+
+    def legacy_strict_compare(left, right):
+        fields = original(left, right)
+        if left.get("nav_date") != right.get("nav_date"):
+            return (*fields, "nav_date")
+        return fields
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(
+            ingestion, "quote_observation_conflict_fields", legacy_strict_compare
+        )
+        assert _finish(db, run_id)["status"] == "failed"
+
+    before = financial_rows(db)
+    plan = preview_unpublished_quote_recovery(db.path)
+    assert plan["status"] == "ready", plan
+    assert plan["repairs"][0]["prior_quote_events"][0][
+        "rejected_difference_fields"
+    ] == ["nav_date"]
+    assert discard(db, plan)["resolved_count"] == 1
+    assert financial_rows(db) == before
+
+
 @pytest.mark.parametrize(
     "mutation", ["authoritative_candidate", "prior_event", "published_nav_conflict"]
 )

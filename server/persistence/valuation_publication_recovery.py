@@ -22,7 +22,9 @@ from data.market_data import (
 )
 from server.contracts.quote_ingestion import (
     QuoteIngestionCommand,
+    missing_fund_estimate_nav_metadata,
     quote_authority_conflict_fields,
+    quote_observation_conflict_fields,
 )
 from server.persistence.connection import connect_sqlite
 from server.persistence.database_identity import require_database_path
@@ -365,7 +367,7 @@ def _rejected_estimate_evidence(conn, run, commands):
         ]
         for prior in rows:
             financial_conflicts = set(
-                quote_authority_conflict_fields(prior, command.to_dict())
+                quote_observation_conflict_fields(prior, command.to_dict())
             ) & {"price", "nav_date"}
             if not financial_conflicts:
                 continue
@@ -474,18 +476,23 @@ def _rejected_duplicate_evidence(run, commands, originals):
         for event_id, prior, recorded_at in originals.get(key, []):
             if recorded_at > _recovery_instant(run["finished_at"]):
                 continue
+            omitted_estimate_date = missing_fund_estimate_nav_metadata(
+                prior, command.to_dict()
+            )
+            conflicts = set(quote_authority_conflict_fields(prior, command.to_dict()))
+            if omitted_estimate_date:
+                conflicts.discard("nav_date")
             if (
                 "price" not in prior
                 or "nav_date" not in prior
-                or prior["nav_date"] != command.nav_date
-                or {"price", "nav_date"}.intersection(
-                    quote_authority_conflict_fields(prior, command.to_dict())
-                )
+                or (prior["nav_date"] != command.nav_date and not omitted_estimate_date)
+                or {"price", "nav_date"}.intersection(conflicts)
             ):
                 raise ValueError("recovery_prior_financial_fact_requires_resolution")
-            conflicts = set(quote_authority_conflict_fields(prior, command.to_dict()))
             if conflicts - allowed_differences:
                 raise ValueError("recovery_prior_financial_fact_requires_resolution")
+            if omitted_estimate_date:
+                conflicts.add("nav_date")
             if conflicts:
                 refs.append(
                     {

@@ -15,6 +15,7 @@ from data.market_data import (
 from server.contracts.quote_ingestion import (
     fund_nav_pricing_date,
     quote_authority_conflict_fields,
+    quote_observation_conflict_fields,
     quote_timestamp_instant,
 )
 from server.persistence.financial_fact_event_payloads import quote_instant_storage_key
@@ -440,10 +441,14 @@ def _assert_no_authority_conflict(
     instant: Any,
     candidates: list[Mapping[str, Any]],
 ) -> None:
-    baseline = candidates[0]
+    # A missing optional estimate date must not mask two differing explicit
+    # dates at the same observation instant.
+    baseline = next((row for row in candidates if row.get("nav_date")), candidates[0])
     conflicts: set[str] = set()
-    for candidate in candidates[1:]:
-        conflicts.update(quote_authority_conflict_fields(baseline, candidate))
+    for candidate in candidates:
+        if candidate is baseline:
+            continue
+        conflicts.update(quote_observation_conflict_fields(baseline, candidate))
     if conflicts:
         raise ValueError(
             "quote authority facts conflict at the newest timestamp "

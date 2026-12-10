@@ -756,6 +756,63 @@ def test_cross_run_same_timestamp_quote_refresh_succeeds_when_financial_facts_ag
     assert latest["quote_source"] == "tencent_realtime_quote"
 
 
+@pytest.mark.parametrize(
+    ("nav_date", "price", "expected_status"),
+    [(None, 10.5, "success"), ("2026-08-24", 10.5, "failed"), (None, 11.0, "failed")],
+)
+def test_same_estimate_missing_base_nav_date_does_not_replace_dated_observation(
+    tmp_path, nav_date, price, expected_status
+) -> None:
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    prior = replace(
+        _command(symbol="000001", run_id=None),
+        asset_type="open_end_fund",
+        quote_source="sina_fund_estimate",
+        provider_name="sina",
+        quote_status="estimated",
+        nav_date="2026-08-25",
+        daily_close_price=None,
+        daily_close_date=None,
+        daily_close_source=None,
+    )
+    db.persist_quote_ingestion_sync(prior)
+    run_id = "repeated-estimate"
+    db.create_quote_fetch_run(
+        run_id=run_id,
+        started_at="2026-08-26T10:00:02+08:00",
+        trigger="test",
+        status="running",
+        provider="sina",
+        asset_type="open_end_fund",
+        symbol_count=1,
+        metadata={
+            "requested_symbols": [prior.symbol],
+            "instrument_types": ["open_end_fund"],
+        },
+    )
+    db.persist_quote_ingestion_sync(
+        replace(prior, fetch_run_id=run_id, nav_date=nav_date, price=price)
+    )
+    result = db.finish_quote_fetch_run(
+        run_id=run_id,
+        finished_at="2026-08-26T10:00:03+08:00",
+        status="success",
+        success_count=1,
+        failure_count=0,
+    )
+    assert result is not None and result["status"] == expected_status
+    latest = db.get_latest_quote_sync(prior.symbol, prior.asset_type)
+    assert latest is not None and latest["nav_date"] == prior.nav_date
+    assert latest["price"] == prior.price
+    assert latest["quote_status"] == "estimated"
+    if expected_status == "success":
+        with sqlite3.connect(db.path) as conn:
+            assert conn.execute(
+                "SELECT nav_date FROM quote_snapshots WHERE fetch_run_id=?", (run_id,)
+            ).fetchone() == (None,)
+
+
 def test_cross_run_same_timestamp_quote_refresh_fails_closed_when_price_conflicts(
     tmp_path,
 ) -> None:

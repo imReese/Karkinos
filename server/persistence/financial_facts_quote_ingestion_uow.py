@@ -20,7 +20,9 @@ from server.contracts.quote_ingestion import (
     DailyCloseEvidenceConflict,
     QuoteIngestionCommand,
     fund_nav_pricing_date,
+    missing_fund_estimate_nav_metadata,
     quote_authority_conflict_fields,
+    quote_observation_conflict_fields,
     validate_quote_authority_time,
 )
 from server.persistence.connection import DateTimeNow, connect_sqlite
@@ -430,7 +432,7 @@ def _materialize_quote(
         else None
     )
     if existing_rank is not None and existing_rank == candidate_rank:
-        conflict_fields = quote_authority_conflict_fields(
+        conflict_fields = quote_observation_conflict_fields(
             dict(existing_latest),
             command.to_dict(),
         )
@@ -476,7 +478,15 @@ def _materialize_quote(
                     "quote authority facts conflict at the same timestamp: "
                     + ",".join(conflict_fields)
                 )
-    if existing_rank is not None and existing_rank > candidate_rank:
+    preserve_dated_estimate = (
+        existing_latest is not None
+        and existing_rank == candidate_rank
+        and not str(command.nav_date or "").strip()
+        and missing_fund_estimate_nav_metadata(dict(existing_latest), command.to_dict())
+    )
+    if (
+        existing_rank is not None and existing_rank > candidate_rank
+    ) or preserve_dated_estimate:
         if inserted_snapshot_id is not None:
             advance_quote_snapshot_checkpoint_on_connection(
                 conn,

@@ -349,6 +349,7 @@ class OpenEndFundMixin:
             "source": "sina",
             "provider_name": "sina",
             "quote_source": "sina_fund_estimate",
+            "quote_status": "estimated",
             "metadata": {
                 "estimate_model": "pre_nav",
                 "session_close": session_close,
