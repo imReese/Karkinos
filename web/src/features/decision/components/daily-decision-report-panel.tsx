@@ -279,6 +279,35 @@ function statusTone(status: DailyDecisionReport['status']) {
   return 'warning';
 }
 
+function MorningSupplementView({
+  supplement,
+  label,
+  locale,
+}: {
+  supplement: NonNullable<DailyDecisionReport['morning_supplements']>[number];
+  label: string;
+  locale: 'zh' | 'en';
+}) {
+  return (
+    <div>
+      <div className="font-semibold text-[var(--app-text)]">{label}</div>
+      <div>
+        {supplement.status} ·{' '}
+        {supplement.finished_at ?? supplement.started_at ?? '--'}
+      </div>
+      {supplement.selected_signals.map((signal) => (
+        <div key={`${signal.symbol}:${signal.direction}`}>
+          {signal.symbol} · {signal.direction} ·{' '}
+          {signal.quote_timestamp ?? '--'}
+        </div>
+      ))}
+      {supplement.blockers.map((blocker) => (
+        <div key={blocker}>{formatPublicCode(blocker, locale)}</div>
+      ))}
+    </div>
+  );
+}
+
 export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
   const [page, setPage] = useState(0);
   const reportsQuery = useDailyDecisionReportsQuery(page);
@@ -454,28 +483,12 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                         </div>
                       ))}
                       {(visible.morning_supplements ?? []).map((supplement) => (
-                        <div key={supplement.run_id}>
-                          <div className="font-semibold text-[var(--app-text)]">
-                            {labels.morningSupplement}
-                          </div>
-                          <div>
-                            {supplement.status} ·{' '}
-                            {supplement.finished_at ??
-                              supplement.started_at ??
-                              '--'}
-                          </div>
-                          {supplement.selected_signals.map((signal) => (
-                            <div key={`${signal.symbol}:${signal.direction}`}>
-                              {signal.symbol} · {signal.direction} ·{' '}
-                              {signal.quote_timestamp ?? '--'}
-                            </div>
-                          ))}
-                          {supplement.blockers.map((blocker) => (
-                            <div key={blocker}>
-                              {formatPublicCode(blocker, locale)}
-                            </div>
-                          ))}
-                        </div>
+                        <MorningSupplementView
+                          key={supplement.run_id}
+                          supplement={supplement}
+                          label={labels.morningSupplement}
+                          locale={locale}
+                        />
                       ))}
                       {visible.daily_evidence_runs.map((run) => (
                         <div key={run.run_id}>
