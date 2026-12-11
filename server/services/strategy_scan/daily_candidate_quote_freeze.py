@@ -33,7 +33,9 @@ class DailyCandidateQuoteFreezeService:
         self._quote_refresher = quote_refresher
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
-    async def run_once(self, prepared_scan: Mapping[str, Any]) -> dict[str, Any]:
+    async def run_once(
+        self, prepared_scan: Mapping[str, Any], *, capture_scope: str | None = None
+    ) -> dict[str, Any]:
         decision_date = str(prepared_scan.get("decision_date") or "")
         symbols = sorted(
             {
@@ -58,6 +60,10 @@ class DailyCandidateQuoteFreezeService:
             "mutates_account_ledger": False,
             "changes_capital_authority": False,
         }
+        if capture_scope is not None:
+            # A supplemental observation cannot reuse an earlier capture merely
+            # because its selected signals and portfolio inputs happen to match.
+            base["capture_scope"] = capture_scope
         if not symbols:
             return {
                 **base,

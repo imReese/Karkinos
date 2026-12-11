@@ -109,6 +109,10 @@ from server.services.decision.daily_decision_evidence_values import (
     shanghai_date,
     single_ref,
 )
+from server.services.decision.daily_decision_morning_supplement import (
+    project_morning_supplement_schedule,
+    run_morning_supplement,
+)
 from server.services.decision.daily_decision_policy_gates import (
     build_daily_candidate_base_gate,
     project_daily_candidate_financial_preflight,
@@ -452,6 +456,27 @@ async def run_daily_decision_evidence_automation_loop(
                     schedule.get("evaluated_at"),
                     schedule.get("blockers"),
                 )
+            if (
+                not schedule.get("due")
+                and plan_reader is not None
+                and quote_refresher is not None
+            ):
+                supplement = await asyncio.to_thread(
+                    project_morning_supplement_schedule,
+                    db=state.db,
+                    schedule=schedule,
+                    now=current_time(),
+                )
+                schedule_state["morning_supplement"] = supplement
+                if supplement["due"]:
+                    schedule_state["current_stage"] = "morning_supplement_preview"
+                    await run_morning_supplement(
+                        state=state,
+                        schedule=schedule,
+                        plan_reader=plan_reader,
+                        quote_refresher=quote_refresher,
+                        clock=current_time,
+                    )
         except asyncio.CancelledError:
             schedule_state["current_stage"] = "cancelled"
             raise

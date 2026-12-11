@@ -225,6 +225,60 @@ def test_failed_attempt_exposes_stage_without_claiming_no_signal(monkeypatch) ->
     assert daily["authoritative_candidate_count"] == 0
 
 
+def test_morning_supplement_preserves_early_failure_and_never_counts_formal_candidate(
+    monkeypatch,
+):
+    from server.services.decision.daily_decision_evidence_contracts import (
+        MORNING_SUPPLEMENT_SCHEMA,
+    )
+
+    monkeypatch.setattr(report, "_research_by_date", lambda _db, _dates: {})
+    day = "2026-09-24"
+    failed = _run(
+        "daily_candidate_background_attempt",
+        "interrupted_fail_closed",
+        {"failure_code": "attempt_interrupted"},
+    )
+    payload = {
+        "schema_version": MORNING_SUPPLEMENT_SCHEMA,
+        "run_date": day,
+        "status": "completed_preview",
+        "preview_only": True,
+        "authorizes_execution": False,
+        "qualifies_reviewed_early_window": False,
+        "creates_action_tasks": False,
+        "risk_evaluation_performed": False,
+        "raw_signal_count": 2,
+        "selected_signals": [
+            {
+                "symbol": "600001",
+                "direction": "buy",
+                "quote_timestamp": f"{day}T10:00:00+08:00",
+            }
+        ],
+        "blockers": [],
+    }
+    payload["evidence_fingerprint"] = content_fingerprint(payload)
+    late = _run("daily_candidate_morning_supplement", "completed_preview", payload)
+    daily = report.get_daily_decision_report(_DB([failed, late]), day)
+    assert daily["status"] == "failed" and daily["authoritative_candidate_count"] == 0
+    assert (
+        daily["morning_supplements"][0]["selected_signals"]
+        == payload["selected_signals"]
+    )
+    tampered = _run(
+        "daily_candidate_morning_supplement",
+        "completed_preview",
+        {**payload, "authorizes_execution": True},
+    )
+    assert (
+        report.get_daily_decision_report(_DB([failed, tampered]), day)[
+            "morning_supplements"
+        ][0]["status"]
+        == "unavailable"
+    )
+
+
 def test_orphan_scan_is_visible_but_not_a_completed_daily_report(monkeypatch) -> None:
     monkeypatch.setattr(report, "_research_by_date", lambda _db, _dates: {})
 

@@ -92,6 +92,11 @@ evidence can support later account qualification only when the exact frozen
 scope, portfolio and actual reviewed-cost replay are compatible; it cannot grant
 account authority by itself.
 Code, scope, fee or authorization changes invalidate the affected experiment.
+The reviewed early daily-candidate window remains 09:35–09:45. If its attempt
+is missed or fails before downstream decision evidence is recorded, a separate
+morning supplement may recompute current evidence until 11:30. It is a
+non-authoritative decision preview, not an early-window trial observation or
+authority to create an action task/order; an interrupted preview may retry once.
 A settlement retains the current verified dataset and one prior prefix at a time.
 Identical immutable prefix references can reuse bars verified during that same
 settlement, while reopening the original manifest, membership, time boundaries

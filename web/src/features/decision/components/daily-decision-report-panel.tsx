@@ -93,6 +93,21 @@ export type DailyDecisionReport = {
     error_type: string | null;
     evidence_refs: string[];
   }>;
+  morning_supplements?: Array<{
+    run_id: string;
+    status: string;
+    started_at: string | null;
+    finished_at: string | null;
+    raw_signal_count: number;
+    selected_signals: Array<{
+      symbol: string;
+      direction: string;
+      quote_timestamp: string | null;
+    }>;
+    blockers: string[];
+    preview_only: true;
+    authorizes_execution: false;
+  }>;
   daily_evidence_runs: Array<{
     run_id: string;
     status: string;
@@ -293,6 +308,8 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
           orphan: '信号未绑定当日最终报告',
           research: '研究预览 · 不构成账户买入建议',
           attempt: '当日尝试',
+          morningSupplement: '上午补充决策 · 仅供研究复核，不构成正式早盘候选',
+          morningSupplementShort: '上午补跑',
           final: '最终证据',
           scan: '扫描',
           accountBlocked: '账户条件未通过',
@@ -328,6 +345,9 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
           orphan: 'Signal not bound to the final daily report',
           research: 'Research preview · not an account buy recommendation',
           attempt: 'Daily attempt',
+          morningSupplement:
+            'Morning supplemental decision · review-only, not a formal early-window candidate',
+          morningSupplementShort: 'Morning supplement',
           final: 'Final evidence',
           scan: 'Scan',
           accountBlocked: 'Account eligibility blocked',
@@ -397,9 +417,16 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                     <span className="font-mono text-xs tabular-nums text-[var(--app-text)]">
                       {report.report_date}
                     </span>
-                    <StatusBadge tone={statusTone(visible.status)}>
-                      {statusLabels[locale][visible.status]}
-                    </StatusBadge>
+                    <span className="flex min-w-0 items-center gap-2">
+                      {(visible.morning_supplements?.length ?? 0) > 0 ? (
+                        <span className="text-xs text-[var(--app-text-secondary)]">
+                          {labels.morningSupplementShort}
+                        </span>
+                      ) : null}
+                      <StatusBadge tone={statusTone(visible.status)}>
+                        {statusLabels[locale][visible.status]}
+                      </StatusBadge>
+                    </span>
                   </button>
                   {expanded ? (
                     <div className="mt-3 space-y-3 text-xs leading-5 text-[var(--app-text-secondary)]">
@@ -424,6 +451,30 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                           <div className="break-all font-mono">
                             {attempt.run_id}
                           </div>
+                        </div>
+                      ))}
+                      {(visible.morning_supplements ?? []).map((supplement) => (
+                        <div key={supplement.run_id}>
+                          <div className="font-semibold text-[var(--app-text)]">
+                            {labels.morningSupplement}
+                          </div>
+                          <div>
+                            {supplement.status} ·{' '}
+                            {supplement.finished_at ??
+                              supplement.started_at ??
+                              '--'}
+                          </div>
+                          {supplement.selected_signals.map((signal) => (
+                            <div key={`${signal.symbol}:${signal.direction}`}>
+                              {signal.symbol} · {signal.direction} ·{' '}
+                              {signal.quote_timestamp ?? '--'}
+                            </div>
+                          ))}
+                          {supplement.blockers.map((blocker) => (
+                            <div key={blocker}>
+                              {formatPublicCode(blocker, locale)}
+                            </div>
+                          ))}
                         </div>
                       ))}
                       {visible.daily_evidence_runs.map((run) => (

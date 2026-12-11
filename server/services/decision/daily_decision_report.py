@@ -15,8 +15,10 @@ from server.services.ai_shadow.ai_shadow_research_daily_artifacts import (
 from server.services.decision.daily_decision_background_schedule import next_trading_day
 from server.services.decision.daily_decision_evidence_contracts import (
     DAILY_CANDIDATE_BACKGROUND_ATTEMPT_RUN_TYPE,
+    DAILY_CANDIDATE_MORNING_SUPPLEMENT_RUN_TYPE,
     DAILY_CANDIDATE_PREPARATION_CHECK_RUN_TYPE,
     DAILY_DECISION_EVIDENCE_AUTOMATION_RUN_TYPE,
+    MORNING_SUPPLEMENT_SCHEMA,
 )
 from server.services.decision.daily_decision_evidence_identity import (
     daily_candidate_input_fingerprint,
@@ -33,6 +35,7 @@ _RUN_TYPES = (
     DAILY_CANDIDATE_BACKGROUND_ATTEMPT_RUN_TYPE,
     DAILY_DECISION_EVIDENCE_AUTOMATION_RUN_TYPE,
     PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
+    DAILY_CANDIDATE_MORNING_SUPPLEMENT_RUN_TYPE,
 )
 
 
@@ -310,6 +313,10 @@ def _daily_report(
         "calendar_evidence_ref": calendar_ref,
         "preparations": preparations,
         "attempts": attempts,
+        "morning_supplements": [
+            _morning_supplement_summary(row)
+            for row in rows[DAILY_CANDIDATE_MORNING_SUPPLEMENT_RUN_TYPE]
+        ],
         "daily_evidence_runs": evidence,
         "scans": [
             {
@@ -341,6 +348,55 @@ def _payload(row: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _morning_supplement_summary(row: dict[str, Any]) -> dict[str, Any]:
+    payload = _payload(row)
+    expected = payload.pop("evidence_fingerprint", None)
+    signals = payload.get("selected_signals", [])
+    blockers = payload.get("blockers", [])
+    raw_count = payload.get("raw_signal_count", 0)
+    valid = (
+        payload.get("schema_version") == MORNING_SUPPLEMENT_SCHEMA
+        and payload.get("run_date") == row.get("run_date")
+        and payload.get("status") == row.get("status")
+        and payload.get("preview_only") is True
+        and payload.get("authorizes_execution") is False
+        and payload.get("qualifies_reviewed_early_window") is False
+        and payload.get("creates_action_tasks") is False
+        and payload.get("risk_evaluation_performed") is False
+        and row.get("status")
+        in {"completed_preview", "completed_no_candidate", "blocked", "interrupted"}
+        and isinstance(signals, list)
+        and all(
+            isinstance(item, dict)
+            and isinstance(item.get("symbol"), str)
+            and item.get("direction") in {"buy", "sell"}
+            and isinstance(item.get("quote_timestamp"), str)
+            for item in signals
+        )
+        and isinstance(blockers, list)
+        and all(isinstance(item, str) for item in blockers)
+        and type(raw_count) is int
+        and raw_count >= 0
+        and isinstance(expected, str)
+        and expected == content_fingerprint(payload)
+    )
+    return {
+        **_run_identity(row),
+        "status": row.get("status")
+        if valid or row.get("status") == "claimed"
+        else "unavailable",
+        "preview_only": True,
+        "authorizes_execution": False,
+        "qualifies_reviewed_early_window": False,
+        "raw_signal_count": raw_count if valid else 0,
+        "selected_signals": signals
+        if valid and row.get("status") == "completed_preview"
+        else [],
+        "blockers": blockers if valid else [],
+        "quote_fetch_run_id": payload.get("quote_fetch_run_id") if valid else None,
+    }
 
 
 def _run_identity(row: dict[str, Any]) -> dict[str, Any]:
