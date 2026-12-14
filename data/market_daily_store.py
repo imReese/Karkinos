@@ -952,6 +952,42 @@ def _read_market_window_authority(
     return frame
 
 
+def latest_stock_receipt_status(database_path, *, through: str) -> dict[str, object]:
+    """Replay the newest dated batch without preparing or mutating the store."""
+    from contextlib import closing
+
+    with closing(connect_meta_sqlite(database_path, readonly=True)) as conn:
+        conn.execute("BEGIN")
+        row = conn.execute(
+            "SELECT trade_date, provider_name, receipt_json, created_at "
+            "FROM market_daily_ingestion_receipts WHERE trade_date <= ? "
+            "ORDER BY trade_date DESC, created_at DESC, provider_name LIMIT 1",
+            (through,),
+        ).fetchone()
+        if row is None:
+            return {"status": "missing", "expected_date": through}
+        day, provider, raw, created_at = row
+        receipt = json.loads(raw)
+        if (
+            receipt.get("trade_date") != day
+            or receipt.get("provider_name") != provider
+            or not verify_market_daily_receipt_on_connection(conn, receipt)
+        ):
+            return {
+                "status": "blocked",
+                "expected_date": through,
+                "reason": "market_daily_ingestion_receipt_drift",
+            }
+        return {
+            "status": "ready" if day == through else "stale",
+            "trade_date": day,
+            "expected_date": through,
+            "provider": provider,
+            "row_count": receipt["row_count"],
+            "last_success_at": created_at,
+        }
+
+
 def verify_market_daily_receipt_on_connection(
     conn: sqlite3.Connection,
     receipt: dict[str, object],

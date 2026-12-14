@@ -103,7 +103,7 @@ test('shows failed and orphan days without promoting research previews', async (
     async (input: RequestInfo | URL) =>
       new Response(
         JSON.stringify(
-          String(input).endsWith('/2026-09-23')
+          String(input).split('?')[0].endsWith('/2026-09-23')
             ? {
                 ...missing,
                 candidate_outcomes: {
@@ -151,7 +151,7 @@ test('shows failed and orphan days without promoting research previews', async (
                   },
                 },
               }
-            : String(input).endsWith('/2026-09-24')
+            : String(input).split('?')[0].endsWith('/2026-09-24')
               ? failed
               : {
                   schema_version: 'karkinos.decision.daily_report_index.v1',
@@ -178,9 +178,9 @@ test('shows failed and orphan days without promoting research previews', async (
   expect(await within(panel).findByText('生成失败')).toBeTruthy();
   expect(within(panel).getByText('未形成当日报告')).toBeTruthy();
   fireEvent.click(within(panel).getByText('2026-09-24'));
-  expect(within(panel).getByText(/portfolio_snapshot/)).toBeTruthy();
+  expect(await within(panel).findByText(/portfolio_snapshot/)).toBeTruthy();
   fireEvent.click(within(panel).getByText('2026-09-23'));
-  expect(within(panel).getByText(/600869 · buy/)).toBeTruthy();
+  expect(await within(panel).findByText(/600869 · buy/)).toBeTruthy();
   expect(within(panel).getByText(/信号未绑定当日最终报告/)).toBeTruthy();
   expect(within(panel).getByText(/301251 · buy_candidate/)).toBeTruthy();
   expect(within(panel).getByText(/研究预览 · 不构成账户买入建议/)).toBeTruthy();
@@ -193,11 +193,11 @@ test('shows failed and orphan days without promoting research previews', async (
     ).getAllByText(/历史研究快照未绑定行情来源/).length,
   ).toBeGreaterThan(0);
   expect(fetchMock).toHaveBeenCalledWith(
-    '/api/decision/daily-reports?limit=20&offset=0',
+    '/api/decision/daily-reports?limit=20&offset=0&summary_only=true',
     expect.anything(),
   );
   expect(fetchMock).toHaveBeenCalledWith(
-    '/api/decision/daily-reports/2026-09-23',
+    '/api/decision/daily-reports/2026-09-23?blocked_limit=25&blocked_offset=0',
     expect.anything(),
   );
 });
@@ -229,7 +229,7 @@ test('shows observed denominator beside all formal candidates and explains legac
       async (input: RequestInfo | URL) =>
         new Response(
           JSON.stringify(
-            String(input).endsWith('/2026-09-22')
+            String(input).split('?')[0].endsWith('/2026-09-22')
               ? {
                   ...formal,
                   candidate_outcomes: {

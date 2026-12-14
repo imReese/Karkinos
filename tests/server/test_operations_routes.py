@@ -848,3 +848,35 @@ def test_paper_shadow_run_review_route_rejects_failed_run_manual_handoff(
     assert saved is not None
     assert saved["review_status"] is None
     assert saved["next_manual_review_step"] == "inspect_failed_run"
+
+
+def test_daily_diagnostics_partial_failure_preserves_other_read_only_evidence(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from server.db import AppDatabase
+    from server.services.decision import daily_diagnostics as diagnostics
+
+    db = AppDatabase(tmp_path.resolve() / "app.db")
+    db.init_sync()
+    state = SimpleNamespace(
+        db=db, config=SimpleNamespace(market_calendar_auto_sync=True)
+    )
+    monkeypatch.setattr("server.dependencies.get_app_state", lambda: state)
+
+    def unavailable(*args, **kwargs):
+        raise ValueError("unreadable private detail")
+
+    monkeypatch.setattr(
+        diagnostics, "build_account_truth_evidence_readiness", unavailable
+    )
+    result = _endpoint("/api/operations/daily-diagnostics")()
+    assert result["account"] == {"status": "unavailable"}
+    assert "unreadable private detail" not in str(result)
+    assert result["runtime"]["components"]["api"]["status"] == "ready"
+    assert result["decision"]["status"] != "formal_candidate"
+    assert result["window"]["official_calendar_verified"] is False
+    assert result["read_only"] is True and result["authorizes_execution"] is False
+    assert db.list_automation_runs_sync() == []
+    assert not (tmp_path / "meta.db").exists()

@@ -7,6 +7,7 @@ import { formatInstrumentDisplayLabel } from '../../../shared/instrument-display
 import { StatusBadge } from '../../../shared/ui/workbench';
 
 const PAGE_SIZE = 20;
+const BLOCKED_PAGE_SIZE = 25;
 const OUTCOME_HORIZONS = ['T+1', 'T+5', 'T+20'] as const;
 
 type CandidateHorizon = {
@@ -134,6 +135,7 @@ export type DailyDecisionReport = {
   candidates: DailyReportCandidate[];
   blocked_signals: DailyReportBlockedSignal[];
   blocked_signal_count: number;
+  blocked_reason_counts?: Record<string, number>;
   research_previews: Array<{
     run_id: string;
     selection_id: string;
@@ -167,7 +169,16 @@ export type DailyDecisionReport = {
 type DailyDecisionReportIndex = {
   schema_version: 'karkinos.decision.daily_report_index.v1';
   status: 'complete' | 'partial' | 'unavailable';
-  reports: DailyDecisionReport[];
+  reports: Array<
+    Pick<
+      DailyDecisionReport,
+      | 'report_date'
+      | 'status'
+      | 'authoritative_candidate_count'
+      | 'blocked_signal_count'
+      | 'reason_codes'
+    > & { has_supplement: boolean }
+  >;
   has_more: boolean;
   blockers: string[];
 };
@@ -177,7 +188,7 @@ function useDailyDecisionReportsQuery(page: number) {
     queryKey: ['decision', 'daily-reports', page],
     queryFn: () =>
       apiClient<DailyDecisionReportIndex>(
-        `/api/decision/daily-reports?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`,
+        `/api/decision/daily-reports?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}&summary_only=true`,
       ),
     staleTime: 15_000,
     refetchOnWindowFocus: true,
@@ -308,94 +319,98 @@ function MorningSupplementView({
   );
 }
 
+function reportLabels(locale: 'zh' | 'en') {
+  return locale === 'zh'
+    ? {
+        title: '每日决策记录',
+        detail:
+          '按当时保存的运行与信号复盘；失败、未运行和研究预览均单独保留。',
+        loading: '正在读取每日记录…',
+        error: '每日记录读取失败。',
+        unavailable: '缺少已核验交易日历，无法确认历史覆盖范围。',
+        partial: '更早交易日历未核验，历史覆盖范围不完整。',
+        researchUnavailable: '研究记录不可核验，不能判定该日没有研究预览。',
+        noCandidate: '当日没有已绑定最终报告的正式候选。',
+        formal: '正式信号',
+        orphan: '信号未绑定当日最终报告',
+        research: '研究预览 · 不构成账户买入建议',
+        attempt: '当日尝试',
+        morningSupplement: '上午补充决策 · 仅供研究复核，不构成正式早盘候选',
+        morningSupplementShort: '上午补跑',
+        final: '最终证据',
+        scan: '扫描',
+        accountBlocked: '账户条件未通过',
+        blockedSourceUnavailable: '原始信号未保存完整，无法核验后续表现。',
+        reason: '原因',
+        failure: '失败阶段',
+        previous: '较新日期',
+        next: '更早日期',
+        source: '来源',
+        frozen: '信号冻结价',
+        detailLoading: '正在核验当日复盘…',
+        detailError: '当日复盘详情读取失败。',
+        outcomeMethod:
+          '复盘按次一交易日开盘至目标日收盘计算，未计费用、分红或实际成交。',
+        formalHits: '正式信号方向命中',
+        formalCoverage: '正式候选',
+        observed: '已评估',
+      }
+    : {
+        title: 'Daily decision history',
+        detail:
+          'Replays persisted runs and signals. Failures, missing days, and research previews remain distinct.',
+        loading: 'Reading daily reports…',
+        error: 'Daily reports could not be read.',
+        unavailable:
+          'A verified trading calendar is needed for history coverage.',
+        partial:
+          'Older trading calendars are unverified; history coverage is incomplete.',
+        researchUnavailable:
+          'Research history could not be verified for this day.',
+        noCandidate: 'No formal candidate is bound to a final daily report.',
+        formal: 'Formal signal',
+        orphan: 'Signal not bound to the final daily report',
+        research: 'Research preview · not an account buy recommendation',
+        attempt: 'Daily attempt',
+        morningSupplement:
+          'Morning supplemental decision · review-only, not a formal early-window candidate',
+        morningSupplementShort: 'Morning supplement',
+        final: 'Final evidence',
+        scan: 'Scan',
+        accountBlocked: 'Account eligibility blocked',
+        blockedSourceUnavailable:
+          'The frozen raw signal is incomplete, so its later price move cannot be verified.',
+        reason: 'Reason',
+        failure: 'Failure stage',
+        previous: 'Newer dates',
+        next: 'Older dates',
+        source: 'Source',
+        frozen: 'Frozen signal price',
+        detailLoading: 'Verifying this daily report…',
+        detailError: 'Daily report detail could not be read.',
+        outcomeMethod:
+          'Price moves run from the next session open to the target close; fees, dividends and actual fills are excluded.',
+        formalHits: 'Formal signal directional hits',
+        formalCoverage: 'Formal candidates',
+        observed: 'Observed',
+      };
+}
+
 export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
   const [page, setPage] = useState(0);
   const reportsQuery = useDailyDecisionReportsQuery(page);
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
+  const [blockedOffset, setBlockedOffset] = useState(0);
   const detailQuery = useQuery({
-    queryKey: ['decision', 'daily-report', expandedDate],
+    queryKey: ['decision', 'daily-report', expandedDate, blockedOffset],
     queryFn: () =>
       apiClient<DailyDecisionReport>(
-        `/api/decision/daily-reports/${expandedDate}`,
+        `/api/decision/daily-reports/${expandedDate}?blocked_limit=${BLOCKED_PAGE_SIZE}&blocked_offset=${blockedOffset}`,
       ),
     enabled: expandedDate !== null,
     staleTime: 15_000,
   });
-  const labels =
-    locale === 'zh'
-      ? {
-          title: '每日决策记录',
-          detail:
-            '按当时保存的运行与信号复盘；失败、未运行和研究预览均单独保留。',
-          loading: '正在读取每日记录…',
-          error: '每日记录读取失败。',
-          unavailable: '缺少已核验交易日历，无法确认历史覆盖范围。',
-          partial: '更早交易日历未核验，历史覆盖范围不完整。',
-          researchUnavailable: '研究记录不可核验，不能判定该日没有研究预览。',
-          noCandidate: '当日没有已绑定最终报告的正式候选。',
-          formal: '正式信号',
-          orphan: '信号未绑定当日最终报告',
-          research: '研究预览 · 不构成账户买入建议',
-          attempt: '当日尝试',
-          morningSupplement: '上午补充决策 · 仅供研究复核，不构成正式早盘候选',
-          morningSupplementShort: '上午补跑',
-          final: '最终证据',
-          scan: '扫描',
-          accountBlocked: '账户条件未通过',
-          blockedSourceUnavailable: '原始信号未保存完整，无法核验后续表现。',
-          reason: '原因',
-          failure: '失败阶段',
-          previous: '较新日期',
-          next: '更早日期',
-          source: '来源',
-          frozen: '信号冻结价',
-          detailLoading: '正在核验当日复盘…',
-          detailError: '当日复盘详情读取失败。',
-          outcomeMethod:
-            '复盘按次一交易日开盘至目标日收盘计算，未计费用、分红或实际成交。',
-          formalHits: '正式信号方向命中',
-          formalCoverage: '正式候选',
-          observed: '已评估',
-        }
-      : {
-          title: 'Daily decision history',
-          detail:
-            'Replays persisted runs and signals. Failures, missing days, and research previews remain distinct.',
-          loading: 'Reading daily reports…',
-          error: 'Daily reports could not be read.',
-          unavailable:
-            'A verified trading calendar is needed for history coverage.',
-          partial:
-            'Older trading calendars are unverified; history coverage is incomplete.',
-          researchUnavailable:
-            'Research history could not be verified for this day.',
-          noCandidate: 'No formal candidate is bound to a final daily report.',
-          formal: 'Formal signal',
-          orphan: 'Signal not bound to the final daily report',
-          research: 'Research preview · not an account buy recommendation',
-          attempt: 'Daily attempt',
-          morningSupplement:
-            'Morning supplemental decision · review-only, not a formal early-window candidate',
-          morningSupplementShort: 'Morning supplement',
-          final: 'Final evidence',
-          scan: 'Scan',
-          accountBlocked: 'Account eligibility blocked',
-          blockedSourceUnavailable:
-            'The frozen raw signal is incomplete, so its later price move cannot be verified.',
-          reason: 'Reason',
-          failure: 'Failure stage',
-          previous: 'Newer dates',
-          next: 'Older dates',
-          source: 'Source',
-          frozen: 'Frozen signal price',
-          detailLoading: 'Verifying this daily report…',
-          detailError: 'Daily report detail could not be read.',
-          outcomeMethod:
-            'Price moves run from the next session open to the target close; fees, dividends and actual fills are excluded.',
-          formalHits: 'Formal signal directional hits',
-          formalCoverage: 'Formal candidates',
-          observed: 'Observed',
-        };
+  const labels = reportLabels(locale);
 
   return (
     <section data-testid="daily-decision-report-panel" className="min-w-0">
@@ -423,13 +438,12 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
           <div className="mt-3 max-h-[28rem] divide-y divide-[var(--app-divider)] overflow-y-auto border-y border-[var(--app-divider)] pr-1">
             {reportsQuery.data.reports.map((report) => {
               const expanded = expandedDate === report.report_date;
-              const detail =
+              const visible =
                 expanded && detailQuery.data?.report_date === report.report_date
                   ? detailQuery.data
                   : null;
-              const visible = detail ?? report;
               const outcomes = new Map(
-                visible.candidate_outcomes?.items
+                visible?.candidate_outcomes?.items
                   .filter((item) => item.source_ref)
                   .map((item) => [item.source_ref, item]) ?? [],
               );
@@ -439,33 +453,52 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                     type="button"
                     className="flex w-full min-w-0 items-center justify-between gap-3 text-left"
                     aria-expanded={expanded}
-                    onClick={() =>
-                      setExpandedDate(expanded ? null : report.report_date)
-                    }
+                    onClick={() => {
+                      setBlockedOffset(0);
+                      setExpandedDate(expanded ? null : report.report_date);
+                    }}
                   >
                     <span className="font-mono text-xs tabular-nums text-[var(--app-text)]">
                       {report.report_date}
                     </span>
                     <span className="flex min-w-0 items-center gap-2">
-                      {(visible.morning_supplements?.length ?? 0) > 0 ? (
+                      {report.blocked_signal_count > 0 ? (
+                        <span className="app-muted text-xs">
+                          {labels.accountBlocked} ·{' '}
+                          {report.blocked_signal_count}
+                        </span>
+                      ) : null}
+                      {report.has_supplement ? (
                         <span className="text-xs text-[var(--app-text-secondary)]">
                           {labels.morningSupplementShort}
                         </span>
                       ) : null}
-                      <StatusBadge tone={statusTone(visible.status)}>
-                        {statusLabels[locale][visible.status]}
+                      <StatusBadge
+                        tone={statusTone(visible?.status ?? report.status)}
+                      >
+                        {statusLabels[locale][visible?.status ?? report.status]}
                       </StatusBadge>
                     </span>
                   </button>
-                  {expanded ? (
+                  {expanded && detailQuery.isLoading ? (
+                    <p role="status">{labels.detailLoading}</p>
+                  ) : null}
+                  {expanded && detailQuery.isError ? (
+                    <p role="alert">{labels.detailError}</p>
+                  ) : null}
+                  {visible ? (
                     <div className="mt-3 space-y-3 text-xs leading-5 text-[var(--app-text-secondary)]">
-                      {detailQuery.isLoading ? (
-                        <p role="status">{labels.detailLoading}</p>
-                      ) : null}
-                      {detailQuery.isError ? (
-                        <p role="alert">{labels.detailError}</p>
-                      ) : null}
-                      {detail ? <p>{labels.outcomeMethod}</p> : null}
+                      <p>{labels.outcomeMethod}</p>
+                      {visible.reason_codes
+                        .filter(
+                          (code) => !code.startsWith('account_buy_blocked:'),
+                        )
+                        .slice(0, 5)
+                        .map((reason) => (
+                          <div key={reason}>
+                            {labels.reason}: {formatPublicCode(reason, locale)}
+                          </div>
+                        ))}
                       {visible.attempts.map((attempt) => (
                         <div key={attempt.run_id}>
                           <div>
@@ -506,35 +539,6 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                           <div className="break-all font-mono">
                             {scan.run_id}
                           </div>
-                        </div>
-                      ))}
-                      {visible.blocked_signals.map((item, index) => (
-                        <div
-                          key={`${item.scan_run_id}:${item.symbol}:${index}`}
-                        >
-                          <span className="font-semibold text-[var(--app-text)]">
-                            {formatInstrumentDisplayLabel(item)}
-                          </span>{' '}
-                          · {labels.accountBlocked} · {item.board} ·{' '}
-                          {formatPublicCode(item.reason, locale)}
-                          {typeof item.frozen_price === 'number' ? (
-                            <div>
-                              {labels.frozen} ({item.frozen_market_date ?? '--'}
-                              ): {item.frozen_price.toFixed(2)}
-                            </div>
-                          ) : null}
-                          {item.source_ref ? (
-                            <div className="break-all font-mono">
-                              {labels.source}: {item.source_ref}
-                            </div>
-                          ) : null}
-                          {!item.source_bound ? (
-                            <div>{labels.blockedSourceUnavailable}</div>
-                          ) : null}
-                          <CandidateOutcomeView
-                            outcome={outcomes.get(item.source_ref)}
-                            locale={locale}
-                          />
                         </div>
                       ))}
                       {visible.candidates.length === 0 ? (
@@ -585,10 +589,10 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                           </div>
                         )),
                       )}
-                      {detail?.candidate_outcomes
+                      {visible?.candidate_outcomes
                         ? OUTCOME_HORIZONS.map((horizon) => {
                             const hits =
-                              detail.candidate_outcomes!
+                              visible.candidate_outcomes!
                                 .formal_authoritative_directional_hits[horizon];
                             return hits &&
                               visible.authoritative_candidate_count ? (
@@ -605,11 +609,92 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                       {visible.research_history_status === 'unavailable' ? (
                         <p>{labels.researchUnavailable}</p>
                       ) : null}
-                      {visible.reason_codes.slice(0, 5).map((reason) => (
-                        <div key={reason}>
-                          {labels.reason}: {formatPublicCode(reason, locale)}
-                        </div>
-                      ))}
+                      {visible.blocked_signal_count > 0 ? (
+                        <section className="space-y-2 border-t border-[var(--app-divider)] pt-3">
+                          <div className="font-semibold">
+                            {labels.accountBlocked} ·{' '}
+                            {visible.blocked_signal_count}
+                          </div>
+                          <div className="flex flex-wrap gap-3">
+                            {Object.entries(
+                              visible.blocked_reason_counts ?? {},
+                            ).map(([reason, count]) => (
+                              <span key={reason}>
+                                {formatPublicCode(reason, locale)} · {count}
+                              </span>
+                            ))}
+                          </div>
+                          {visible.blocked_signal_count > BLOCKED_PAGE_SIZE ? (
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                className="app-button-secondary px-2 py-1 disabled:opacity-50"
+                                disabled={blockedOffset === 0}
+                                onClick={() =>
+                                  setBlockedOffset(
+                                    Math.max(
+                                      0,
+                                      blockedOffset - BLOCKED_PAGE_SIZE,
+                                    ),
+                                  )
+                                }
+                              >
+                                {locale === 'zh' ? '上一页' : 'Previous'}
+                              </button>
+                              <span className="tabular-nums">
+                                {blockedOffset + 1}–
+                                {blockedOffset + visible.blocked_signals.length}{' '}
+                                / {visible.blocked_signal_count}
+                              </span>
+                              <button
+                                type="button"
+                                className="app-button-secondary px-2 py-1 disabled:opacity-50"
+                                disabled={
+                                  blockedOffset + BLOCKED_PAGE_SIZE >=
+                                  visible.blocked_signal_count
+                                }
+                                onClick={() =>
+                                  setBlockedOffset(
+                                    blockedOffset + BLOCKED_PAGE_SIZE,
+                                  )
+                                }
+                              >
+                                {locale === 'zh' ? '下一页' : 'Next'}
+                              </button>
+                            </div>
+                          ) : null}
+                          {visible.blocked_signals.map((item, index) => (
+                            <div
+                              key={`${item.scan_run_id}:${item.symbol}:${index}`}
+                            >
+                              <span className="font-semibold text-[var(--app-text)]">
+                                {formatInstrumentDisplayLabel(item)}
+                              </span>{' '}
+                              · {labels.accountBlocked} · {item.board} ·{' '}
+                              {formatPublicCode(item.reason, locale)}
+                              {typeof item.frozen_price === 'number' ? (
+                                <div>
+                                  {labels.frozen} (
+                                  {item.frozen_market_date ?? '--'}
+                                  ): {item.frozen_price.toFixed(2)}
+                                </div>
+                              ) : null}
+                              {item.source_ref ? (
+                                <div className="break-all font-mono">
+                                  {labels.source}: {item.source_ref}
+                                </div>
+                              ) : null}
+                              {!item.source_bound ? (
+                                <div>{labels.blockedSourceUnavailable}</div>
+                              ) : null}
+                              <CandidateOutcomeView
+                                outcome={outcomes.get(item.source_ref)}
+                                locale={locale}
+                              />
+                            </div>
+                          ))}
+                        </section>
+                      ) : null}
                       <div className="break-all font-mono">
                         {labels.source}: {visible.calendar_evidence_ref}
                       </div>

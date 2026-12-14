@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -110,7 +110,9 @@ def create_router() -> APIRouter:
             _raise_decision_quality_http_error(exc)
 
     @router.get("/daily-reports")
-    async def list_daily_reports(limit: int = 20, offset: int = 0) -> dict[str, Any]:
+    async def list_daily_reports(
+        limit: int = 20, offset: int = 0, summary_only: bool = False
+    ) -> dict[str, Any]:
         """Read persisted results for verified trading days, including missing days."""
         from server.dependencies import get_app_state
         from server.services.decision.daily_decision_report import (
@@ -123,6 +125,7 @@ def create_router() -> APIRouter:
                 get_app_state().db,
                 limit=limit,
                 offset=offset,
+                summary_only=summary_only,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -130,7 +133,9 @@ def create_router() -> APIRouter:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @router.get("/daily-reports/{report_date}")
-    async def get_daily_report(report_date: str) -> dict[str, Any]:
+    async def get_daily_report(
+        report_date: str, blocked_limit: int | None = None, blocked_offset: int = 0
+    ) -> dict[str, Any]:
         """Read the exact frozen sources for one verified trading day."""
         from server.dependencies import get_app_state
         from server.services.decision.daily_decision_report import (
@@ -142,7 +147,13 @@ def create_router() -> APIRouter:
 
         try:
             db = get_app_state().db
-            report = await asyncio.to_thread(get_daily_decision_report, db, report_date)
+            report = await asyncio.to_thread(
+                get_daily_decision_report,
+                db,
+                report_date,
+                blocked_limit=blocked_limit,
+                blocked_offset=blocked_offset,
+            )
             outcomes = await asyncio.to_thread(
                 evaluate_daily_candidate_outcomes, db, report
             )
@@ -579,7 +590,7 @@ def _qualification_reason_codes(evidence: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(blockers))
 
 
-def _raise_decision_quality_http_error(exc: Exception) -> None:
+def _raise_decision_quality_http_error(exc: Exception) -> NoReturn:
     if isinstance(exc, LookupError):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if isinstance(exc, (IdempotencyConflict, DecisionQualityTargetDrift)):

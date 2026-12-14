@@ -471,6 +471,17 @@ def test_account_blocked_buy_is_not_normal_no_signal(monkeypatch) -> None:
     assert daily["scans"][0]["account_blocked_buys"][0]["symbol"] == "301251"
     assert daily["blocked_signals"][0]["frozen_price"] == 66.0
     assert daily["blocked_signals"][0]["source_bound"] is True
+    summary = report.list_daily_decision_reports(
+        db, limit=1, as_of=date(2026, 9, 24), summary_only=True
+    )["reports"][0]
+    assert summary["status"] == daily["status"]
+    assert summary["blocked_signal_count"] == 1 and "blocked_signals" not in summary
+    page = report.get_daily_decision_report(
+        db, "2026-09-24", blocked_limit=1, blocked_offset=1
+    )
+    assert page["blocked_signal_count"] == 1 and page["blocked_signals"] == []
+    assert page["scans"][0]["account_blocked_buys"] == []
+    assert page["blocked_reason_counts"] == {"board_permission_disabled": 1}
     assert daily["blocked_signals"][0]["report_authoritative"] is False
     assert (
         "account_buy_blocked:301251:board_permission_disabled" in daily["reason_codes"]

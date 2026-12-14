@@ -1993,3 +1993,61 @@ test('does not treat an expired or degraded valuation as a complete valuation in
   ).toHaveTextContent('待估值');
   expect(within(summarySection).queryByText('Evidence complete')).toBeNull();
 });
+
+test('daily diagnostics loads on demand and separates service status from blocked decisions', async () => {
+  const base = installFetch();
+  const user = userEvent.setup();
+  const url = '/api/operations/daily-diagnostics';
+  const calls = vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === url
+      ? Response.json({
+          as_of: '2026-12-14T04:00:00Z',
+          runtime: { status: 'ready' },
+          account: { status: 'ready' },
+          daily_bars: {
+            status: 'ready',
+            trade_date: '2026-12-11',
+            row_count: 5579,
+            provider: 'fixture',
+          },
+          history: { status: 'blocked', uncovered: 120 },
+          budget: {
+            groups: { example: { used: 100, remaining: 0, limit: 100 } },
+          },
+          research: {
+            status: 'failed',
+            reason: 'deepseek_off_peak_runway_insufficient',
+          },
+          decision: {
+            status: 'blocked',
+            reason:
+              'promoted_strategy_universe_scan:signal_selection_changed_after_quote_freeze',
+          },
+          window: {
+            status: 'available',
+            official_calendar_verified: true,
+            window_start: '2026-12-15T09:35:00+08:00',
+            window_end: '2026-12-15T09:45:00+08:00',
+          },
+        })
+      : base(input),
+  );
+  vi.stubGlobal('fetch', calls);
+  renderPage('zh');
+  expect(calls.mock.calls.some(([path]) => String(path) === url)).toBe(false);
+  await user.click(screen.getByRole('button', { name: '每日运行诊断' }));
+  const panel = await screen.findByTestId('daily-diagnostics');
+  expect(await within(panel).findByText('心跳正常')).toBeTruthy();
+  expect(within(panel).getByText(/09:35.*09:45/)).toBeTruthy();
+  expect(
+    within(panel).getAllByText('冻结行情后选集发生变化').length,
+  ).toBeGreaterThan(0);
+  await user.click(within(panel).getByText('数据源额度'));
+  expect(within(panel).getByText(/example · 100 \/ 100/)).toBeTruthy();
+  await user.click(within(panel).getByRole('button', { name: '刷新状态' }));
+  await waitFor(() =>
+    expect(
+      calls.mock.calls.filter(([path]) => String(path) === url),
+    ).toHaveLength(2),
+  );
+});

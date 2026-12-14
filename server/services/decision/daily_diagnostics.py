@@ -1,0 +1,228 @@
+"""Read the independent daily operating signals for the overview."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from data.market_daily_store import latest_stock_receipt_status
+from server.persistence.ai_shadow_research_worker_jobs import (
+    AiShadowResearchWorkerJobStore,
+)
+from server.persistence.market_daily_call_budget import (
+    market_daily_provider_call_budget_status,
+)
+from server.projections.system_readiness import build_system_readiness
+from server.services.account.account_truth_evidence_readiness import (
+    build_account_truth_evidence_readiness,
+)
+from server.services.ai_shadow.ai_shadow_research_worker_status import (
+    build_ai_shadow_research_worker_status,
+)
+from server.services.decision.daily_decision_background_schedule import (
+    project_daily_candidate_background_schedule,
+)
+from server.services.decision.daily_decision_evidence_contracts import SHANGHAI_TZ
+from server.services.decision.daily_decision_evidence_values import object_dict
+from server.services.decision.daily_decision_morning_supplement import (
+    project_morning_supplement_schedule,
+)
+from server.services.decision.daily_decision_report import list_daily_decision_reports
+from server.services.market.market_universe_automation import (
+    MARKET_UNIVERSE_AUTOMATION_RUN_TYPE,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _read(name: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    try:
+        return reader()
+    except Exception:
+        # One unavailable source must not hide unrelated operating evidence.
+        logger.warning("Daily diagnostic unavailable: %s", name, exc_info=True)
+        return {"status": "unavailable"}
+
+
+def _coverage(db, expected):
+    runs = db.list_automation_runs_sync(
+        run_type=MARKET_UNIVERSE_AUTOMATION_RUN_TYPE, limit=30
+    )
+    if not runs:
+        return {"status": "missing"}
+    latest = runs[0]
+    data = json.loads(latest["payload_json"])
+    complete = (
+        latest["status"] == "completed"
+        and data.get("full_market_history_frozen") is True
+    )
+    return {
+        "status": (
+            "ready" if expected and data.get("trade_date") == expected else "stale"
+        )
+        if complete
+        else "blocked",
+        "trade_date": data.get("trade_date"),
+        "as_of": latest.get("finished_at"),
+        "last_success_at": next(
+            (r["finished_at"] for r in runs if r["status"] == "completed"), None
+        ),
+        "reason": next(iter(data.get("blockers") or []), None),
+        "uncovered": data.get("full_market_uncovered_symbol_session_count"),
+        "exchanges": data.get("uncovered_symbol_sessions_by_exchange") or {},
+        "halted": data.get("verified_halt_session_count"),
+    }
+
+
+def _research(db, today):
+    jobs = build_ai_shadow_research_worker_status(
+        AiShadowResearchWorkerJobStore(db.path)
+    )["jobs"]
+    # The next night may already be queued when today's window closes.
+    current = next((job for job in jobs if job["run_date"] == today), None)
+    pending = next((job for job in jobs if job["status"] == "pending"), None)
+    job = (
+        current
+        or next((row for row in jobs if row["status"] == "leased"), None)
+        or pending
+    )
+    if not job:
+        return {"status": "missing"}
+    result = job.get("last_result") or {}
+    return {
+        "status": job["status"],
+        "run_date": job["run_date"],
+        "attempts": job["attempt_count"],
+        "first_blocker": (job.get("first_blocker") or {}).get("code"),
+        "reason": result.get("failure_code") or result.get("run_status"),
+        "start_before": (pending or job)["start_before"],
+        "next_at": pending.get("available_at") if pending else None,
+        "last_success_at": next(
+            (j["finished_at"] for j in jobs if j["status"] == "completed"), None
+        ),
+    }
+
+
+def _account(state, now):
+    result = build_account_truth_evidence_readiness(state, clock=lambda: now)
+    blockers = result.get("blockers")
+    return {
+        "status": result["status"],
+        "reason": blockers[0] if isinstance(blockers, list) and blockers else None,
+        "as_of": object_dict(result.get("snapshot_capture")).get("captured_at"),
+        "manual_action": result.get("next_manual_action"),
+    }
+
+
+def _decision(db, now, schedule):
+    today = now.astimezone(SHANGHAI_TZ).date()
+    reports = list_daily_decision_reports(db, as_of=today, limit=20, summary_only=True)[
+        "reports"
+    ]
+    current = next((r for r in reports if r["report_date"] == today.isoformat()), None)
+    status = schedule["status"]
+    if (
+        current
+        and current["status"] != "missing_run"
+        and status not in {"claim_in_progress", "claim_unresolved_after_window"}
+    ):
+        status = current["status"]
+    preview = project_morning_supplement_schedule(db=db, schedule=schedule, now=now)
+    return {
+        "status": status,
+        "as_of": (current or {}).get("finished_at"),
+        "reason": next(
+            iter((current or {}).get("reason_codes") or schedule.get("blockers") or []),
+            None,
+        ),
+        "last_success_at": next(
+            (
+                r["finished_at"]
+                for r in reports
+                if r["status"] in {"formal_candidate", "completed_no_signal"}
+            ),
+            None,
+        ),
+        "candidates": (current or {}).get("authoritative_candidate_count"),
+        "supplement": preview["status"],
+    }
+
+
+def build_daily_diagnostics(
+    state: Any, *, now: datetime | None = None
+) -> dict[str, Any]:
+    """Expose bounded projections only. No provider calls or task claims."""
+    observed = now or datetime.now(timezone.utc)
+    today = observed.astimezone(SHANGHAI_TZ).date().isoformat()
+    db = state.db
+    health = _read(
+        "service",
+        lambda: build_system_readiness(
+            db.path,
+            now=observed,
+            api_observed=True,
+            data_worker_enabled=getattr(
+                state.config, "market_calendar_auto_sync", None
+            ),
+        ),
+    )
+    expected = health.get("market_session", {}).get("latest_completed_trade_date")
+    subsystems = health.get("subsystems", {})
+    workers = {
+        name: {
+            "status": subsystems.get(name, {}).get("status", "unavailable"),
+            "as_of": subsystems.get(name, {}).get("as_of"),
+        }
+        for name in (
+            "api",
+            "database",
+            "background_worker",
+            "research_worker",
+            "valuation_read",
+        )
+    }
+    schedule = _read(
+        "schedule",
+        lambda: project_daily_candidate_background_schedule(db=db, now=observed),
+    )
+    window = schedule.get("next_reviewed_window") or {}
+    return {
+        "as_of": observed.isoformat(),
+        "market_date": today,
+        "runtime": {
+            "status": "ready"
+            if all(w["status"] in {"ready", "disabled"} for w in workers.values())
+            else "degraded",
+            "components": workers,
+        },
+        "account": _read("account", lambda: _account(state, observed)),
+        "daily_bars": _read(
+            "daily_bars",
+            lambda: latest_stock_receipt_status(
+                db.path.parent / "meta.db", through=expected
+            ),
+        )
+        if expected
+        else {"status": "unavailable"},
+        "history": _read("history", lambda: _coverage(db, expected)),
+        "budget": _read(
+            "budget",
+            lambda: market_daily_provider_call_budget_status(db.path, now=observed),
+        ),
+        "research": _read("research", lambda: _research(db, today)),
+        "decision": _read("decision", lambda: _decision(db, observed, schedule)),
+        "window": {
+            k: window.get(k)
+            for k in (
+                "status",
+                "window_start",
+                "window_end",
+                "official_calendar_verified",
+            )
+        },
+        "read_only": True,
+        "authorizes_execution": False,
+    }

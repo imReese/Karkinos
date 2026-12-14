@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -45,6 +46,7 @@ def list_daily_decision_reports(
     limit: int = 20,
     offset: int = 0,
     as_of: date | None = None,
+    summary_only: bool = False,
 ) -> dict[str, Any]:
     """List verified market sessions, including days without a run."""
 
@@ -70,7 +72,7 @@ def list_daily_decision_reports(
         if len(dates) > offset + limit:
             break
     selected = dates[offset : offset + limit]
-    research = _research_by_date(db, set(selected))
+    research = {} if summary_only else _research_by_date(db, set(selected))
     reports = [
         _daily_report(
             db,
@@ -78,6 +80,7 @@ def list_daily_decision_reports(
             calendar_ref=calendar_refs[run_date[:4]],
             research_previews=research.get(run_date, []),
             include_receipts=False,
+            summary_only=summary_only,
         )
         for run_date in selected
     ]
@@ -100,9 +103,21 @@ def list_daily_decision_reports(
     }
 
 
-def get_daily_decision_report(db: Any, report_date: str) -> dict[str, Any]:
+def get_daily_decision_report(
+    db: Any,
+    report_date: str,
+    *,
+    blocked_limit: int | None = None,
+    blocked_offset: int = 0,
+) -> dict[str, Any]:
     """Read one date from its exact persisted runs, never from current /today."""
 
+    if (
+        blocked_offset < 0
+        or (blocked_limit is None and blocked_offset)
+        or (blocked_limit is not None and not 1 <= blocked_limit <= 100)
+    ):
+        raise ValueError("blocked signal pagination is outside the supported range")
     try:
         parsed = date.fromisoformat(report_date)
     except ValueError as exc:
@@ -128,6 +143,8 @@ def get_daily_decision_report(db: Any, report_date: str) -> dict[str, Any]:
         calendar_ref=str(evidence_ref),
         research_previews=research.get(report_date, []),
         include_receipts=True,
+        blocked_limit=blocked_limit,
+        blocked_offset=blocked_offset,
     )
 
 
@@ -137,7 +154,7 @@ def _verified_calendar(
     reader = getattr(db, "get_market_calendar_snapshot_sync", None)
     row = reader(exchange="SSE", year=year) if callable(reader) else None
     validation = validate_verified_market_calendar(row)
-    if not validation.verified:
+    if row is None or not validation.verified:
         return [], None, [f"{year}:{item}" for item in validation.blockers]
     raw_days = row.get("days", row.get("days_json"))
     days = raw_days if isinstance(raw_days, list) else json.loads(str(raw_days))
@@ -155,6 +172,9 @@ def _daily_report(
     calendar_ref: str,
     research_previews: list[dict[str, Any]],
     include_receipts: bool,
+    summary_only: bool = False,
+    blocked_limit: int | None = None,
+    blocked_offset: int = 0,
 ) -> dict[str, Any]:
     reader = getattr(db, "list_automation_runs_sync", None)
     if not callable(reader):
@@ -183,7 +203,9 @@ def _daily_report(
         for row in rows[DAILY_DECISION_EVIDENCE_AUTOMATION_RUN_TYPE]
     ]
     scans = [
-        _scan_summary(row, include_receipts=include_receipts)
+        _scan_summary(
+            row, include_receipts=include_receipts, include_blocked=not summary_only
+        )
         for row in rows[PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE]
     ]
     completed_attempts = [item for item in attempts if item["status"] == "completed"]
@@ -301,6 +323,29 @@ def _daily_report(
         for item in evidence
     ):
         reasons.append("daily_attempt_scan_link_conflicting")
+    blocked_counts = Counter(
+        item["reason"] for scan in scans for item in scan["account_blocked_buys"]
+    )
+    if summary_only:
+        return {
+            "report_date": report_date,
+            "status": status,
+            "authoritative_candidate_count": authoritative_candidate_count,
+            "blocked_signal_count": sum(blocked_counts.values()),
+            "has_supplement": bool(rows[DAILY_CANDIDATE_MORNING_SUPPLEMENT_RUN_TYPE]),
+            "reason_codes": list(dict.fromkeys(reasons))[:5],
+            "finished_at": attempts[-1].get("finished_at") if attempts else None,
+        }
+    if blocked_limit is not None:
+        blocked_signals = blocked_signals[
+            blocked_offset : blocked_offset + blocked_limit
+        ]
+        for scan in scans:
+            scan["account_blocked_buys"] = [
+                {key: item[key] for key in ("symbol", "board", "strategy_id", "reason")}
+                for item in blocked_signals
+                if item["scan_run_id"] == scan["run_id"]
+            ]
     reasons.extend(
         f"account_buy_blocked:{item['symbol']}:{item['reason']}"
         for scan in scans
@@ -328,7 +373,9 @@ def _daily_report(
         ],
         "candidates": candidates,
         "blocked_signals": blocked_signals,
-        "blocked_signal_count": len(blocked_signals),
+        "blocked_signal_count": sum(blocked_counts.values()),
+        "blocked_reason_counts": dict(blocked_counts),
+        "blocked_signal_offset": blocked_offset,
         "research_previews": research_previews,
         "research_history_status": (
             "unavailable"
@@ -484,7 +531,9 @@ def _evidence_summary(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _scan_summary(row: dict[str, Any], *, include_receipts: bool) -> dict[str, Any]:
+def _scan_summary(
+    row: dict[str, Any], *, include_receipts: bool, include_blocked: bool = True
+) -> dict[str, Any]:
     payload = _payload(row)
     expected = payload.get("output_fingerprint")
     core = {key: value for key, value in payload.items() if key != "output_fingerprint"}
@@ -510,16 +559,21 @@ def _scan_summary(row: dict[str, Any], *, include_receipts: bool) -> dict[str, A
         if isinstance(item, dict)
     ]
     blocked_signals: list[dict[str, Any]] = []
-    for blocked in account_blocked_buys:
-        matches = [
-            (index, raw)
-            for index, raw in enumerate(raw_signals)
-            if isinstance(raw, dict)
-            and raw.get("direction") == "buy"
-            and raw.get("symbol") == blocked["symbol"]
-            and raw.get("strategy_id") == blocked["strategy_id"]
-        ]
-        raw_index, frozen = matches[0] if len(matches) == 1 else (None, {})
+    # A duplicate match is ambiguous even if the two rows have equal prices.
+    by_identity: dict[tuple[str, str], tuple[int, dict[str, Any]] | None] = {}
+    if include_blocked and account_blocked_buys:
+        for index, raw in enumerate(raw_signals):
+            if not isinstance(raw, dict) or raw.get("direction") != "buy":
+                continue
+            if not isinstance(raw.get("strategy_id"), str) or not isinstance(
+                raw.get("symbol"), str
+            ):
+                continue
+            key = (raw["strategy_id"], raw["symbol"])
+            by_identity[key] = None if key in by_identity else (index, raw)
+    for blocked in account_blocked_buys if include_blocked else ():
+        match = by_identity.get((blocked["strategy_id"], blocked["symbol"]))
+        raw_index, frozen = match if match is not None else (None, {})
         blocked_signals.append(
             {
                 "kind": "account_blocked_signal",
@@ -614,8 +668,8 @@ def _scan_summary(row: dict[str, Any], *, include_receipts: bool) -> dict[str, A
         ):
             integrity_valid = False
     if not integrity_valid:
-        for blocked in blocked_signals:
-            blocked["source_bound"] = False
+        for signal_row in blocked_signals:
+            signal_row["source_bound"] = False
     return {
         **_run_identity(row),
         "integrity_valid": integrity_valid,

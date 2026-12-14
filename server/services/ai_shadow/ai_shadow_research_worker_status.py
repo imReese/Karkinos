@@ -41,6 +41,7 @@ def _project_job(row: dict[str, Any]) -> dict[str, Any]:
         cutoff = None
     return {
         "job_id": row["run_id"],
+        "finished_at": row.get("finished_at"),
         "first_blocker": payload.get("first_blocker"),
         "start_before": cutoff.isoformat() if cutoff is not None else None,
         "run_date": row["run_date"],

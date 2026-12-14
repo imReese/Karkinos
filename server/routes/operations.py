@@ -20,6 +20,13 @@ class PaperShadowRunReviewRequest(BaseModel):
 def create_router() -> APIRouter:
     router = APIRouter(prefix="/api/operations", tags=["operations"])
 
+    @router.get("/daily-diagnostics")
+    def daily_diagnostics() -> dict[str, Any]:
+        from server.dependencies import get_app_state
+        from server.services.decision.daily_diagnostics import build_daily_diagnostics
+
+        return build_daily_diagnostics(get_app_state())
+
     @router.get("/today")
     async def today_operations() -> dict[str, Any]:
         from server.dependencies import get_app_state
