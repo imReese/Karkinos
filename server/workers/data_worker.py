@@ -20,21 +20,30 @@ from data.dataset.reader import daily_bar_dataset_read_scope
 from data.market.contracts import MarketDataProviderDescriptor
 from data.market.corporate_actions import CorporateActionObservationError
 from data.market.ingestion import DailyBarIngestionCapturedFailure
+from data.market.provider_requests import request_deferral
 from data.providers.tushare_corporate_actions import TushareDividendRequestDeferred
 from data.source_policy import (
     source_policy_for_config,
     verification_source_policy_for_config,
 )
+from data.storage.objects import ContentAddressedObjectStore
 from server.contracts.jobs import JobRun, JobStore
 from server.db import AppDatabase
 from server.persistence.automation_runs import AutomationRunRepository
 from server.persistence.connection import connect_sqlite, is_sqlite_lock_contention
-from server.persistence.jobs import JobQueuePaused, SQLiteJobStore, job_id_for
+from server.persistence.jobs import (
+    JobQueuePaused,
+    SQLiteJobStore,
+    job_id_for,
+    require_job_lease,
+)
 from server.persistence.market_daily_call_budget import (
     BUDGET_DEFERRED_CODE,
     MarketDailyProviderBudgetDeferred,
+    check_history_capacity,
     reserve_market_daily_provider_call,
 )
+from server.persistence.market_request_budget import request_job
 from server.persistence.runtime_controls import RuntimeControlRepository
 from server.release_activation import (
     is_release_activation_guarded,
@@ -55,6 +64,7 @@ from server.services.market.daily_market_collection import (
     collection_capture_completed_at,
 )
 from server.services.market.hours import get_shanghai_now
+from server.services.market.range_progress import range_job_progress
 from server.services.market.verified_daily_market_data import (
     VERIFIED_DAILY_MARKET_RANGE_JOB_SCHEMA_VERSION,
     VERIFIED_DAILY_SOURCE_RESOLUTION_EVENT,
@@ -504,12 +514,26 @@ async def execute_corporate_action_day_job(
     )
 
 
+def _background_history(job: JobRun, latest: date | None) -> bool:
+    """A current session or an authorized observation takes precedence over older gaps."""
+    if "observation_automation" in job.payload:
+        return False
+    if (
+        job.payload.get("schema_version")
+        == VERIFIED_DAILY_MARKET_RANGE_JOB_SCHEMA_VERSION
+    ):
+        return True
+    session = job.payload.get("trade_date")
+    return bool(latest and isinstance(session, str) and session < latest.isoformat())
+
+
 async def execute_verified_daily_market_job(
     store: JobStore,
     job: JobRun,
     service,
     *,
     timeout: float | None = None,
+    background_history: bool = False,
     heartbeat_interval: float = 15,
     source_resolution_recorder: Callable[[dict[str, object]], None] | None = None,
     request_validator: Callable[[], None] | None = None,
@@ -539,6 +563,7 @@ async def execute_verified_daily_market_job(
         job,
         service,
         timeout=timeout,
+        background_history=background_history,
         heartbeat_interval=heartbeat_interval,
         result_prefix="dataset:sha256:",
         label="verified_market",
@@ -556,6 +581,7 @@ async def execute_daily_market_collection_job(
     service,
     *,
     timeout: float = 180,
+    background_history: bool = False,
     heartbeat_interval: float = 15,
     request_validator: Callable[[], None] | None = None,
     before_provider_fetch: Callable[[MarketDataProviderDescriptor], None] | None = None,
@@ -566,6 +592,7 @@ async def execute_daily_market_collection_job(
         job,
         service,
         timeout=timeout,
+        background_history=background_history,
         heartbeat_interval=heartbeat_interval,
         result_prefix="quality:sha256:",
         label="daily_collection",
@@ -580,6 +607,7 @@ async def _execute_daily_market_job(
     service,
     *,
     timeout: float,
+    background_history: bool = False,
     heartbeat_interval: float,
     result_prefix: str,
     label: str,
@@ -656,10 +684,49 @@ async def _execute_daily_market_job(
                 kwargs["before_provider_fetch"] = before_fetch
             if publication_guard is not None:
                 kwargs["publication_guard"] = publish
-            result, error = (
-                service.run(job.payload, **kwargs),
-                None,
+
+            def guard_request(conn, instant):
+                require_running()
+                require_job_lease(conn, job.lease, now=instant)
+                if finish_guard is not None:
+                    finish_guard(conn)
+
+            is_range = (
+                job.payload.get("schema_version")
+                == VERIFIED_DAILY_MARKET_RANGE_JOB_SCHEMA_VERSION
             )
+            with contextlib.ExitStack() as stack:
+                if isinstance(store, SQLiteJobStore):
+
+                    def has_capacity(conn, group, instant):
+                        return check_history_capacity(conn, group, job.job_id, instant)
+
+                    stack.enter_context(
+                        request_job(
+                            background=background_history,
+                            capacity=has_capacity if background_history else None,
+                            guard=guard_request,
+                        )
+                    )
+                    if is_range and isinstance(service, VerifiedDailyMarketDataService):
+
+                        def checkpoint(ref):
+                            require_running()
+                            store.checkpoint(
+                                job.lease,
+                                now=datetime.now(timezone.utc),
+                                evidence_ref=ref,
+                                guard=finish_guard,
+                            )
+
+                        stack.enter_context(
+                            range_job_progress(
+                                ContentAddressedObjectStore(service.root / "objects"),
+                                job,
+                                checkpoint,
+                            )
+                        )
+                result, error = service.run(job.payload, **kwargs), None
         except Exception as exc:
             result, error = None, exc
         try:
@@ -737,7 +804,20 @@ async def _execute_daily_market_job(
         try:
             now = datetime.now(timezone.utc)
             retry_seconds = min(60 * 2 ** min(job.attempt - 1, 6), 3600)
-            if isinstance(exc, JobQueuePaused):
+            deferred = request_deferral(exc)
+            if deferred is not None and not isinstance(
+                exc, TushareDividendRequestDeferred
+            ):
+                store.fail(
+                    job.lease,
+                    now=now,
+                    error=BUDGET_DEFERRED_CODE,
+                    retry_seconds=max(
+                        1, math.ceil((deferred.retry_at - now).total_seconds())
+                    ),
+                    preserve_retry_allowance=True,
+                )
+            elif isinstance(exc, JobQueuePaused):
                 store.fail(
                     job.lease,
                     now=now,
@@ -922,12 +1002,7 @@ async def run_data_worker(config) -> None:
                 descriptor,
                 now=datetime.now(timezone.utc),
                 defer_job=False,
-                background_history=(
-                    background
-                    and grant is None
-                    and market_job.payload.get("schema_version")
-                    == VERIFIED_DAILY_MARKET_RANGE_JOB_SCHEMA_VERSION
-                ),
+                background_history=background and grant is None,
             )
 
         def record_source_resolution(payload: dict[str, object]) -> None:
@@ -946,6 +1021,7 @@ async def run_data_worker(config) -> None:
                 store,
                 market_job,
                 verified_service,
+                background_history=background and grant is None,
                 request_validator=lambda: _require_current_verified_daily_market_job(
                     db, config, market_job
                 ),
@@ -1027,6 +1103,7 @@ async def run_data_worker(config) -> None:
                     except Exception:
                         logger.exception("Calendar job lease or completion failed")
 
+            latest_session = None
             try:
                 plan = enqueue_latest_daily_market_collection_jobs(
                     db,
@@ -1034,6 +1111,7 @@ async def run_data_worker(config) -> None:
                     store,
                     now=now,
                 )
+                latest_session = plan.trade_date
                 if plan.planned_count:
                     logger.info(
                         "Planned daily market collection jobs date=%s count=%d",
@@ -1100,6 +1178,7 @@ async def run_data_worker(config) -> None:
                 )
             )
             if collection_job:
+                historical = _background_history(collection_job, latest_session)
                 collection_service = DailyMarketCollectionService(
                     db.path.resolve().parent / "research", config
                 )
@@ -1114,6 +1193,7 @@ async def run_data_worker(config) -> None:
                         db.path,
                         collection_job.lease,
                         descriptor,
+                        background_history=historical,
                         now=datetime.now(timezone.utc),
                     )
 
@@ -1122,6 +1202,7 @@ async def run_data_worker(config) -> None:
                         store,
                         collection_job,
                         collection_service,
+                        background_history=historical,
                         request_validator=lambda: (
                             _require_current_daily_market_collection_job(
                                 db, config, collection_job
@@ -1141,7 +1222,10 @@ async def run_data_worker(config) -> None:
                     now=datetime.now(timezone.utc),
                 )
                 if market_job:
-                    await execute_market_job(market_job, background=True)
+                    await execute_market_job(
+                        market_job,
+                        background=_background_history(market_job, latest_session),
+                    )
             await asyncio.sleep(5)
 
     async def consume_with_lock_retry():

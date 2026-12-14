@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
 from datetime import datetime, time, timedelta, timezone
@@ -11,7 +12,8 @@ from zoneinfo import ZoneInfo
 from data.market.contracts import MarketDataProviderDescriptor
 from server.contracts.jobs import JobLease, job_time
 from server.persistence.connection import connect_sqlite
-from server.persistence.jobs import require_job_lease
+from server.persistence.jobs import pending_market_inputs, require_job_lease
+from server.persistence.market_request_budget import MarketRequestBudget
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _REVIEWED_UPSTREAM_GROUPS = frozenset({"baostock", "tencent", "eastmoney", "tushare"})
@@ -39,6 +41,62 @@ class MarketDailyProviderBudgetExhausted(RuntimeError):
         self.used = used
         self.limit = limit
         super().__init__(BUDGET_DEFERRED_CODE)
+
+
+def priority_demand(conn: sqlite3.Connection, *, reset_at: datetime) -> dict[str, int]:
+    """Protect queued forward work before allocating spare capacity to backfills.
+
+    Source selection can fail over. Leave one slot per potential independent
+    upstream per verified input, and reserve distribution queries only on
+    their bound upstream. Full-scope active work still has exclusive priority.
+    """
+    demand = dict.fromkeys(_REVIEWED_UPSTREAM_GROUPS, 0)
+    day = (reset_at.astimezone(_SHANGHAI).date() - timedelta(days=1)).isoformat()
+    for kind, raw in pending_market_inputs(conn, before=reset_at):
+        payload = json.loads(raw)
+        if kind == "research_corporate_action_day":
+            if payload.get("date", "") <= day:
+                group = (
+                    "eastmoney"
+                    if payload.get("provider") == "eastmoney_datacenter"
+                    else "tushare"
+                )
+                demand[group] += 4
+        elif "observation_automation" in payload or payload.get("trade_date") == day:
+            for group in demand:
+                demand[group] += 1
+    return demand
+
+
+def history_allowance(
+    conn: sqlite3.Connection,
+    *,
+    group: str,
+    job_id: str,
+    now: datetime,
+    daily_limit: int = DEFAULT_DAILY_PROVIDER_ATTEMPT_LIMIT,
+) -> tuple[int, int]:
+    day = now.astimezone(_SHANGHAI).date()
+    reset_at = datetime.combine(day + timedelta(days=1), time.min, _SHANGHAI)
+    calls = conn.execute(
+        "SELECT COUNT(*) FROM market_daily_provider_call_reservations "
+        "WHERE shanghai_date=? AND upstream_group=? AND job_id=?",
+        (day.isoformat(), group, job_id),
+    ).fetchone()[0]
+    reserve = max(daily_limit // 5, priority_demand(conn, reset_at=reset_at)[group])
+    return int(calls), max(0, daily_limit - reserve)
+
+
+def check_history_capacity(
+    conn: sqlite3.Connection, group: str, job_id: str, now: datetime
+) -> bool:
+    """Early pair check. The actual reservation always rechecks under its lock."""
+    count, ceiling = history_allowance(conn, group=group, job_id=job_id, now=now)
+    used = conn.execute(
+        "SELECT COUNT(*) FROM market_daily_provider_call_reservations WHERE shanghai_date=? AND upstream_group=?",
+        (now.astimezone(_SHANGHAI).date().isoformat(), group),
+    ).fetchone()[0]
+    return count < 3 and used < ceiling
 
 
 def reserve_market_daily_provider_call(
@@ -95,18 +153,15 @@ def reserve_market_daily_provider_call(
             (local_day, group),
         ).fetchone()[0]
         if background_history:
-            # Leave one fifth for new sessions. Bound repeated requests from
-            # one historical shard even across restarts and lease takeovers.
-            job_calls = conn.execute(
-                "SELECT COUNT(*) FROM market_daily_provider_call_reservations "
-                "WHERE shanghai_date=? AND upstream_group=? AND job_id=?",
-                (local_day, group, lease.job_id),
-            ).fetchone()[0]
-            if job_calls >= 3:
+            job_calls, daily_limit = history_allowance(
+                conn, group=group, job_id=lease.job_id, now=now, daily_limit=daily_limit
+            )
+            if job_calls >= 3 and defer_job:
+                daily_limit = 0
+            elif job_calls >= 3:
                 raise MarketDailyProviderBudgetExhausted(
                     group, available_at, job_calls, 3
                 )
-            daily_limit -= daily_limit // 5
         if used >= daily_limit and defer_job:
             # Keep attempt monotonic for lease fencing. One budget deferral adds
             # one claim slot, preserving the existing finite failure allowance.
@@ -141,11 +196,29 @@ def reserve_market_daily_provider_call(
         raise MarketDailyProviderBudgetExhausted(group, available_at, used, daily_limit)
 
 
+def _delayed_jobs(conn: sqlite3.Connection, now: datetime) -> dict[str, object]:
+    rows = conn.execute(
+        """
+       SELECT kind,MIN(available_at),COUNT(*)
+       FROM job_runs WHERE status='queued' AND available_at>?
+       AND kind IN ('market_daily_verified','market_daily_collection','research_corporate_action_day')
+       AND error IN (?, 'tushare_dividend_rate_limited','VerifiedDailyMarketDataUnavailable')
+       GROUP BY kind
+    """,
+        (job_time(now), BUDGET_DEFERRED_CODE),
+    ).fetchall()
+    return {
+        "count": sum(r[2] for r in rows),
+        "next_at": min((r[1] for r in rows), default=None),
+    }
+
+
 def market_daily_provider_call_budget_status(
     db_path: str | Path,
     *,
     now: datetime,
     daily_limit: int = DEFAULT_DAILY_PROVIDER_ATTEMPT_LIMIT,
+    config: object = None,
 ) -> dict[str, object]:
     """Read today's durable usage without creating a database or reservations."""
     if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
@@ -164,6 +237,10 @@ def market_daily_provider_call_budget_status(
     try:
         conn = connect_sqlite(Path(db_path), readonly=True)
         try:
+            conn.execute("BEGIN")
+            demand = priority_demand(conn, reset_at=reset_at)
+            delayed = _delayed_jobs(conn, now)
+            sdk = MarketRequestBudget(Path(db_path), config).status(now, conn=conn)
             rows = conn.execute(
                 "SELECT upstream_group, COUNT(*) FROM "
                 "market_daily_provider_call_reservations WHERE shanghai_date=? "
@@ -179,6 +256,18 @@ def market_daily_provider_call_budget_status(
         raise ValueError("market_daily_provider_budget_upstream_unreviewed")
     return {
         "scope": "managed_daily_market_jobs",
+        "sdk": sdk,
+        "delayed": delayed,
+        "priority_demand": demand,
+        "history_remaining": {
+            group: max(
+                0,
+                daily_limit
+                - used_by_group.get(group, 0)
+                - max(daily_limit // 5, planned),
+            )
+            for group, planned in demand.items()
+        },
         "shanghai_date": local_day,
         "reset_at": reset_at.isoformat(),
         "groups": {

@@ -64,6 +64,17 @@ class JobQueuePaused(ValueError):
     """The assigned queue is paused or its scheduling control is unavailable."""
 
 
+def pending_market_inputs(conn: sqlite3.Connection, *, before: datetime):
+    """Distinct runnable jobs, including delayed work due within this budget day."""
+    return conn.execute(
+        "SELECT kind,payload_json FROM job_runs WHERE kind in ('market_daily_verified','research_corporate_action_day') "
+        "AND status IN ('queued','running') AND available_at<?"
+        + _ACTIVE_QUEUE_FILTER
+        + _UNREPLACED_JOB_FILTER,
+        (job_time(before),),
+    )
+
+
 def require_job_lease(
     conn: sqlite3.Connection, lease: JobLease, *, now: datetime
 ) -> None:
@@ -701,6 +712,22 @@ class SQLiteJobStore:
                     job_time(now),
                     lease.job_id,
                 ),
+            )
+
+    def checkpoint(
+        self, lease: JobLease, *, now: datetime, evidence_ref: str, guard=None
+    ) -> None:
+        """Retain a resumable capture reference through a crash or budget deferral."""
+        if not evidence_ref.strip():
+            raise ValueError("job_failure_evidence_ref_invalid")
+        with self._transaction() as conn:
+            require_job_lease(conn, lease, now=now)
+            _require_queue_active(conn, lease.job_id)
+            if guard is not None:
+                guard(conn)
+            conn.execute(
+                "UPDATE job_runs SET failure_evidence_ref=? WHERE job_id=?",
+                (evidence_ref, lease.job_id),
             )
 
     def finish(self, lease, *, now, result_ref, guard=None):

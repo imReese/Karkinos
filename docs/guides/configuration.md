@@ -167,6 +167,35 @@ Token 写入 `.env`，不写入 `config.json`。
 
 新配置应分别使用 `market_data.source_policy` 与 `market_data.verification_source_policy`。显式核验任务的响应包含其 `source_policy_id`；已提交任务保留原策略身份。如果排队任务的策略与当前核验策略不同，worker 会在请求 Provider 前拒绝该任务，需按新策略重新提交。旧 Dataset 的 ID 和离线重放语义不变。历史 `data_source.provider` / `KARKINOS_DATA_SOURCE` 仅保留兼容读取，不作为新数据飞轮的配置方式。
 
+### 采集预算和接口限速
+
+行情页的研究数据维护区和 `GET /api/market/daily-provider-budget` 同时显示两种用量。
+
+* `groups` 按上海自然日累计每个上游的受管任务预留，每日上限 100 次。单次区间任务可能包含多只股票。普通历史补数任务每个上游每天最多尝试 3 次，并为当前输入保留至少 20% 容量。已排队的优先需求更大时，按较大的需求预留。全市场前向保护仍可暂停全部普通补数。
+* `sdk.endpoints` 按接入的接口累计本工作区发起的调用。工作进程和盘后直接采集共享计数。发起前先预留，失败或超时仍计入，因限速未发出的请求不占接口额度。SDK 内部重试和工作区外的调用不可见，无法据此判断供应商余额。已返回的响应仍需经过质量检查。
+
+在 `market_data` 中可选配置如下，省略时使用相同默认值。
+
+```json
+{
+  "request_limits": {
+    "mode": "next_day",
+    "tushare.daily": {
+      "daily": 4000,
+      "minute": 40,
+      "background_daily": 3200,
+      "background_minute": 30
+    }
+  }
+}
+```
+
+首次启动日只计量，下一上海日执行本地限速。`observe` 持续计量，`enforce` 立即执行。切换模式需要重启，不会清空已用量或取消上游明确要求的冷却。日上限按上海零点重置，`minute` 和 `hour` 分别按滚动 60 秒和 3600 秒判断，跨零点保留未过期的请求。后台阈值包含在总上限中。冷却只影响对应接口，只有明确的账号级限频才暂停同一上游的其他接口。
+
+其余接口默认只计量和响应上游限制。可按实际授权分别配置正整数上限，例如在 `request_limits` 中加入 `"tushare.dividend": {"hour": 1}`。支持 TuShare 的 `daily`、`fund_daily`、`dividend`、`fund_nav`、`trade_cal`、`stock_basic`，以及 `baostock.query_history_k_data_plus`、`tencent.stock_zh_a_hist_tx`、`eastmoney.stock_zh_a_hist`、`eastmoney.fund_etf_hist_em`、`eastmoney.index_zh_a_hist` 和 `eastmoney.dividend`。实时行情、登录、第三方工具和旧 TDX 直采不在此统计范围。
+
+受管历史区间任务可从同一任务的已保存请求继续。复用已完成来源前重新检查采集引用、修订、物化、成员、质量和 24 小时有效期。来源冲突仍会阻止发布。续跑不会把晚到的数据记为更早可用，暂停和撤销授权仍然生效。
+
 ### 按时间顺序训练与测试
 
 选择正式 Dataset 和双均线策略后，可在参数扫描中启用「先用训练期选参，再按

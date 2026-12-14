@@ -35,8 +35,15 @@ from data.market.cross_source import (
     ingest_cross_source_daily_bars,
     ingest_cross_source_daily_bars_range,
     ingest_single_source_daily_bars,
+    range_source_key,
 )
 from data.market.ingestion import DailyBarIngestionResult
+from data.market.provider_requests import (
+    ProviderRequestDeferred,
+    check_daily_requests,
+    range_progress,
+    request_deferral,
+)
 from data.market.quality import RESEARCH_STRICT_DAILY, MarketQualityDiagnosticKind
 from data.market.reconciliation import (
     TENCENT_EASTMONEY_STOCK_RECONCILIATION,
@@ -69,6 +76,7 @@ from data.storage.objects import ContentAddressedObjectStore
 from server.persistence.market_daily_call_budget import (
     MarketDailyProviderBudgetExhausted,
 )
+from server.services.market.range_progress import remember_sources, restore_source
 
 VERIFIED_DAILY_MARKET_JOB_SCHEMA_VERSION = "karkinos.market_daily_verified_job.v1"
 VERIFIED_DAILY_MARKET_RANGE_JOB_SCHEMA_VERSION = "karkinos.market_daily_verified_job.v2"
@@ -522,8 +530,14 @@ class VerifiedDailyMarketDataService:
                 "source_resolution",
                 replace(resolution, provider_attempts=tuple(attempts)),
             )
-            if isinstance(exc, VerifiedDailyMarketDataUnavailable) and budget_resets:
-                exc.retry_at = min(budget_resets)
+            if isinstance(exc, VerifiedDailyMarketDataUnavailable):
+                budget_resets.extend(
+                    datetime.fromisoformat(str(a["retry_at"]))
+                    for a in attempts
+                    if a.get("retry_at")
+                )
+                if budget_resets:
+                    exc.retry_at = min(budget_resets)
             raise
         selected = publication.source_resolution.selected_pair or ()
         selected_by_date: dict[object, list[dict[str, object]]] = {}
@@ -605,6 +619,12 @@ class VerifiedDailyMarketDataService:
                 continue
             attempted_pairs.append((pair.primary_name, pair.comparison_name))
             try:
+                for provider in (pair.primary, pair.comparison):
+                    if not any(
+                        row.capture.provider == provider.descriptor.provider
+                        for row in ingestion_cache.values()
+                    ):
+                        _check_endpoint_availability(provider.descriptor, daily_request)
                 candidate_evidence = ingest_cross_source_daily_bars(
                     pair.primary,
                     pair.comparison,
@@ -949,12 +969,48 @@ class VerifiedDailyMarketDataService:
         evidence_rows: tuple[CrossSourceDailyBarResult, ...] = ()
         selected_pair = None
         missing_failure = None
-        ingestion_cache = self._resume_range_sources(request, store, checked_at)
+        # Worker checkpoints are fenced by job identity (including grant and generation).
+        # The small in-memory cache is only for non-worker callers.
+        durable = range_progress.get() is not None
+        ingestion_cache = (
+            {} if durable else self._resume_range_sources(request, store, checked_at)
+        )
+        reopened = set()
+
+        def before_fetch(descriptor):
+            remember_sources(ingestion_cache, checked_at)
+            before_provider_fetch(descriptor)
+
         for pair in pairs:
             if {pair.primary_name, pair.comparison_name} & unavailable:
                 continue
             attempted.append((pair.primary_name, pair.comparison_name))
             try:
+                for provider in (pair.primary, pair.comparison):
+                    descriptor = provider.descriptor
+                    key = range_source_key(
+                        store,
+                        descriptor,
+                        daily_request,
+                        RESEARCH_STRICT_DAILY,
+                        _NORMALIZER_VERSION,
+                        checked_at,
+                        expected,
+                    )
+                    if durable and key not in reopened:
+                        reopened.add(key)
+                        restored = restore_source(
+                            store,
+                            descriptor,
+                            daily_request,
+                            expected,
+                            _NORMALIZER_VERSION,
+                            checked_at,
+                        )
+                        if restored is not None:
+                            ingestion_cache[key] = restored
+                    if key not in ingestion_cache:
+                        _check_endpoint_availability(descriptor, daily_request)
                 rows = ingest_cross_source_daily_bars_range(
                     pair.primary,
                     pair.comparison,
@@ -965,7 +1021,7 @@ class VerifiedDailyMarketDataService:
                     normalizer_version=_NORMALIZER_VERSION,
                     reconciliation_policy=pair.reconciliation_policy,
                     checked_at=checked_at,
-                    before_fetch=before_provider_fetch,
+                    before_fetch=before_fetch,
                     ingestion_cache=ingestion_cache,
                 )
             except CrossSourceDailyBarUnavailableError as exc:
@@ -973,6 +1029,7 @@ class VerifiedDailyMarketDataService:
                 unavailable.add(exc.provider)
                 continue
             finally:
+                remember_sources(ingestion_cache, checked_at)
                 _record_ingestions(
                     (item for source in ingestion_cache.values() for item in source),
                     provider_attempts,
@@ -1010,7 +1067,12 @@ class VerifiedDailyMarketDataService:
             break
         if not evidence_rows or selected_pair is None:
             _record_unpaired_sources(pairs, provider_attempts)
-            if ingestion_cache and unavailable and missing_failure is None:
+            if (
+                not durable
+                and ingestion_cache
+                and unavailable
+                and missing_failure is None
+            ):
                 self._retry_sources[request] = ingestion_cache
                 while len(self._retry_sources) > 16:
                     self._retry_sources.popitem(last=False)
@@ -1447,12 +1509,29 @@ def _record_unpaired_sources(
                 attempted.add(descriptor.provider)
 
 
+def _check_endpoint_availability(descriptor, request):
+    # No need to call one half of a pair if the other half cannot run yet.
+    try:
+        check_daily_requests(descriptor, request)
+    except ProviderRequestDeferred as exc:
+        raise CrossSourceDailyBarUnavailableError(
+            descriptor.provider, "budget_exhausted"
+        ) from exc
+
+
 def _record_unavailable(
     store: ContentAddressedObjectStore,
     error: CrossSourceDailyBarUnavailableError,
     attempts: list[dict[str, object]],
 ) -> None:
     entry: dict[str, object] = {"provider": error.provider, "outcome": error.reason}
+    deferred = request_deferral(error)
+    if deferred:
+        entry.update(
+            outcome="budget_exhausted",
+            reason=deferred.reason,
+            retry_at=deferred.retry_at.isoformat(),
+        )
     if error.capture is not None:
         entry["capture_id"] = error.capture.capture_id
     attempts.append(entry)

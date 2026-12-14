@@ -752,3 +752,92 @@ def test_batch_routing_separates_beijing_and_preserves_declared_members():
         assert sorted(key.symbol for batch in batches for key in batch) == sorted(
             key.symbol for key in keys
         )
+
+
+def test_range_retry_reopens_checked_source_across_worker_restart(
+    tmp_path, monkeypatch
+):
+    from data.market.contracts import DailyBarProviderUnavailableError
+    from server.services.market.range_progress import range_job_progress
+    from server.services.market.verified_daily_market_data import (
+        VerifiedDailyMarketDataUnavailable,
+    )
+
+    db = _db(tmp_path, trading_days=DAYS)
+    (planned,) = _plan(db)
+    store = SQLiteJobStore(db.path)
+    objects = ContentAddressedObjectStore(tmp_path / "research" / "objects")
+    job = store.claim(planned.kind, "first", now=NOW)
+    service, primary, comparison = _service(tmp_path, monkeypatch)
+
+    def fail(request):
+        raise DailyBarProviderUnavailableError("offline")
+
+    def checkpoint(ref):
+        store.checkpoint(job.lease, now=NOW, evidence_ref=ref)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(comparison, "fetch_daily_bars", fail)
+        with (
+            range_job_progress(objects, job, checkpoint),
+            pytest.raises(VerifiedDailyMarketDataUnavailable),
+        ):
+            service.run(job.payload, checked_at=NOW)
+    assert len(primary.calls) == 1
+    # Simulate a real lease takeover with a new service and new SQLite connection.
+    later = NOW + timedelta(minutes=2)
+    resumed = SQLiteJobStore(db.path).claim(planned.kind, "second", now=later)
+    assert resumed.failure_evidence_ref
+    with pytest.raises(ValueError, match="job_lease_lost"):
+        store.checkpoint(job.lease, now=later, evidence_ref="obsolete")
+    fresh, other, partner = _service(tmp_path, monkeypatch)
+    with range_job_progress(
+        objects,
+        resumed,
+        lambda ref: store.checkpoint(resumed.lease, now=later, evidence_ref=ref),
+    ):
+        result = fresh.run(resumed.payload, checked_at=NOW)
+    assert not other.calls and len(partner.calls) == 1
+    assert read_daily_bar_dataset(
+        objects, result.dataset_ref
+    ).snapshot.verification_bound
+    with (
+        pytest.raises(ValueError, match="progress_job_mismatch"),
+        range_job_progress(
+            objects, replace(resumed, input_fingerprint="different"), checkpoint
+        ),
+    ):
+        pytest.fail("wrong job resumed")
+
+
+def test_cooling_partner_prevents_spending_the_first_source(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from data.market.provider_requests import bind_provider_requests
+    from server.persistence.market_request_budget import MarketRequestBudget
+    from server.services.market.verified_daily_market_data import (
+        VerifiedDailyMarketDataUnavailable,
+    )
+
+    db = _db(tmp_path, trading_days=DAYS)
+    (job,) = _plan(db)
+    service, primary, comparison = _service(tmp_path, monkeypatch)
+    config = SimpleNamespace(
+        market_request_limits={
+            "mode": "enforce",
+            "tencent.stock_zh_a_hist_tx": {"minute": 1},
+        }
+    )
+    budget = MarketRequestBudget(db.path, config, clock=lambda: NOW)
+    budget("tencent.stock_zh_a_hist_tx", lambda: None)
+    with (
+        bind_provider_requests(budget),
+        pytest.raises(VerifiedDailyMarketDataUnavailable) as blocked,
+    ):
+        service.run(
+            job.payload,
+            checked_at=NOW,
+            before_provider_fetch=lambda _: pytest.fail("pair cannot finish"),
+        )
+    assert not primary.calls and not comparison.calls
+    assert blocked.value.retry_at == NOW + timedelta(seconds=60)

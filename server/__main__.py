@@ -37,6 +37,16 @@ def _report_startup_failure(exc: BaseException) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _market_requests(config):
+    from data.market.provider_requests import bind_provider_requests
+    from server.persistence.market_request_budget import MarketRequestBudget
+    from server.runtime_paths import resolve_data_dir
+
+    return bind_provider_requests(
+        MarketRequestBudget(Path(resolve_data_dir()) / "app.db", config)
+    )
+
+
 def create_runtime_app(**kwargs: Any):
     """Uvicorn factory with an explicit startup-failure channel to its parent."""
     try:
@@ -52,9 +62,10 @@ def create_runtime_app(**kwargs: Any):
     async def lifespan(application):
         started = False
         try:
-            async with original(application) as state:
-                started = True
-                yield state
+            with _market_requests(application.state.runtime_config):
+                async with original(application) as state:
+                    started = True
+                    yield state
         except BaseException as exc:
             if not started:
                 _report_startup_failure(exc)
@@ -208,6 +219,9 @@ def main() -> None:
             print(f"Karkinos databases ready:\n  {database_path}\n  {meta_path}")
             return
         with database_runtime(database_path):
+            from server.persistence.market_request_budget import MarketRequestBudget
+
+            MarketRequestBudget(database_path, config).start()
             _run_runtime(args, config, overrides)
     except (RuntimeError, OSError, sqlite3.DatabaseError) as exc:
         _report_startup_failure(exc)
@@ -227,7 +241,8 @@ def _run_runtime(
         from server.workers.supervisor import watch_supervisor_lifetime
 
         watch_supervisor_lifetime()
-        asyncio.run(run_data_worker(config))
+        with _market_requests(config):
+            asyncio.run(run_data_worker(config))
         return
     if args.research_worker:
         import asyncio
@@ -238,7 +253,8 @@ def _run_runtime(
         from server.workers.supervisor import watch_supervisor_lifetime
 
         watch_supervisor_lifetime()
-        asyncio.run(run_ai_shadow_research_worker(config))
+        with _market_requests(config):
+            asyncio.run(run_ai_shadow_research_worker(config))
         return
 
     import uvicorn

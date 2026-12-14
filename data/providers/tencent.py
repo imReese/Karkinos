@@ -27,6 +27,7 @@ from data.market.contracts import (
     ProviderDailyBarBatch,
     ProviderDailyBarRow,
 )
+from data.market.provider_requests import BatchProgress, provider_call
 from data.providers.akshare_sdk import provider_network_env
 from data.source import DataSource, ProviderQuote
 
@@ -142,6 +143,7 @@ class AkshareTencentDailyBarProvider:
         rows: list[ProviderDailyBarRow] = []
         calls: list[dict[str, object]] = []
 
+        progress = BatchProgress(self.descriptor, started_at, sdk_version=sdk_version)
         for instrument, symbol in targets:
             kwargs = {
                 "symbol": symbol,
@@ -149,24 +151,30 @@ class AkshareTencentDailyBarProvider:
                 "end_date": request.end_date.strftime("%Y%m%d"),
                 "adjust": "",
             }
-            try:
-                # AKShare wraps this endpoint with tqdm.  Do not leak progress
-                # bars into a long-running worker's stdout/stderr.
-                with (
-                    provider_network_env(),
-                    contextlib.redirect_stdout(io.StringIO()),
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    frame = client.stock_zh_a_hist_tx(
-                        symbol=kwargs["symbol"],
-                        start_date=kwargs["start_date"],
-                        end_date=kwargs["end_date"],
-                        adjust=kwargs["adjust"],
-                    )
-            except Exception as exc:
-                raise AkshareTencentDailyBarUnavailableError(
-                    f"akshare_tencent_history_failed:{symbol}"
-                ) from exc
+            saved = progress.read(symbol)
+            if saved is not None:
+                frame = pd.DataFrame(**saved, dtype=object)
+            else:
+                try:
+                    # AKShare wraps this endpoint with tqdm.  Do not leak progress
+                    # bars into a long-running worker's stdout/stderr.
+                    with (
+                        provider_network_env(),
+                        contextlib.redirect_stdout(io.StringIO()),
+                        contextlib.redirect_stderr(io.StringIO()),
+                    ):
+                        frame = provider_call(
+                            "tencent.stock_zh_a_hist_tx",
+                            client.stock_zh_a_hist_tx,
+                            symbol=kwargs["symbol"],
+                            start_date=kwargs["start_date"],
+                            end_date=kwargs["end_date"],
+                            adjust=kwargs["adjust"],
+                        )
+                except Exception as exc:
+                    raise AkshareTencentDailyBarUnavailableError(
+                        f"akshare_tencent_history_failed:{symbol}"
+                    ) from exc
 
             if not isinstance(frame, pd.DataFrame):
                 raise AkshareTencentDailyBarResponseError(
@@ -182,6 +190,8 @@ class AkshareTencentDailyBarProvider:
                 sdk_version=sdk_version,
                 adapter_version=AKSHARE_TENCENT_DAILY_BAR_ADAPTER_VERSION,
             )
+            if saved is None and parsed_rows:
+                progress.save(symbol, _serialize_dataframe(frame))
             rows.extend(parsed_rows)
             calls.append(
                 {
@@ -203,6 +213,7 @@ class AkshareTencentDailyBarProvider:
                 }
             )
 
+        started_at = progress.started_at
         completed_at = _aware_utc(self._clock(), field="completed_at")
         if completed_at < started_at:
             raise AkshareTencentDailyBarError(
@@ -771,7 +782,9 @@ class TencentSource(DataSource):
 
         prefix = resolve_tencent_market_prefix(symbol, asset_class)
         tencent_code = f"{prefix}{str(symbol).strip()}"
-        df = ak.stock_zh_a_hist_tx(
+        df = provider_call(
+            "tencent.stock_zh_a_hist_tx",
+            ak.stock_zh_a_hist_tx,
             symbol=tencent_code,
             start_date=start.strftime("%Y%m%d"),
             end_date=end.strftime("%Y%m%d"),

@@ -210,7 +210,9 @@ def build_daily_diagnostics(
         "history": _read("history", lambda: _coverage(db, expected)),
         "budget": _read(
             "budget",
-            lambda: market_daily_provider_call_budget_status(db.path, now=observed),
+            lambda: market_daily_provider_call_budget_status(
+                db.path, now=observed, config=state.config
+            ),
         ),
         "research": _read("research", lambda: _research(db, today)),
         "decision": _read("decision", lambda: _decision(db, observed, schedule)),

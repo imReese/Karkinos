@@ -414,3 +414,66 @@ def test_market_batch_passes_strict_dual_source_adapter_identity_and_reopens(tmp
         )
         == 100
     )
+
+
+def test_interrupted_range_retries_only_incomplete_symbols_and_rechecks_rows():
+    from data.market.provider_requests import (
+        ProviderRequestDeferred,
+        RequestProgress,
+        bind_provider_requests,
+        range_progress,
+        request_deferral,
+    )
+    from data.providers.tushare import TushareDailyBarUnavailableError
+
+    start = DAY - timedelta(days=1)
+    request = DailyBarRequest(
+        tuple(
+            InstrumentKey(symbol, InstrumentType.STOCK)
+            for symbol in ("600000", "600001", "600002")
+        ),
+        start,
+        DAY,
+    )
+    calls = []
+    parts = {}
+    clock = [AFTER_CLOSE]
+
+    def sdk(endpoint, call):
+        assert endpoint == "tushare.daily"
+        if len(calls) == 2:
+            raise ProviderRequestDeferred(
+                endpoint, "minute_limit", AFTER_CLOSE + timedelta(minutes=1)
+            )
+        calls.append(endpoint)
+        return call()
+
+    token = range_progress.set(RequestProgress(parts.get, parts.__setitem__))
+    try:
+        first = FakePro()
+        with (
+            bind_provider_requests(sdk),
+            pytest.raises(TushareDailyBarUnavailableError) as failure,
+        ):
+            TushareDailyBarProvider(first, clock=lambda: clock[0]).fetch_daily_bars(
+                request
+            )
+        assert request_deferral(failure.value) is not None
+        assert len(first.calls) == 2
+        clock[0] += timedelta(minutes=1)
+        second = FakePro()
+        resumed = TushareDailyBarProvider(
+            second, clock=lambda: clock[0]
+        ).fetch_daily_bars(request)
+        assert len(second.calls) == 1
+        assert resumed.started_at == AFTER_CLOSE
+        assert resumed.completed_at == clock[0]
+        clock[0] += timedelta(days=1)
+        expired = FakePro()
+        full = TushareDailyBarProvider(
+            expired, clock=lambda: clock[0]
+        ).fetch_daily_bars(request)
+        assert len(expired.calls) == 3
+        assert resumed.raw_payload == full.raw_payload and resumed.rows == full.rows
+    finally:
+        range_progress.reset(token)

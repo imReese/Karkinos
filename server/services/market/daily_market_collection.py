@@ -26,6 +26,11 @@ from data.market.ingestion import (
     DailyBarIngestionNoData,
     ingest_daily_bars,
 )
+from data.market.provider_requests import (
+    ProviderRequestDeferred,
+    check_daily_requests,
+    request_deferral,
+)
 from data.market.quality import RESEARCH_STRICT_DAILY, MarketDataQualityReport
 from data.market.quality_evidence import (
     MarketQualityEvidenceError,
@@ -191,6 +196,7 @@ class DailyMarketCollectionService:
         )
         store = ContentAddressedObjectStore(self.root / "objects")
         last_capture_id: str | None = None
+        deferred = None
         for name, provider in providers:
             descriptor = provider.descriptor
             if not descriptor.supports_daily_bars(
@@ -198,6 +204,7 @@ class DailyMarketCollectionService:
             ):
                 continue
             try:
+                check_daily_requests(descriptor, daily_request)
                 result = ingest_daily_bars(
                     provider,
                     store,
@@ -207,7 +214,10 @@ class DailyMarketCollectionService:
                     checked_at=checked_at,
                     before_fetch=before_provider_fetch,
                 )
-            except DailyBarProviderUnavailableError:
+            except (DailyBarProviderUnavailableError, ProviderRequestDeferred) as exc:
+                blocked = request_deferral(exc)
+                if blocked and (not deferred or blocked.retry_at < deferred.retry_at):
+                    deferred = blocked
                 continue
             except DailyBarIngestionNoData as exc:
                 last_capture_id = exc.capture.capture_id
@@ -234,6 +244,8 @@ class DailyMarketCollectionService:
                 before_publish()
             quality = publish_market_quality_evidence(store, result.quality)
             return f"quality:{quality.quality_id}"
+        if deferred and last_capture_id is None:
+            raise deferred
         raise DailyMarketCollectionFailure(
             "daily_market_collection_sources_unavailable",
             capture_id=last_capture_id,

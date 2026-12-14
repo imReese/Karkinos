@@ -1,0 +1,221 @@
+"""SDK limits are independent of the existing daily job-attempt ledger."""
+
+from __future__ import annotations
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from data.market.provider_requests import (
+    ProviderRequestDeferred,
+    bind_provider_requests,
+    provider_call,
+)
+from data.providers.tushare import (
+    TUSHARE_DAILY_BAR_DESCRIPTOR,
+    fetch_tushare_pro_market_daily,
+)
+from server.config import ServerConfig
+from server.db import AppDatabase
+from server.persistence.jobs import SQLiteJobStore
+from server.persistence.market_daily_call_budget import (
+    MarketDailyProviderBudgetExhausted,
+    reserve_market_daily_provider_call,
+)
+from server.persistence.market_request_budget import MarketRequestBudget, request_job
+
+NOW = datetime(2026, 12, 14, 15, 59, 45, tzinfo=timezone.utc)
+DAILY = "tushare.daily"
+
+
+@pytest.fixture
+def db(tmp_path):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    return db
+
+
+def budget(db, now=NOW, *, mode="enforce", **limits):
+    config = SimpleNamespace(market_request_limits={"mode": mode, DAILY: limits})
+    return MarketRequestBudget(db.path, config, clock=lambda: now)
+
+
+def test_shared_rolling_window_fences_last_slot_even_after_midnight(db):
+    def dispatch(_):
+        try:
+            return budget(db, minute=3)(DAILY, lambda: 1)
+        except ProviderRequestDeferred as exc:
+            assert exc.retry_at == NOW + timedelta(minutes=1)
+            return 0
+
+    with ThreadPoolExecutor(8) as pool:
+        assert sum(pool.map(dispatch, range(16))) == 3
+    after = NOW + timedelta(seconds=16)
+    quota = budget(db, after, minute=3)
+    assert quota.status(after)["endpoints"][DAILY]["used"] == 0
+    with pytest.raises(ProviderRequestDeferred):
+        quota(
+            DAILY, lambda: pytest.fail("wall clock rollover must not erase 60s window")
+        )
+    assert budget(db, NOW + timedelta(minutes=1), minute=3)(DAILY, lambda: True)
+
+
+def test_priority_capacity_shared_by_direct_and_worker_calls(db):
+    sdk = budget(db, daily=3, background_daily=2)
+    client = SimpleNamespace(daily=lambda **kwargs: kwargs["trade_date"])
+    with bind_provider_requests(sdk):
+        with request_job(background=True, guard=lambda *_: None):
+            for _ in range(2):
+                assert provider_call(DAILY, lambda: 42) == 42
+            with pytest.raises(ProviderRequestDeferred) as deferred:
+                provider_call(
+                    DAILY, lambda: pytest.fail("history invaded protected capacity")
+                )
+            assert deferred.value.retry_at == NOW + timedelta(seconds=15)
+        assert (
+            fetch_tushare_pro_market_daily(client, trade_date="20261214") == "20261214"
+        )
+        with pytest.raises(ProviderRequestDeferred):
+            fetch_tushare_pro_market_daily(client, trade_date="20261214")
+    status = sdk.status(NOW)["endpoints"][DAILY]
+    assert (status["used"], status["deferred"], status["completed"]) == (3, 2, 3)
+
+
+def test_start_in_observation_mode_then_enforce_on_first_full_shanghai_day(db):
+    sdk = budget(db, mode="next_day", daily=1)
+    for _ in range(2):
+        sdk(DAILY, lambda: None)
+    assert not sdk.status(NOW)["enforcing"]
+    after = NOW + timedelta(seconds=16)
+    other = budget(db, after, mode="next_day", daily=1)
+    assert other.status(after)["enforcing"]
+    other(DAILY, lambda: None)
+    with pytest.raises(ProviderRequestDeferred):
+        other(DAILY, lambda: None)
+
+
+def test_failed_calls_are_spent_and_provider_cooldowns_are_endpoint_scoped(db):
+    sdk = budget(db)
+
+    def limited():
+        raise RuntimeError("token=SECRET 频率超限 1次/小时")
+
+    with pytest.raises(ProviderRequestDeferred) as deferred:
+        sdk("tushare.dividend", limited)
+    assert deferred.value.retry_at == NOW + timedelta(hours=1)
+    other = budget(db, NOW + timedelta(seconds=20))
+    with pytest.raises(ProviderRequestDeferred):
+        other("tushare.dividend", lambda: pytest.fail("cooldown was lost"))
+    assert other(DAILY, lambda: 3) == 3
+    status = sdk.status(NOW + timedelta(seconds=20))
+    assert "SECRET" not in json.dumps(status)
+    with pytest.raises(TimeoutError):
+        other(DAILY, lambda: (_ for _ in ()).throw(TimeoutError()))
+    status = other.status(NOW + timedelta(seconds=20))["endpoints"][DAILY]
+    assert (status["used"], status["failed"]) == (2, 1)
+
+
+def test_config_rejects_unknown_endpoint_and_invalid_background_ceiling(tmp_path):
+    path = tmp_path / "config.json"
+    for override in (
+        {"tushare.dialy": {}},
+        {DAILY: {"daily": True}},
+        {DAILY: {"minute": 2, "background_minute": 3}},
+    ):
+        path.write_text(json.dumps({"market_data": {"request_limits": override}}))
+        with pytest.raises(ValueError):
+            ServerConfig.from_json(path)
+    path.write_text(
+        json.dumps(
+            {"market_data": {"request_limits": {"tushare.dividend": {"hour": 1}}}}
+        )
+    )
+    assert ServerConfig.from_json(path).market_request_limits["tushare.dividend"] == {
+        "hour": 1
+    }
+
+
+def test_forward_queue_and_bound_dividend_demand_reduce_remaining_backfill_slots(db):
+    store = SQLiteJobStore(db.path)
+    for index in range(5):
+        store.enqueue(
+            "market_daily_verified",
+            {"trade_date": "2026-12-14", "index": index},
+            now=NOW,
+        )
+    store.enqueue("research_corporate_action_day", {"date": "2026-12-14"}, now=NOW)
+    store.enqueue("fixture", {"task": True}, now=NOW)
+    job = store.claim("fixture", "owner", now=NOW)
+
+    def reserve(history):
+        reserve_market_daily_provider_call(
+            db.path,
+            job.lease,
+            TUSHARE_DAILY_BAR_DESCRIPTOR,
+            now=NOW,
+            daily_limit=10,
+            background_history=history,
+            defer_job=False,
+        )
+
+    reserve(True)
+    with pytest.raises(MarketDailyProviderBudgetExhausted):
+        reserve(True)
+    reserve(False)
+
+
+def test_explicit_account_cooldown_respects_retry_after_without_affecting_other_groups(
+    db,
+):
+    sdk = budget(db)
+
+    class Throttle(Exception):
+        response = SimpleNamespace(status_code=429, headers={"Retry-After": "130"})
+
+    def limit():
+        raise Throttle("account-wide rate limit")
+
+    with pytest.raises(ProviderRequestDeferred):
+        sdk("tushare.daily", limit)
+    with pytest.raises(ProviderRequestDeferred) as blocked:
+        budget(db).check("tushare.fund_nav")
+    assert blocked.value.reason == "provider_account_limited"
+    assert blocked.value.retry_at == NOW + timedelta(seconds=130)
+    assert sdk("eastmoney.dividend", lambda: True)
+    budget(db, NOW + timedelta(seconds=130)).check("tushare.daily")
+
+
+def test_quiet_rollout_day_and_guard_rejection_do_not_spend_requests(db):
+    sdk = budget(db, mode="next_day")
+    sdk.start()
+    after = NOW + timedelta(seconds=20)
+    active = budget(db, after, mode="next_day")
+    active.start()
+    assert active.status(after)["enforcing"]
+
+    def revoked(*args):
+        raise ValueError("observation_revoked")
+
+    with (
+        request_job(background=True, guard=revoked),
+        pytest.raises(ValueError, match="observation_revoked"),
+    ):
+        active(DAILY, lambda: pytest.fail("revoked request escaped"))
+    assert active.status(after)["endpoints"][DAILY]["used"] == 0
+
+
+def test_history_classification_protects_the_latest_close_and_forward_jobs():
+    from server.workers.data_worker import _background_history
+
+    latest = NOW.date()
+
+    def check(payload):
+        return _background_history(SimpleNamespace(payload=payload), latest)
+
+    assert not check({"trade_date": latest.isoformat()})
+    prior = {"trade_date": (latest - timedelta(days=1)).isoformat()}
+    assert check(prior)
+    assert not check({**prior, "observation_automation": {"observation_id": "fixture"}})

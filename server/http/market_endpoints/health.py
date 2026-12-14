@@ -114,7 +114,9 @@ def create_router(dependencies: HealthEndpointDependencies) -> APIRouter:
             raise HTTPException(503, "market_daily_provider_budget_unavailable")
         try:
             usage = market_daily_provider_call_budget_status(
-                db.path, now=datetime.now(timezone.utc)
+                db.path,
+                now=datetime.now(timezone.utc),
+                config=getattr(get_app_state(), "config", None),
             )
         except (OSError, ValueError):
             raise HTTPException(

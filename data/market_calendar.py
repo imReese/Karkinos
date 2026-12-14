@@ -13,6 +13,7 @@ from types import MappingProxyType
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
+from data.market.provider_requests import provider_call
 from data.market_calendar_values import dataframe_records as _dataframe_records
 from data.market_calendar_values import (
     derive_china_market_holiday_label as _derive_china_market_holiday_label,
@@ -778,7 +779,13 @@ class TushareMarketCalendarProvider:
         pro = ts.pro_api(token) if token else ts.pro_api()
         start = f"{year}0101"
         end = f"{year}1231"
-        frame = pro.trade_cal(exchange=exchange, start_date=start, end_date=end)
+        frame = provider_call(
+            "tushare.trade_cal",
+            pro.trade_cal,
+            exchange=exchange,
+            start_date=start,
+            end_date=end,
+        )
         records = _dataframe_records(frame)
         open_dates: set[str] = set()
         closed_reasons: dict[str, str] = {}

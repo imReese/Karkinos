@@ -43,6 +43,7 @@ class BacktestConfig:
     commission_rate: Decimal = Decimal("0.0003")
     account_commission_rate: Decimal = Decimal("0.0001")
     account_min_commission: Decimal = Decimal("5")
+    market_request_limits: dict = field(default_factory=dict)
     market_data_source_policy: str = DEFAULT_MARKET_SOURCE_POLICY
     market_data_verification_source_policy: str = FREE_CN_RESEARCH_V1.policy_id
     # Deprecated compatibility shim for old callers/tests. Production routing
@@ -62,6 +63,11 @@ class BacktestConfig:
         default_factory=AccountBoardPermissionsConfig
     )
     ai: AIProviderConfig = field(default_factory=AIProviderConfig)
+
+    def __post_init__(self) -> None:
+        from server.market_request_policy import request_limits
+
+        request_limits(self)
 
     @classmethod
     def from_json(cls, path: str | Path) -> BacktestConfig:

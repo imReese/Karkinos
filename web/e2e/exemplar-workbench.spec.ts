@@ -2111,6 +2111,21 @@ test('market keeps context, evidence review, and provider telemetry task-ordered
         page.getByTestId('market-provider-details'),
       ).not.toHaveAttribute('open', '');
 
+      const budgets = globalEvidence.getByTestId(
+        'market-daily-research-collection',
+      );
+      await expect(
+        budgets.getByRole('heading', { name: /SDK requests|接口调用/ }),
+      ).toBeVisible();
+      await expect(
+        budgets.getByText('tushare.daily', { exact: true }),
+      ).toBeVisible();
+      expect(
+        await budgets.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        ),
+      ).toBeLessThanOrEqual(1);
+
       const geometry = await page.evaluate(() => {
         const route = document.querySelector(
           '[data-workbench-route="market"]',

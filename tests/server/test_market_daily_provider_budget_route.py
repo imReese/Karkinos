@@ -35,7 +35,16 @@ def test_daily_provider_budget_route_reads_shared_reservations(tmp_path, monkeyp
         db.path, job.lease, BAOSTOCK_DAILY_BAR_DESCRIPTOR, now=now
     )
 
+    from server.persistence.market_request_budget import MarketRequestBudget
+
+    config = SimpleNamespace(
+        market_request_limits={"mode": "enforce", "tushare.daily": {"minute": 1}}
+    )
+    MarketRequestBudget(db.path, config, clock=lambda: now)(
+        "tushare.daily", lambda: None
+    )
     state = AppState()
+    state.config = config
     state.db = db
     app = FastAPI()
     app.add_middleware(AppStateContextMiddleware, app_state=state)
@@ -54,6 +63,12 @@ def test_daily_provider_budget_route_reads_shared_reservations(tmp_path, monkeyp
         "limit": DEFAULT_DAILY_PROVIDER_ATTEMPT_LIMIT,
         "remaining": DEFAULT_DAILY_PROVIDER_ATTEMPT_LIMIT - 1,
     }
+    sdk = payload["sdk"]["endpoints"]["tushare.daily"]
+    assert sdk["used"] == sdk["completed"] == 1
+    assert sdk["reason"] == "sdk_minute_limit"
+    assert sdk["retry_at"] == "2026-09-29T08:01:00.000000+00:00"
+    assert payload["groups"]["tushare"]["used"] == 0
+    assert payload["history_remaining"]["baostock"] == 79
     assert payload["groups"]["tencent"]["used"] == 0
 
 

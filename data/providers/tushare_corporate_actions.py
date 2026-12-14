@@ -22,6 +22,7 @@ from data.market.corporate_actions import (
     CorporateActionObservationError,
     publish_corporate_action_observation,
 )
+from data.market.provider_requests import ProviderRequestDeferred, provider_call
 from data.providers.tushare import (
     TushareDailyBarRequestError,
     _request_target,
@@ -82,7 +83,12 @@ def collect_tushare_dividend_observation(
     started = now()
     try:
         provider = client if client is not None else tushare_pro_client(token)
-        response = provider.dividend(ts_code=ts_code, fields=DIVIDEND_FIELDS)
+        response = provider_call(
+            "tushare.dividend",
+            provider.dividend,
+            ts_code=ts_code,
+            fields=DIVIDEND_FIELDS,
+        )
     except Exception as exc:
         raise CorporateActionObservationError("tushare_dividend_unavailable") from exc
     completed = now()
@@ -287,12 +293,22 @@ def collect_tushare_market_dividend_day(
             before_fetch()
         started = now()
         try:
-            response = provider.dividend(
-                **{field: day.strftime("%Y%m%d"), "fields": DIVIDEND_FIELDS}
+            response = provider_call(
+                "tushare.dividend",
+                provider.dividend,
+                **{field: day.strftime("%Y%m%d"), "fields": DIVIDEND_FIELDS},
             )
         except Exception as exc:
             frequency = re.search(r"频率超限.*?\d+次/(分钟|小时|天)", str(exc))
-            if frequency:
+            if isinstance(exc, ProviderRequestDeferred):
+                import math
+
+                delay = max(1, math.ceil((exc.retry_at - now()).total_seconds()))
+            elif frequency:
+                delay = {"分钟": 60, "小时": 3600, "天": 86400}[frequency[1]]
+            else:
+                delay = None
+            if delay:
                 progress = store.put_bytes(
                     json.dumps(
                         {
@@ -305,7 +321,7 @@ def collect_tushare_market_dividend_day(
                     ).encode("utf-8")
                 )
                 raise TushareDividendRequestDeferred(
-                    retry_seconds={"分钟": 60, "小时": 3600, "天": 86400}[frequency[1]],
+                    retry_seconds=delay,
                     failure_evidence_ref=progress.object_id,
                 ) from exc
             raise CorporateActionObservationError(

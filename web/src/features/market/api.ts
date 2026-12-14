@@ -184,6 +184,43 @@ export type DailyCollectionQualityRun = {
 
 export type MarketDailyProviderBudget = {
   scope: 'managed_daily_market_jobs';
+  history_remaining?: Record<string, number>;
+  priority_demand?: Record<string, number>;
+  delayed?: { count: number; next_at: string | null };
+  sdk?: {
+    mode: 'observe' | 'enforce' | 'next_day';
+    enforcing: boolean;
+    first_day: string | null;
+    since?: string | null;
+    endpoints: Record<
+      string,
+      {
+        limits: Partial<
+          Record<
+            | 'daily'
+            | 'minute'
+            | 'hour'
+            | 'background_daily'
+            | 'background_minute',
+            number
+          >
+        >;
+        used: number;
+        minute_used: number;
+        hour_used: number;
+        completed: number;
+        failed: number;
+        deferred: number;
+        reason: string | null;
+        retry_at: string | null;
+        background_reason: string | null;
+        background_retry_at: string | null;
+        last_success_at: string | null;
+        last_error: string | null;
+        last_error_at: string | null;
+      }
+    >;
+  };
   shanghai_date: string;
   reset_at: string;
   groups: Record<string, { used: number; limit: number; remaining: number }>;

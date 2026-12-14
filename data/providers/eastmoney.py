@@ -24,6 +24,7 @@ from data.market.contracts import (
     ProviderDailyBarBatch,
     ProviderDailyBarRow,
 )
+from data.market.provider_requests import BatchProgress, provider_call
 from data.providers.akshare_sdk import provider_network_env
 
 AKSHARE_DAILY_BAR_ADAPTER_VERSION = "karkinos.akshare.daily_bar.v2"
@@ -114,6 +115,7 @@ class AkshareDailyBarProvider:
             )
         rows: list[ProviderDailyBarRow] = []
         captures: list[dict[str, object]] = []
+        progress = BatchProgress(self.descriptor, started_at, sdk_version=sdk_version)
         for instrument in request.instruments:
             endpoint = _endpoint_for(instrument)
             method = getattr(client, endpoint)
@@ -124,13 +126,17 @@ class AkshareDailyBarProvider:
                 "end_date": request.end_date.strftime("%Y%m%d"),
                 "adjust": "",
             }
-            try:
-                with provider_network_env():
-                    frame = method(**kwargs)
-            except Exception as exc:
-                raise AkshareDailyBarUnavailableError(
-                    f"akshare_{endpoint}_failed:{instrument.symbol}"
-                ) from exc
+            saved = progress.read(instrument.symbol)
+            if saved is not None:
+                frame = pd.DataFrame(**saved, dtype=object)
+            else:
+                try:
+                    with provider_network_env():
+                        frame = provider_call("eastmoney." + endpoint, method, **kwargs)
+                except Exception as exc:
+                    raise AkshareDailyBarUnavailableError(
+                        f"akshare_{endpoint}_failed:{instrument.symbol}"
+                    ) from exc
             if not isinstance(frame, pd.DataFrame):
                 raise AkshareDailyBarResponseError(
                     f"akshare_response_must_be_dataframe:{endpoint}"
@@ -160,8 +166,11 @@ class AkshareDailyBarProvider:
                     ),
                 }
             )
+            if saved is None and parsed_rows:
+                progress.save(instrument.symbol, _serialize_dataframe(frame))
             rows.extend(parsed_rows)
 
+        started_at = progress.started_at
         completed_at = _aware_utc(self._clock(), field="completed_at")
         if completed_at < started_at:
             raise AkshareDailyBarError("akshare_provider_clock_moved_backwards")
@@ -386,7 +395,12 @@ def fetch_eastmoney_daily_bars(
     }
     if adjust is not None:
         kwargs["adjust"] = adjust
-    return retry(getattr(ak, endpoint), **kwargs)
+    method = getattr(ak, endpoint)
+
+    def get_bars(**params):
+        return provider_call("eastmoney." + endpoint, method, **params)
+
+    return retry(get_bars, **kwargs)
 
 
 legacy_daily_bars = fetch_eastmoney_daily_bars

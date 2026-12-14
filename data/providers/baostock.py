@@ -24,6 +24,7 @@ from data.market.contracts import (
     ProviderDailyBarBatch,
     ProviderDailyBarRow,
 )
+from data.market.provider_requests import BatchProgress, provider_call
 
 BAOSTOCK_DAILY_BAR_ADAPTER_VERSION = "karkinos.baostock.daily_bar.v2"
 BAOSTOCK_DAILY_BAR_PAYLOAD_FORMAT = "baostock.history_k_data_plus.rows.v2"
@@ -150,28 +151,35 @@ class BaoStockDailyBarProvider:
         # BaoStock's SDK owns one module-global socket/session.  Serialize the
         # complete login/query/logout lifecycle inside one process so concurrent
         # Karkinos callers cannot overwrite each other's session state.
+        progress = BatchProgress(self.descriptor, started_at)
         with _SESSION_LOCK:
             _login(client)
             try:
                 for instrument, code in targets:
-                    result = _query(
-                        client,
-                        code=code,
-                        session=request.start_date,
-                        end_session=request.end_date,
-                    )
-                    raw_rows = _consume_result(result)
+                    saved = progress.read(code)
+                    if saved is None:
+                        result = _query(
+                            client,
+                            code=code,
+                            session=request.start_date,
+                            end_session=request.end_date,
+                        )
+                        raw_rows = _consume_result(result)
+                        fields = tuple(result.fields)
+                    else:
+                        raw_rows = saved["rows"]
+                        fields = tuple(saved["fields"])
                     calls.append(
                         {
                             "code": code,
-                            "fields": list(result.fields),
+                            "fields": list(fields),
                             "rows": raw_rows,
                         }
                     )
                     try:
                         parsed = _rows_from_result(
                             raw_rows,
-                            fields=tuple(result.fields),
+                            fields=fields,
                             instrument=instrument,
                             expected_code=code,
                             expected_session=request.start_date,
@@ -180,10 +188,13 @@ class BaoStockDailyBarProvider:
                     except BaoStockDailyBarResponseError as exc:
                         failure = exc
                         break
+                    if saved is None:
+                        progress.save(code, calls[-1])
                     rows.extend(parsed)
             finally:
                 _logout(client)
 
+        started_at = progress.started_at
         completed_at = _aware_utc(self._clock(), field="completed_at")
         if completed_at < started_at:
             raise BaoStockDailyBarError("baostock_provider_clock_moved_backwards")
@@ -267,7 +278,9 @@ def _query(
     end_session: date | None = None,
 ) -> _Result:
     try:
-        result = client.query_history_k_data_plus(
+        result = provider_call(
+            "baostock.query_history_k_data_plus",
+            client.query_history_k_data_plus,
             code,
             _FIELDS_TEXT,
             start_date=session.isoformat(),

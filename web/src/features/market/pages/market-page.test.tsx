@@ -465,6 +465,32 @@ test('shows managed daily-bar quality, revision rounds, and attempt budget in ma
       scope: 'managed_daily_market_jobs',
       shanghai_date: '2026-06-17',
       reset_at: '2026-06-17T16:00:00+00:00',
+      history_remaining: { baostock: 78, tencent: 79 },
+      priority_demand: { baostock: 0, tencent: 0 },
+      delayed: { count: 3, next_at: '2026-06-17T14:00:00+00:00' },
+      sdk: {
+        mode: 'enforce',
+        enforcing: true,
+        first_day: '2026-06-15',
+        endpoints: {
+          'tushare.daily': {
+            limits: { minute: 40, daily: 4000, background_minute: 30 },
+            used: 210,
+            completed: 207,
+            failed: 3,
+            deferred: 1,
+            minute_used: 30,
+            hour_used: 210,
+            reason: null,
+            retry_at: null,
+            background_reason: 'sdk_minute_limit',
+            background_retry_at: '2026-06-17T14:00:00+00:00',
+            last_success_at: null,
+            last_error: null,
+            last_error_at: null,
+          },
+        },
+      },
       groups: {
         baostock: { used: 2, limit: 100, remaining: 98 },
         tencent: { used: 1, limit: 100, remaining: 99 },
@@ -490,6 +516,11 @@ test('shows managed daily-bar quality, revision rounds, and attempt budget in ma
   ).toBeTruthy();
   expect(within(panel).getByText(/Evidence attribution mismatch/)).toBeTruthy();
   expect(within(panel).getByText(/Used 2\/100 · Remaining 98/)).toBeTruthy();
+  expect(within(panel).getByText('tushare.daily')).toBeTruthy();
+  expect(within(panel).getByText(/210 \/ 4,000/)).toBeTruthy();
+  expect(within(panel).getByText('Failed 3')).toBeTruthy();
+  expect(within(panel).getByText(/History · Local minute limit/)).toBeTruthy();
+  expect(within(panel).getByText(/Delayed jobs 3/)).toBeTruthy();
   expect(within(panel).getByText(/Next budget reset:/)).toBeTruthy();
   expect(within(panel).getByText(/Shanghai midnight/)).toBeTruthy();
   expect(

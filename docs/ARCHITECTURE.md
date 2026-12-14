@@ -744,6 +744,20 @@ duplicate rows, incomplete membership or a conflicting source block acceptance.
 The forward interval is frozen only after the seed is ready; late historical
 collection cannot become an already elapsed forward sample.
 
+Managed provider attempts and SDK admission have distinct units. The API and
+workers reserve each instrument or market-wide request under a short SQLite
+transaction before I/O. Local endpoint limits and provider cooldowns survive
+restarts. A logical batch may consume multiple requests. The direct close
+scheduler shares the SDK ceiling without charging a second managed attempt.
+Limits and rollout modes are documented in the [configuration guide](guides/configuration.md).
+
+An interrupted verified range can checkpoint content-addressed response and
+materialization references on its leased job. Reuse is confined to the original
+input and generation for less than a day. Completed sources reopen the original
+capture, revisions and membership checks. Partial batches reparse saved responses
+and keep the actual completion boundary. Neither checkpoints nor budget records
+can grant new publication authority or substitute for the independent source.
+
 Opted-in current forward input jobs take precedence over ordinary historical
 watchlist collection. The existing daily provider-attempt budget remains bounded;
 its status exposes the next Shanghai-midnight reset and deferred jobs retain their

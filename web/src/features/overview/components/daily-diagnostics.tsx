@@ -30,6 +30,19 @@ type DailyDiagnostics = {
     halted?: number;
   };
   budget: Section & {
+    sdk?: {
+      enforcing: boolean;
+      endpoints: Record<
+        string,
+        {
+          used: number;
+          limits: { daily?: number };
+          retry_at?: string | null;
+          background_retry_at?: string | null;
+        }
+      >;
+    };
+    delayed?: { count: number; next_at: string | null };
     groups?: Record<string, { used: number; limit: number; remaining: number }>;
     reset_at?: string;
   };
@@ -198,6 +211,10 @@ function diagnosticsRows(data: DailyDiagnostics, locale: Locale) {
   };
   const quotas = Object.entries(budget.groups ?? {});
   const exhausted = quotas.filter(([, group]) => group.remaining === 0);
+  const operations = Object.entries(budget.sdk?.endpoints ?? {});
+  const cooled = operations.filter(
+    ([, item]) => item.retry_at || item.background_retry_at,
+  );
   const windowText =
     window.official_calendar_verified &&
     window.window_start &&
@@ -293,23 +310,55 @@ function diagnosticsRows(data: DailyDiagnostics, locale: Locale) {
       state: {
         ...budget,
         status: quotas.length
-          ? exhausted.length
+          ? exhausted.length || cooled.length
             ? 'exhausted'
             : 'ready'
           : 'unavailable',
-        next_at: budget.reset_at,
+        next_at: budget.delayed?.next_at ?? budget.reset_at,
       },
       summary:
-        exhausted.map(([name]) => name).join(' · ') ||
+        [...exhausted, ...cooled].map(([name]) => name).join(' · ') ||
         (quotas.length ? (zh ? '各来源均有剩余' : 'Capacity available') : '—'),
-      details: quotas.map(
-        ([name, item]) => name + ' · ' + item.used + ' / ' + item.limit,
-      ),
-      action: exhausted.length
-        ? zh
-          ? '等待额度重置，任务按来源恢复'
-          : 'Wait for the per-provider reset'
-        : null,
+      details: [
+        ...quotas.map(
+          ([name, item]) =>
+            (zh ? '任务预留 · ' : 'Attempts · ') +
+            name +
+            ' · ' +
+            item.used +
+            ' / ' +
+            item.limit,
+        ),
+        ...(budget.sdk && !budget.sdk.enforcing
+          ? [
+              zh
+                ? 'SDK 用量仅计量，供应商余额未知'
+                : 'SDK metering only. Provider balance unknown.',
+            ]
+          : []),
+        ...operations.map(
+          ([name, item]) =>
+            'SDK · ' +
+            name +
+            ' · ' +
+            item.used +
+            (item.limits.daily ? ' / ' + item.limits.daily : '') +
+            (item.retry_at || item.background_retry_at
+              ? ' · ' +
+                (zh ? '可重试 ' : 'Retry ') +
+                localTime(item.retry_at || item.background_retry_at || '')
+              : ''),
+        ),
+        ...(budget.delayed?.count
+          ? [(zh ? '等待重试 · ' : 'Delayed · ') + budget.delayed.count]
+          : []),
+      ],
+      action:
+        exhausted.length || cooled.length
+          ? zh
+            ? '请到行情页查看任务和接口的恢复时间'
+            : 'Check the retry times for each upstream in Market'
+          : null,
     },
     {
       title: zh ? '夜间研究' : 'Research job',

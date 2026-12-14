@@ -151,12 +151,46 @@ class MarketDailyProviderBudgetUsage(BaseModel):
     remaining: int
 
 
+class SDKEndpointUsage(BaseModel):
+    limits: dict[str, int]
+    used: int
+    minute_used: int
+    hour_used: int
+    completed: int
+    failed: int
+    deferred: int
+    last_success_at: str | None
+    last_error: str | None
+    last_error_at: str | None
+    retry_at: str | None
+    reason: str | None
+    background_retry_at: str | None
+    background_reason: str | None
+
+
+class MarketRequestUsage(BaseModel):
+    mode: Literal["enforce", "observe", "next_day"]
+    enforcing: bool
+    first_day: str | None
+    since: str | None
+    endpoints: dict[str, SDKEndpointUsage]
+
+
+class DeferredMarketJobs(BaseModel):
+    count: int
+    next_at: str | None
+
+
 class MarketDailyProviderBudgetResponse(BaseModel):
     schema_version: str = "karkinos.market_daily_provider_budget.v1"
     scope: Literal["managed_daily_market_jobs"]
     shanghai_date: str
     reset_at: str
     groups: dict[str, MarketDailyProviderBudgetUsage]
+    sdk: MarketRequestUsage
+    priority_demand: dict[str, int]
+    history_remaining: dict[str, int]
+    delayed: DeferredMarketJobs
 
 
 class DailyCollectionQualityReportResponse(BaseModel):

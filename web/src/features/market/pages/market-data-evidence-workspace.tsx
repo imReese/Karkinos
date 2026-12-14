@@ -18,6 +18,7 @@ import {
   useDailyCollectionQualityQuery,
   useMarketDailyProviderBudgetQuery,
   type DailyCollectionQualityRun,
+  type MarketDailyProviderBudget,
   type QuoteFetchRun,
 } from '../api';
 import { MarketRefreshButton } from '../components/market-refresh-button';
@@ -342,12 +343,12 @@ function DailyResearchCollectionPanel({
 
       <div className="mt-4 border-t border-[var(--app-divider)] pt-3">
         <h3 className="text-sm font-semibold">
-          {zh ? '今日上游调用预算' : "Today's upstream attempt budget"}
+          {zh ? '今日任务预留' : "Today's upstream attempt budget"}
         </h3>
         <p className="app-muted mt-1 text-xs leading-5">
           {zh
-            ? '自动单源与显式双源受管日线任务共用，按上海自然日统计每次 fetch_daily_bars 前的预留尝试；不是供应商配额或 SDK 内部远端请求数，也不包含旧 TDX 直接准备。'
-            : 'Automatic single-source and explicit two-source managed daily-bar jobs share this budget. It counts reservations before each fetch_daily_bars attempt by Shanghai day, not provider quota or SDK internal requests; legacy direct TDX preparation is outside this scope.'}
+            ? '按上海自然日累计受管日线批次和公司行动查询。历史任务可用量还受优先任务、单任务上限及前向保护期约束。'
+            : 'Automatic single-source and explicit two-source managed daily-bar jobs share this budget with distribution queries. History capacity is also subject to per-job limits and forward protection.'}
         </p>
         {budgetLoading ? (
           <p className="app-muted mt-2 text-xs">
@@ -381,9 +382,25 @@ function DailyResearchCollectionPanel({
                     {zh ? '已用' : 'Used'} {usage.used}/{usage.limit} ·{' '}
                     {zh ? '剩余' : 'Remaining'} {usage.remaining}
                   </div>
+                  {budget.history_remaining?.[group] != null ? (
+                    <div className="app-muted mt-1 tabular-nums">
+                      {zh ? '待办优先需求' : 'Priority demand'}{' '}
+                      {budget.priority_demand?.[group] ?? '—'} ·{' '}
+                      {zh ? '历史最多可用' : 'History ceiling'}{' '}
+                      {budget.history_remaining[group]}
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>
+            {budget.delayed?.count ? (
+              <div className="mt-3 text-xs text-[var(--app-warning-text)]">
+                {zh ? '等待重试的任务' : 'Delayed jobs'} {budget.delayed.count}{' '}
+                · {zh ? '最早可重试' : 'Earliest retry'}{' '}
+                {formatTimestamp(budget.delayed.next_at ?? '')}
+              </div>
+            ) : null}
+            {budget.sdk ? <RequestUsage sdk={budget.sdk} zh={zh} /> : null}
           </>
         )}
       </div>
@@ -582,5 +599,126 @@ function MarketDataOperationsPanel({
         />
       )}
     </div>
+  );
+}
+
+function RequestUsage({
+  sdk,
+  zh,
+}: {
+  sdk: NonNullable<MarketDailyProviderBudget['sdk']>;
+  zh: boolean;
+}) {
+  const mode = sdk.enforcing
+    ? zh
+      ? '执行本地限速'
+      : 'Local limits active'
+    : sdk.mode === 'observe'
+      ? zh
+        ? '仅计量'
+        : 'Metering only'
+      : zh
+        ? '首日计量，下一上海日限速'
+        : 'Metering until the next Shanghai day';
+  const reasons: Record<string, string> = {
+    provider_account_limited: zh ? '上游账号限频' : 'Provider account throttle',
+    provider_rate_limited: zh ? '上游限频' : 'Provider throttle',
+    provider_permission_denied: zh ? '接口权限不足' : 'Permission denied',
+    provider_request_failed: zh ? '请求失败' : 'Request failed',
+    sdk_day_limit: zh ? '本地日上限' : 'Local day limit',
+    sdk_minute_limit: zh ? '本地分钟上限' : 'Local minute limit',
+    sdk_hour_limit: zh ? '本地小时上限' : 'Local hourly limit',
+  };
+  const count = (value: number, limit?: number) =>
+    limit
+      ? value.toLocaleString() + ' / ' + limit.toLocaleString()
+      : value.toLocaleString();
+  return (
+    <section className="mt-4 min-w-0 border-t border-[var(--app-divider)] pt-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold">
+          {zh ? '接口调用' : 'SDK requests'}
+        </h3>
+        <span className="text-xs text-[var(--app-accent)]">{mode}</span>
+      </div>
+      <p className="app-muted mt-1 text-xs leading-5">
+        {zh
+          ? '统计本工作区接入计量的接口，每次调用前计入。上限由本地设置，供应商账号余额未知。已返回只表示调用完成，数据质量另行核验。'
+          : 'Counts calls admitted in this workspace. Limits are local. Provider balance is unknown. Returned responses still require quality checks.'}
+      </p>
+      <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2 py-1 text-right text-xs text-[var(--app-text-secondary)]">
+        <span className="text-left">{zh ? '接口' : 'Endpoint'}</span>
+        <span className="min-w-16">{zh ? '近 60 秒' : 'Last 60 s'}</span>
+        <span className="min-w-20">{zh ? '今日' : 'Today'}</span>
+      </div>
+      {sdk.since && !sdk.enforcing ? (
+        <p className="app-muted py-1 text-xs">
+          {zh ? '开始计量' : 'Metering since'} · {formatTimestamp(sdk.since)}
+        </p>
+      ) : null}
+      {Object.entries(sdk.endpoints).map(([name, item]) => {
+        const retry = item.retry_at || item.background_retry_at;
+        const reason = item.reason || item.background_reason;
+        return (
+          <div
+            className="min-w-0 border-t border-[var(--app-divider)] py-2 text-xs tabular-nums"
+            key={name}
+          >
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_auto] gap-x-2 text-right font-medium">
+              <span className="text-left [overflow-wrap:anywhere]">{name}</span>
+              <span className="min-w-16">
+                {count(item.minute_used, item.limits.minute)}
+              </span>
+              <span className="min-w-20">
+                {count(item.used, item.limits.daily)}
+              </span>
+            </div>
+            <p className="app-muted mt-1 flex flex-wrap gap-x-3 gap-y-1">
+              {item.limits.hour ? (
+                <span>
+                  {zh ? '近一小时' : 'Last hour'}{' '}
+                  {count(item.hour_used, item.limits.hour)}
+                </span>
+              ) : null}
+              <span>
+                {zh ? '已返回' : 'Returned'} {item.completed}
+              </span>
+              <span>
+                {zh ? '失败' : 'Failed'} {item.failed}
+              </span>
+              <span>
+                {zh ? '限速拦截' : 'Denied locally'} {item.deferred}
+              </span>
+              {item.limits.background_daily ? (
+                <span>
+                  {zh ? '历史日上限' : 'History per day'}{' '}
+                  {item.limits.background_daily}
+                </span>
+              ) : null}
+              {item.limits.background_minute ? (
+                <span>
+                  {zh ? '历史分钟上限' : 'History per minute'}{' '}
+                  {item.limits.background_minute}
+                </span>
+              ) : null}
+            </p>
+            {retry && reason ? (
+              <p className="mt-1 text-[var(--app-warning-text)]">
+                {item.retry_at ? '' : zh ? '历史任务 · ' : 'History · '}
+                {reasons[reason] ?? reason} · {zh ? '可重试' : 'Retry'}{' '}
+                {formatTimestamp(retry)}
+              </p>
+            ) : null}
+            {item.last_error && item.last_error_at && !retry ? (
+              <p className="app-muted mt-1">
+                {zh ? '最近异常' : 'Last error'} ·{' '}
+                {reasons[item.last_error] ?? item.last_error} ·{' '}
+                {formatTimestamp(item.last_error_at)}
+              </p>
+            ) : null}
+          </div>
+        );
+      })}
+    </section>
   );
 }

@@ -23,6 +23,7 @@ from data.market.contracts import (
     ProviderDailyBarBatch,
     ProviderDailyBarRow,
 )
+from data.market.provider_requests import BatchProgress, provider_call
 
 TUSHARE_DAILY_BAR_ADAPTER_VERSION = "karkinos.tushare.daily_bar.v2"
 TUSHARE_DAILY_BAR_PAYLOAD_FORMAT = "tushare.pro.daily_bar.dataframe.v1"
@@ -90,7 +91,9 @@ def fetch_tushare_pro_daily_range(
     start_date: str,
     end_date: str,
 ) -> pd.DataFrame:
-    return client.daily(
+    return provider_call(
+        "tushare.daily",
+        client.daily,
         ts_code=ts_code,
         start_date=start_date,
         end_date=end_date,
@@ -98,14 +101,16 @@ def fetch_tushare_pro_daily_range(
 
 
 def fetch_tushare_pro_market_daily(client: Any, *, trade_date: str) -> pd.DataFrame:
-    return client.daily(trade_date=trade_date)
+    return provider_call("tushare.daily", client.daily, trade_date=trade_date)
 
 
 def fetch_tushare_pro_stock_basic(client: Any) -> pd.DataFrame:
     # Listing status is not among every SDK response's default fields. Ask for
     # the source facts explicitly instead of inferring active status from an
     # arbitrary stock-name/quote table.
-    frame = client.stock_basic(
+    frame = provider_call(
+        "tushare.stock_basic",
+        client.stock_basic,
         exchange="",
         list_status="L",
         fields="ts_code,symbol,name,exchange,market,list_status,list_date,delist_date",
@@ -134,7 +139,9 @@ def fetch_tushare_pro_fund_nav(
     start_date: str,
     end_date: str,
 ) -> pd.DataFrame:
-    return client.fund_nav(
+    return provider_call(
+        "tushare.fund_nav",
+        client.fund_nav,
         ts_code=ts_code,
         start_date=start_date,
         end_date=end_date,
@@ -216,19 +223,26 @@ class TushareDailyBarProvider:
                     "frame": _serialize_dataframe(frame),
                 }
             )
+        progress = BatchProgress(self.descriptor, started_at)
         for instrument in () if market_batch else request.instruments:
             endpoint, ts_code = _request_target(instrument)
             method = getattr(client, endpoint)
-            try:
-                frame = method(
-                    ts_code=ts_code,
-                    start_date=request.start_date.strftime("%Y%m%d"),
-                    end_date=request.end_date.strftime("%Y%m%d"),
-                )
-            except Exception as exc:
-                raise TushareDailyBarUnavailableError(
-                    f"tushare_{endpoint}_failed:{ts_code}"
-                ) from exc
+            saved = progress.read(ts_code)
+            if saved is not None:
+                frame = pd.DataFrame(**saved, dtype=object)
+            else:
+                try:
+                    frame = provider_call(
+                        "tushare." + endpoint,
+                        method,
+                        ts_code=ts_code,
+                        start_date=request.start_date.strftime("%Y%m%d"),
+                        end_date=request.end_date.strftime("%Y%m%d"),
+                    )
+                except Exception as exc:
+                    raise TushareDailyBarUnavailableError(
+                        f"tushare_{endpoint}_failed:{ts_code}"
+                    ) from exc
             if not isinstance(frame, pd.DataFrame):
                 raise TushareDailyBarResponseError(
                     f"tushare_response_must_be_dataframe:{endpoint}"
@@ -251,8 +265,11 @@ class TushareDailyBarProvider:
                     "frame": _serialize_dataframe(frame),
                 }
             )
+            if saved is None and parsed_rows:
+                progress.save(ts_code, _serialize_dataframe(frame))
             rows.extend(parsed_rows)
 
+        started_at = progress.started_at
         completed_at = _aware_utc(self._clock(), field="completed_at")
         if completed_at < started_at:
             raise TushareDailyBarError("tushare_provider_clock_moved_backwards")

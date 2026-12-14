@@ -385,6 +385,26 @@ def _checked_at(value: datetime | None) -> datetime:
     return value.astimezone(timezone.utc)
 
 
+def range_source_key(
+    store,
+    descriptor,
+    request,
+    quality_policy,
+    normalizer_version,
+    checked_at,
+    expected_sessions,
+):
+    return (
+        store.root,
+        descriptor,
+        request,
+        quality_policy,
+        normalizer_version,
+        _checked_at(checked_at) if checked_at is not None else None,
+        tuple(sorted(expected_sessions.items())),
+    )
+
+
 def ingest_cross_source_daily_bars_range(
     primary_provider: DailyBarProvider,
     comparison_provider: DailyBarProvider,
@@ -418,14 +438,14 @@ def ingest_cross_source_daily_bars_range(
     quality_checked_at = _checked_at(checked_at) if checked_at is not None else None
     sources = []
     for provider in (primary_provider, comparison_provider):
-        key = (
-            store.root,
+        key = range_source_key(
+            store,
             provider.descriptor,
             request,
             quality_policy,
             normalizer_version,
             quality_checked_at,
-            tuple(sorted(expected_sessions.items())),
+            expected_sessions,
         )
         try:
             if ingestion_cache is not None and key in ingestion_cache:

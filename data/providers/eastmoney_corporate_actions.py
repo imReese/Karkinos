@@ -25,6 +25,7 @@ from data.market.corporate_actions import (
     _native_date,
     _number_text,
 )
+from data.market.provider_requests import provider_call
 from data.providers.akshare_sdk import provider_network_env
 from data.storage.objects import ContentAddressedObjectStore, ObjectRef
 
@@ -368,7 +369,13 @@ def collect_eastmoney_market_dividend_day(
             started = now()
             try:
                 with provider_network_env():
-                    response = requests.get(URL, params=parameters, timeout=20)
+                    response = provider_call(
+                        "eastmoney.dividend",
+                        requests.get,
+                        URL,
+                        params=parameters,
+                        timeout=20,
+                    )
             except requests.RequestException as exc:
                 raise CorporateActionObservationError(
                     "eastmoney_dividend_unavailable"
