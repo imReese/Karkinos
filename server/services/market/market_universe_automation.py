@@ -1313,6 +1313,7 @@ class MarketUniverseAutomationService:
                 members=members,
                 member_metadata=snapshot.get("member_metadata") or [],
                 snapshot_id=snapshot.get("snapshot_id"),
+                as_of=current,
                 verified_halts=verified_halts
                 if latest_master
                 and latest_master.get("snapshot_id") == snapshot.get("snapshot_id")
@@ -2036,6 +2037,7 @@ class MarketUniverseAutomationService:
         member_metadata=(),
         snapshot_id=None,
         verified_halts=None,
+        as_of: datetime | None = None,
     ):
         receipts = self._data_store.list_market_daily_ingestion_receipts(
             start_date=start_date.isoformat(),
@@ -2085,7 +2087,7 @@ class MarketUniverseAutomationService:
                 scoped_receipts,
                 members,
                 member_metadata,
-                as_of=self._capture_clock(),
+                as_of=as_of or datetime.now(timezone.utc),
             )
         partial_dates = []
         missing_symbol_sessions = 0
