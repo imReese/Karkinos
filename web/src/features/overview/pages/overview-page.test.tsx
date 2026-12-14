@@ -743,7 +743,11 @@ test('shows only strategy direction when account structure is not coherent enoug
         asset_class: 'fund',
         side: 'sell',
         target_weight: 0,
-        estimated_quantity: null,
+        estimated_quantity: 87,
+        estimated_price: 5.68,
+        estimated_gross_amount: 494.16,
+        estimated_total_fee: 8.93,
+        frozen_market_date: '2026-09-11',
         submission_status: 'read_only_signal',
       },
     ],
@@ -767,8 +771,18 @@ test('shows only strategy direction when account structure is not coherent enoug
   expect(recommendation).toHaveTextContent('卖出');
   expect(recommendation).toHaveTextContent('合成基金');
   expect(recommendation).toHaveTextContent(
-    '当前仅展示策略方向，账户状态确认后再计算仓位与数量',
+    '仅有策略信号，账户尚未生成交易金额和数量。',
   );
+  const signal = within(recommendation).getByTestId(
+    'overview-recommendation-item-fixture-fund',
+  );
+  expect(within(signal).getByTestId('recommendation-price')).toHaveTextContent(
+    '¥5.68',
+  );
+  expect(signal).not.toHaveTextContent('建议卖出价');
+  expect(signal).not.toHaveTextContent('494.16');
+  expect(signal).not.toHaveTextContent('8.93');
+  expect(within(signal).queryByTestId('recommendation-amount')).toBeNull();
   expect(recommendation).not.toHaveTextContent('建议仓位');
   expect(recommendation).not.toHaveTextContent('预计数量');
   expect(
@@ -1019,6 +1033,17 @@ test.each([false, true])('buy evidence pair (%s)', async (hasPair) => {
   expect(recommendation).toHaveTextContent('100 股');
   expect(recommendation).toHaveTextContent('预估金额');
   expect(recommendation).toHaveTextContent('¥168,800.00');
+  const row = within(recommendation).getByTestId(
+    'overview-recommendation-item-600519',
+  );
+  expect(within(row).getByTestId('recommendation-amount')).toBeVisible();
+  expect(
+    within(row).getByTestId('overview-recommendation-detail'),
+  ).not.toBeVisible();
+  await userEvent.setup().click(within(row).getByText('贵州茅台'));
+  expect(
+    within(row).getByTestId('overview-recommendation-detail'),
+  ).toBeVisible();
   expect(recommendation).toHaveTextContent('资金变动');
   expect(recommendation).toHaveTextContent('-¥168,884.40');
   expect(recommendation).toHaveTextContent('预估费用');
@@ -1320,6 +1345,14 @@ test('displays detailed sell recommendation with sell price and net cash inflow'
     },
   ];
 
+  // A separate order on the same ticker must never supply this sale's amount.
+  plan.order_intents.unshift({
+    ...plan.order_intents[0],
+    action_id: 101,
+    side: 'buy',
+    estimated_price: 88,
+    estimated_gross_amount: 88000,
+  });
   installFetch(accountFixture(), false, plan);
   renderPage('zh');
 
@@ -1335,6 +1368,14 @@ test('displays detailed sell recommendation with sell price and net cash inflow'
   expect(recommendation).toHaveTextContent('1,000 份');
   expect(recommendation).toHaveTextContent('预估金额');
   expect(recommendation).toHaveTextContent('¥2,500.00');
+  const sell = within(recommendation).getByTestId(
+    'overview-recommendation-item-fixture-fund',
+  );
+  expect(within(sell).getByTestId('recommendation-amount')).toHaveTextContent(
+    '¥2,500.00',
+  );
+  expect(sell).not.toHaveTextContent('¥88,000.00');
+  await userEvent.setup().click(within(sell).getByText('合成基金'));
   expect(recommendation).toHaveTextContent('资金变动');
   expect(recommendation).toHaveTextContent('+¥2,497.50');
   expect(recommendation).toHaveTextContent('预估费用');
@@ -2035,13 +2076,19 @@ test('daily diagnostics loads on demand and separates service status from blocke
   vi.stubGlobal('fetch', calls);
   renderPage('zh');
   expect(calls.mock.calls.some(([path]) => String(path) === url)).toBe(false);
-  await user.click(screen.getByRole('button', { name: '每日运行诊断' }));
-  const panel = await screen.findByTestId('daily-diagnostics');
+  const trigger = screen.getByRole('button', { name: '每日运行诊断' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  await user.click(trigger);
+  const panel = await screen.findByRole('dialog', { name: '每日运行诊断' });
+  expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  expect(within(panel).getByRole('button', { name: '关闭诊断' })).toHaveFocus();
   expect(await within(panel).findByText('心跳正常')).toBeTruthy();
   expect(within(panel).getByText(/09:35.*09:45/)).toBeTruthy();
   expect(
     within(panel).getAllByText('冻结行情后选集发生变化').length,
   ).toBeGreaterThan(0);
+  expect(within(panel).getByText('剩余低峰时段不足')).toBeVisible();
+  expect(within(panel).getByText(/example · 100 \/ 100/)).not.toBeVisible();
   await user.click(within(panel).getByText('数据源额度'));
   expect(within(panel).getByText(/example · 100 \/ 100/)).toBeTruthy();
   await user.click(within(panel).getByRole('button', { name: '刷新状态' }));
@@ -2049,5 +2096,11 @@ test('daily diagnostics loads on demand and separates service status from blocke
     expect(
       calls.mock.calls.filter(([path]) => String(path) === url),
     ).toHaveLength(2),
+  );
+  await user.keyboard('{Escape}');
+  expect(trigger).toHaveFocus();
+  expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: '每日运行诊断' })).toBeNull(),
   );
 });

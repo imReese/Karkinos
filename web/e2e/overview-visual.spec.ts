@@ -70,7 +70,7 @@ for (const target of [
 
 test('overview surfaces only manually reviewable strategy actions', async ({
   page,
-}) => {
+}, testInfo) => {
   await installOverviewFixture(page);
   const account = overviewFixture();
   await page.route('**/api/portfolio/state', (route) =>
@@ -92,8 +92,8 @@ test('overview surfaces only manually reviewable strategy actions', async ({
     route.fulfill({
       json: {
         ...overviewTradingPlanFixture,
-        manual_ready_count: 1,
-        order_intent_count: 1,
+        manual_ready_count: 2,
+        order_intent_count: 2,
         account_action_recommendation: {
           ...overviewTradingPlanFixture.account_action_recommendation,
           status: 'manual_review_required',
@@ -106,6 +106,20 @@ test('overview surfaces only manually reviewable strategy actions', async ({
               side: 'buy',
               target_weight: 0.7,
               estimated_quantity: 100,
+              estimated_price: 102.5,
+              estimated_gross_amount: 10250,
+              submission_status: 'manual_confirmation_required',
+            },
+            {
+              action_id: 'fixture-exit',
+              symbol: 'fixture-fund',
+              display_name: '示例基金',
+              asset_class: 'fund',
+              side: 'sell',
+              target_weight: 0,
+              estimated_quantity: 1500,
+              estimated_price: 1.26,
+              estimated_gross_amount: 1890,
               submission_status: 'manual_confirmation_required',
             },
           ],
@@ -115,6 +129,7 @@ test('overview surfaces only manually reviewable strategy actions', async ({
   );
   await page.addInitScript(() => {
     localStorage.setItem('karkinos.locale', 'zh');
+    localStorage.setItem('karkinos.theme', 'dark');
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/overview');
@@ -123,6 +138,37 @@ test('overview surfaces only manually reviewable strategy actions', async ({
   await expect(recommendation).toContainText('待人工复核');
   await expect(recommendation).toContainText('买入');
   await expect(recommendation).toContainText('示例制造');
+  const buy = recommendation.getByTestId(
+    'overview-recommendation-item-fixture-stock',
+  );
+  const sell = recommendation.getByTestId(
+    'overview-recommendation-item-fixture-fund',
+  );
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(buy.getByTestId('recommendation-amount')).toBeVisible();
+    await expect(buy.getByTestId('recommendation-amount')).toContainText(
+      '¥10,250.00',
+    );
+    await expect(sell.getByTestId('recommendation-amount')).toContainText(
+      '¥1,890.00',
+    );
+    await expect(sell.locator('summary')).toContainText('卖出');
+    await expect(sell.locator('summary')).toContainText('1,500 份');
+    await expect(
+      buy.getByTestId('overview-recommendation-detail'),
+    ).toBeHidden();
+    expect(
+      await recommendation.evaluate((el) => el.scrollWidth - el.clientWidth),
+    ).toBeLessThanOrEqual(1);
+    await recommendation.screenshot({
+      path: testInfo.outputPath(`sized-${width}.png`),
+      animations: 'disabled',
+    });
+  }
+  await buy.locator('summary').press('Enter');
+  await expect(buy.getByTestId('overview-recommendation-detail')).toBeVisible();
+  await expect(sell.getByTestId('overview-recommendation-detail')).toBeHidden();
   await expect(recommendation).toContainText('59.7%');
   await expect(recommendation).toContainText('70.0%');
   await expect(recommendation).toContainText('预计数量');
@@ -130,4 +176,81 @@ test('overview surfaces only manually reviewable strategy actions', async ({
   await expect(
     recommendation.getByRole('link', { name: '复核交易队列' }),
   ).toHaveAttribute('href', '/trading');
+});
+
+test('opening daily diagnostics keeps the overview summary in place', async ({
+  page,
+}, testInfo) => {
+  await installOverviewFixture(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.route('**/api/operations/daily-diagnostics', (route) =>
+    route.fulfill({
+      json: {
+        as_of: '2026-12-14T08:37:00Z',
+        decision: {
+          status: 'blocked',
+          reason:
+            'promoted_strategy_universe_scan:signal_selection_changed_after_quote_freeze',
+        },
+        window: {
+          status: 'available',
+          official_calendar_verified: true,
+          window_start: '2026-12-15T09:35:00+08:00',
+          window_end: '2026-12-15T09:45:00+08:00',
+        },
+        research: {
+          status: 'failed',
+          reason: 'deepseek_off_peak_runway_insufficient',
+          attempts: 12,
+          run_date: '2026-12-14',
+        },
+        daily_bars: {
+          status: 'ready',
+          trade_date: '2026-12-14',
+          row_count: 5020,
+          provider: 'fixture',
+        },
+        history: { status: 'blocked', uncovered: 120 },
+        budget: {
+          groups: { example: { used: 100, limit: 100, remaining: 0 } },
+        },
+        account: { status: 'ready', as_of: '2026-12-14T00:45:00Z' },
+        runtime: { status: 'ready' },
+      },
+    }),
+  );
+  await page.addInitScript(() => {
+    localStorage.setItem('karkinos.locale', 'zh');
+    localStorage.setItem('karkinos.theme', 'dark');
+  });
+  const trigger = page.getByRole('button', { name: '每日运行诊断' });
+  const drawer = page.getByRole('dialog', { name: '每日运行诊断' });
+  const summary = page.getByTestId('overview-summary');
+  for (const viewport of [
+    { width: 2513, height: 1029 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/overview');
+    await expect(summary).toBeVisible();
+    const before = await summary.boundingBox();
+    await trigger.click();
+    await expect(drawer.getByText('冻结行情后选集发生变化')).toBeVisible();
+    await expect(drawer.getByText(/12\/15.*09:35.*09:45/)).toBeVisible();
+    expect(await summary.boundingBox()).toEqual(before);
+    const rect = (await drawer.boundingBox())!;
+    expect(rect.width).toBeLessThanOrEqual(Math.min(560, viewport.width));
+    expect(Math.round(rect.x + rect.width)).toBe(viewport.width);
+    expect(await drawer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+      0,
+    );
+    await drawer.screenshot({
+      path: testInfo.outputPath(`diagnostics-${viewport.width}.png`),
+      animations: 'disabled',
+    });
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(await summary.boundingBox()).toEqual(before);
+  }
 });

@@ -187,7 +187,9 @@ export const overviewCopyZh = {
     strategyRecommendationRefreshForReview:
       '刷新账户事实与行情后可进入人工复核',
     strategyRecommendationSignalOnly:
-      '当前仅展示策略方向，账户状态确认后再计算仓位与数量',
+      '仅有策略信号，账户尚未生成交易金额和数量。',
+    strategyRecommendationSelectionChanged:
+      '行情冻结后信号发生变化，未生成交易金额和数量。',
     strategyRecommendationViewAll: '查看全部',
     strategyRecommendationReadOnly:
       '只读建议 · 需要人工确认 · 不创建或提交券商订单',
@@ -220,6 +222,10 @@ export const overviewCopyZh = {
       manual_confirmation: '人工确认',
     },
     decisionReasonLabels: {
+      signal_selection_changed_after_quote_freeze: '冻结行情后选集发生变化',
+      promoted_strategy_scan_current_inputs_not_replayed:
+        '尚未用当前账户和行情重新核验信号',
+
       full_market_evidence_incomplete: '最新全市场核验尚未完成',
       full_market_universe_snapshot_missing: '缺少最新全市场标的范围',
       full_market_daily_receipt_replay_failed: '全市场行情证据尚未通过重放核验',

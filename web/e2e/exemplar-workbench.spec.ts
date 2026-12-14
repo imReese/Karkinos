@@ -511,28 +511,42 @@ test('overview prioritizes account value, performance, holdings and risk across 
 
   for (const viewport of overviewAcceptanceViewports) {
     await page.setViewportSize(viewport);
-    const summary = (await page.getByTestId('overview-summary').boundingBox())!;
-    const performance = (await page
-      .getByTestId('overview-performance-card')
-      .boundingBox())!;
-    const holdings = (await page
-      .getByTestId('overview-holdings-section')
-      .boundingBox())!;
-    const allocationRisk = (await page
-      .getByTestId('overview-allocation-risk')
-      .boundingBox())!;
-    const recommendation = (await page
-      .getByTestId('overview-strategy-recommendation')
-      .boundingBox())!;
-    const overflow = await page.evaluate(() => {
+    // Read every boundary in the same layout pass after the responsive chart resizes.
+    const {
+      summary,
+      performance,
+      holdings,
+      allocationRisk,
+      recommendation,
+      overflow,
+    } = await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+      const box = (id: string) => {
+        const rect = document
+          .querySelector(`[data-testid="${id}"]`)
+          ?.getBoundingClientRect();
+        if (!rect?.width || !rect.height)
+          throw new Error(`Missing visible overview element ${id}`);
+        return { x: rect.x, y: rect.y, height: rect.height };
+      };
       const content = document.querySelector(
         '.app-shell-content',
       ) as HTMLElement;
       return {
-        document:
-          document.documentElement.scrollWidth -
-          document.documentElement.clientWidth,
-        content: content.scrollWidth - content.clientWidth,
+        summary: box('overview-summary'),
+        performance: box('overview-performance-card'),
+        holdings: box('overview-holdings-section'),
+        allocationRisk: box('overview-allocation-risk'),
+        recommendation: box('overview-strategy-recommendation'),
+        overflow: {
+          document:
+            document.documentElement.scrollWidth -
+            document.documentElement.clientWidth,
+          content: content.scrollWidth - content.clientWidth,
+        },
       };
     });
     expect(overflow, JSON.stringify(viewport)).toEqual({

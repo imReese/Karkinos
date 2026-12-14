@@ -16,6 +16,7 @@ import type {
 import { OverviewResearchSimulationPreview } from './overview-research-simulation-preview';
 import {
   RecommendationActionItem,
+  recommendationColumns,
   type PresentationLevel,
 } from './overview-recommendation-action';
 import {
@@ -268,6 +269,98 @@ function ResearchSimulationSection({
   return <OverviewResearchSimulationPreview preview={preview} />;
 }
 
+function RecommendationList({
+  plan,
+  presentationActions,
+  presentationLevel,
+  positions,
+  currentWeightBySymbol,
+}: {
+  plan: DailyTradingPlanResponse;
+  presentationActions: NonNullable<
+    DailyTradingPlanResponse['account_action_recommendation']
+  >['actions'];
+  presentationLevel: PresentationLevel;
+  positions: AccountStateResponse['snapshot']['positions'];
+  currentWeightBySymbol: Record<string, number>;
+}) {
+  const dashboard = useCopy().overview.dashboard;
+  const { locale } = usePreferences();
+  const zh = locale === 'zh';
+  const showAmounts =
+    presentationLevel === 'manual_review' ||
+    (presentationLevel === 'portfolio_preview' &&
+      presentationActions.some(
+        (item) =>
+          item.estimated_gross_amount != null || item.target_amount != null,
+      ));
+  const buys = presentationActions.filter((item) => item.side === 'buy').length;
+  const sells = presentationActions.filter(
+    (item) => item.side === 'sell',
+  ).length;
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge tone={statusTone(presentationLevel)}>
+            {statusLabel(presentationLevel, dashboard)}
+          </StatusBadge>
+          {buys + sells === presentationActions.length ? (
+            <span className="tabular-nums text-[var(--app-text-secondary)]">
+              {dashboard.strategyRecommendationBuy} {buys}{' '}
+              <span className="mx-1 text-[var(--app-text-tertiary)]">·</span>{' '}
+              {dashboard.strategyRecommendationSell} {sells}
+            </span>
+          ) : (
+            <span className="tabular-nums">{presentationActions.length}</span>
+          )}
+        </div>
+        <span className="text-[var(--app-text-tertiary)]">
+          {zh ? '只读建议' : 'Read only'}
+        </span>
+      </div>
+      <div
+        aria-hidden="true"
+        className={`${recommendationColumns} mt-1 border-b border-[var(--app-divider)] py-2 text-xs text-[var(--app-text-tertiary)]`}
+      >
+        <span>{zh ? '标的' : 'Instrument'}</span>
+        <span className="text-center">{zh ? '方向' : 'Side'}</span>
+        <span className="text-right">
+          {showAmounts
+            ? dashboard.strategyRecommendationAmount
+            : dashboard.strategyRecommendationReferencePrice}
+        </span>
+      </div>
+      <ul
+        className="min-w-0 divide-y divide-[var(--app-divider)] border-b border-[var(--app-divider)]"
+        aria-label={statusLabel(presentationLevel, dashboard)}
+      >
+        {presentationActions.map((action, index) => (
+          <RecommendationActionItem
+            key={[
+              plan.plan_date,
+              presentationLevel,
+              action.action_id ?? action.strategy_id,
+              action.symbol,
+              action.side,
+              index,
+            ].join('-')}
+            action={action}
+            index={index}
+            plan={plan}
+            positions={positions}
+            currentWeightBySymbol={currentWeightBySymbol}
+            dashboard={dashboard}
+            locale={locale}
+            presentationLevel={presentationLevel}
+            showAmounts={showAmounts}
+          />
+        ))}
+      </ul>
+    </>
+  );
+}
+
 export function OverviewStrategyRecommendation({
   marketClosed,
   nextTradingDate,
@@ -337,13 +430,51 @@ export function OverviewStrategyRecommendation({
     ) && presentationActions.length > 0;
   const shouldCollapseResearch = !marketClosed && showDetailedActions;
 
-  const effectivePlan = plan;
-  const showPortfolioSizing =
-    presentationLevel === 'manual_review' ||
-    presentationLevel === 'portfolio_preview';
-  const recommendationDate = formatDate(
-    effectivePlan?.plan_date ?? recommendation?.decision_date,
+  const zh = locale === 'zh';
+  const signalOnly = presentationLevel === 'signal';
+  const firstDate = presentationActions[0]?.frozen_market_date;
+  const sharedDate =
+    firstDate &&
+    presentationActions.every((item) => item.frozen_market_date === firstDate)
+      ? formatDate(firstDate)
+      : null;
+  const selectionChanged = blockedReasons.includes(
+    'signal_selection_changed_after_quote_freeze',
   );
+  const recommendationDate = formatDate(
+    plan?.plan_date ?? recommendation?.decision_date,
+  );
+  const evidence =
+    !marketClosed &&
+    plan &&
+    (currentGeneration ||
+      !todayQuery.isLoading ||
+      quoteTooOldForReview ||
+      blockedReasons.length > 0) ? (
+      <div
+        data-testid="overview-recommendation-evidence"
+        className="space-y-1 app-type-compact text-[var(--app-text-secondary)]"
+      >
+        {currentGeneration || !todayQuery.isLoading ? (
+          <p>
+            {currentGeneration
+              ? dashboard.strategyDailyGeneration[currentGeneration.status]
+              : dashboard.strategyDailyGenerationUnavailable}
+          </p>
+        ) : null}
+        {blockedReasons.length > 0 ? (
+          <p
+            data-testid="overview-account-recommendation-blockers"
+            title={blockedReasons.join('\n')}
+          >
+            {dashboard.accountRecommendationReason(blockedReasonSummary)}
+          </p>
+        ) : null}
+        {quoteTooOldForReview ? (
+          <p>{dashboard.strategyReviewQuoteTooOld}</p>
+        ) : null}
+      </div>
+    ) : null;
 
   return (
     <section
@@ -369,7 +500,9 @@ export function OverviewStrategyRecommendation({
                 onClick={(e) => handleClientNavigation(e, '/decision')}
                 className="app-type-compact font-semibold text-[var(--app-accent)] hover:underline"
               >
-                {dashboard.strategyRecommendationViewAll}
+                {showDetailedActions && !marketClosed
+                  ? dashboard.viewDecision
+                  : dashboard.strategyRecommendationViewAll}
               </a>
             </div>
           }
@@ -406,53 +539,33 @@ export function OverviewStrategyRecommendation({
           </a>
         </div>
       ) : plan && showDetailedActions ? (
-        <div className="flex flex-1 min-w-0 flex-col rounded-[var(--app-radius-control)] border border-[var(--app-accent-border)] bg-[var(--app-surface-raised)]/80 p-3.5 shadow-sm">
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <StatusBadge tone={statusTone(presentationLevel)}>
-                {statusLabel(presentationLevel, dashboard)}
-              </StatusBadge>
-              {presentationActions.length > 0 ? (
-                <span className="app-type-micro font-medium text-[var(--app-text-tertiary)]">
-                  ({presentationActions.length})
-                </span>
-              ) : null}
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="app-type-label text-[var(--app-text-tertiary)]">
-                {locale === 'zh' ? '只读建议' : 'Read only'}
-              </span>
-            </div>
-          </div>
-
-          <ul className="mt-2.5 flex-1 divide-y divide-[var(--app-divider)] overflow-y-auto overscroll-y-contain pr-1 max-h-[19rem] [scrollbar-gutter:stable] [scrollbar-width:thin]">
-            {presentationActions.map((action, index) => (
-              <RecommendationActionItem
-                key={
-                  action.action_id ?? `${action.symbol || 'action'}-${index}`
-                }
-                action={action}
-                index={index}
-                plan={plan}
-                positions={positions}
-                currentWeightBySymbol={currentWeightBySymbol}
-                dashboard={dashboard}
-                locale={locale}
-                presentationLevel={presentationLevel}
-                showPortfolioSizing={showPortfolioSizing}
-              />
-            ))}
-          </ul>
-
-          {presentationLevel !== 'manual_review' ? (
-            <p className="app-type-compact mt-3 shrink-0 border-t border-[var(--app-divider)] pt-3 text-[var(--app-text-secondary)]">
-              {presentationLevel === 'portfolio_preview'
-                ? dashboard.strategyRecommendationRefreshForReview
+        <div className="min-w-0">
+          <RecommendationList
+            plan={plan}
+            presentationActions={presentationActions}
+            presentationLevel={presentationLevel}
+            positions={positions}
+            currentWeightBySymbol={currentWeightBySymbol}
+          />
+          {signalOnly ? (
+            <p className="mt-2 text-xs leading-5 text-[var(--app-text-secondary)]">
+              {selectionChanged
+                ? dashboard.strategyRecommendationSelectionChanged
                 : dashboard.strategyRecommendationSignalOnly}
+            </p>
+          ) : presentationLevel === 'portfolio_preview' ? (
+            <p className="mt-2 text-xs leading-5 text-[var(--app-text-secondary)]">
+              {dashboard.strategyRecommendationRefreshForReview}
             </p>
           ) : null}
 
-          <div className="mt-4 flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--app-divider)] pt-3">
+          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-[var(--app-text-secondary)]">
+            {signalOnly && sharedDate && sharedDate !== '--' ? (
+              <span className="tabular-nums">
+                {zh ? '参考价取自' : 'Reference prices from'} {sharedDate}{' '}
+                {zh ? '收盘' : 'close'}
+              </span>
+            ) : null}
             {presentationLevel === 'manual_review' ? (
               <a
                 href="/trading"
@@ -462,13 +575,14 @@ export function OverviewStrategyRecommendation({
                 {dashboard.viewTrading}
               </a>
             ) : null}
-            <a
-              href="/decision"
-              onClick={(e) => handleClientNavigation(e, '/decision')}
-              className="app-type-compact font-semibold text-[var(--app-accent)] hover:underline"
-            >
-              {dashboard.viewDecision}
-            </a>
+            {evidence ? (
+              <details className="min-w-0 open:w-full">
+                <summary className="min-h-8 cursor-pointer py-2 font-medium">
+                  {zh ? '生成与复核状态' : 'Generation and review status'}
+                </summary>
+                {evidence}
+              </details>
+            ) : null}
           </div>
         </div>
       ) : planQuery.isLoading && !plan ? (
@@ -525,35 +639,8 @@ export function OverviewStrategyRecommendation({
         />
       ) : null}
 
-      {!marketClosed &&
-      plan &&
-      (currentGeneration ||
-        !todayQuery.isLoading ||
-        quoteTooOldForReview ||
-        blockedReasons.length > 0) ? (
-        <div
-          data-testid="overview-recommendation-evidence"
-          className="mt-2 shrink-0 space-y-1 app-type-compact text-[var(--app-text-secondary)]"
-        >
-          {currentGeneration || !todayQuery.isLoading ? (
-            <p>
-              {currentGeneration
-                ? dashboard.strategyDailyGeneration[currentGeneration.status]
-                : dashboard.strategyDailyGenerationUnavailable}
-            </p>
-          ) : null}
-          {blockedReasons.length > 0 ? (
-            <p
-              data-testid="overview-account-recommendation-blockers"
-              title={blockedReasons.join('\n')}
-            >
-              {dashboard.accountRecommendationReason(blockedReasonSummary)}
-            </p>
-          ) : null}
-          {quoteTooOldForReview ? (
-            <p>{dashboard.strategyReviewQuoteTooOld}</p>
-          ) : null}
-        </div>
+      {!showDetailedActions && evidence ? (
+        <div className="mt-2">{evidence}</div>
       ) : null}
     </section>
   );

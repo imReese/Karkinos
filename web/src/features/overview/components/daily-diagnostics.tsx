@@ -1,9 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, RefreshCw } from 'lucide-react';
+import { Activity, ChevronRight, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
+
+import { formatTimestamp } from '../../../shared/format';
 import { apiClient } from '../../../shared/api/client';
 import { usePreferences } from '../../../shared/preferences/context';
 import { formatPublicCode } from '../../../shared/public-labels';
-import { StatusBadge } from '../../../shared/ui/workbench';
+import { EvidenceDrawer } from '../../../shared/ui/workbench';
 
 type Section = {
   status?: string;
@@ -133,14 +136,7 @@ function localTime(value?: string | null) {
     return value.slice(0, 16).replace('T', ' ');
   const at = new Date(value);
   if (!Number.isFinite(at.getTime())) return '—';
-  return new Intl.DateTimeFormat('sv-SE', {
-    timeZone: 'Asia/Shanghai',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).format(at);
+  return formatTimestamp(value);
 }
 
 function status(value: string | undefined, locale: Locale) {
@@ -190,7 +186,18 @@ function reasonLabel(code: string, locale: Locale) {
   );
 }
 
-function diagnosticsRows(data: DailyDiagnostics, locale: Locale) {
+type DiagnosticItem = {
+  title: string;
+  state: Section;
+  summary: string;
+  details?: Array<string | null | undefined>;
+  action: string | null;
+};
+
+function diagnosticsRows(
+  data: DailyDiagnostics,
+  locale: Locale,
+): Array<{ title: string; rows: DiagnosticItem[] }> {
   const zh = locale === 'zh';
   const {
     runtime,
@@ -225,310 +232,405 @@ function diagnosticsRows(data: DailyDiagnostics, locale: Locale) {
       : '—';
   return [
     {
-      title: zh ? '服务与进程' : 'Service and workers',
-      state: runtime,
-      summary:
-        Object.entries(runtime.components ?? {})
-          .filter(([, v]) => !['ready', 'disabled'].includes(v.status ?? ''))
-          .map(([k]) => components[k])
-          .join(' · ') ||
-        (runtime.status === 'ready'
-          ? zh
-            ? '心跳正常'
-            : 'Heartbeats current'
-          : '—'),
-      details: Object.entries(runtime.components ?? {}).map(([key, v]) =>
-        [
-          components[key] ?? key,
-          status(v.status, locale),
-          localTime(v.as_of),
-        ].join(' · '),
-      ),
-      action:
-        runtime.status === 'ready'
-          ? null
-          : zh
-            ? '检查本地进程及服务日志'
-            : 'Inspect local processes and logs',
-    },
-    {
-      title: zh ? '账户证据' : 'Account evidence',
-      state: account,
-      summary: localTime(account.as_of),
-      action:
-        account.manual_action && account.manual_action !== 'none'
-          ? formatPublicCode(account.manual_action, locale)
-          : null,
-    },
-    {
-      title: zh ? '股票日线回执' : 'Stock daily receipt',
-      state: bars,
-      summary: bars.trade_date
-        ? [
-            bars.trade_date,
-            bars.row_count?.toLocaleString(),
-            bars.provider,
-          ].join(' · ')
-        : '—',
-      details: bars.expected_date
-        ? [(zh ? '应覆盖至 ' : 'Expected through ') + bars.expected_date]
-        : [],
-      action:
-        bars.status === 'ready'
-          ? null
-          : zh
-            ? '检查最新交易日的行情回执'
-            : 'Review the last closed session’s receipt',
-    },
-    {
-      title: zh ? '历史覆盖' : 'History coverage',
-      state: history,
-      summary:
-        history.uncovered != null
-          ? (zh ? '缺口 ' : 'Missing ') +
-            history.uncovered.toLocaleString() +
-            (zh ? ' 个证券交易日' : ' symbol sessions')
-          : '—',
-      details: [
-        history.trade_date,
-        ...Object.entries(history.exchanges ?? {}).map(
-          ([exchange, n]) => exchange + ' · ' + n.toLocaleString(),
-        ),
-        history.halted != null
-          ? (zh ? '已核实停牌 ' : 'Verified halts ') + history.halted
-          : null,
+      title: zh ? '决策与研究' : 'Decisions and research',
+      rows: [
+        {
+          title: zh ? '今日正式决策' : 'Daily decision',
+          state: decision,
+          summary: decision.reason
+            ? reasonLabel(decision.reason, locale)
+            : decision.candidates != null
+              ? (zh ? '正式候选 ' : 'Candidates ') + decision.candidates
+              : '—',
+          details:
+            decision.supplement && decision.supplement !== 'not_due'
+              ? [
+                  (zh ? '补充预览 · ' : 'Morning preview · ') +
+                    formatPublicCode(decision.supplement, locale),
+                ]
+              : [],
+          action: [
+            'failed',
+            'blocked',
+            'claim_unresolved_after_window',
+          ].includes(decision.status ?? '')
+            ? zh
+              ? '查看决策页的当日记录'
+              : 'Inspect the daily decision report'
+            : null,
+        },
+        {
+          title: zh ? '下次正式窗口' : 'Next reviewed window',
+          state:
+            windowText === '—' && window.status === 'available'
+              ? { ...window, status: 'unavailable' }
+              : window,
+          summary: windowText,
+          action: window.official_calendar_verified
+            ? zh
+              ? '保持本地服务在线'
+              : 'Keep the local service running'
+            : zh
+              ? '核查交易日历'
+              : 'Check calendar verification',
+        },
+        {
+          title: zh ? '夜间研究' : 'Research job',
+          state: research,
+          summary: research.reason
+            ? reasonLabel(research.reason, locale)
+            : (research.run_date ?? '—'),
+          details: [
+            research.reason ? research.run_date : null,
+            research.attempts != null
+              ? `${research.attempts}${zh ? ' 次认领' : ' claims'}`
+              : null,
+            research.first_blocker
+              ? (zh ? '首个阻塞原因 · ' : 'First blocker · ') +
+                reasonLabel(research.first_blocker, locale)
+              : null,
+            research.start_before
+              ? (zh ? '需在此时间前启动 · ' : 'Start before · ') +
+                localTime(research.start_before)
+              : null,
+          ],
+          action: research.next_at
+            ? zh
+              ? '等待下一次调度'
+              : 'Await the scheduled attempt'
+            : null,
+        },
       ],
-      action:
-        history.status === 'ready'
-          ? null
-          : zh
-            ? '检查缺口所属交易所、停牌证据和数据源'
-            : 'Check exchange coverage, suspensions and data sources',
     },
     {
-      title: zh ? '数据源额度' : 'Provider budget',
-      state: {
-        ...budget,
-        status: quotas.length
-          ? exhausted.length || cooled.length
-            ? 'exhausted'
-            : 'ready'
-          : 'unavailable',
-        next_at: budget.delayed?.next_at ?? budget.reset_at,
-      },
-      summary:
-        [...exhausted, ...cooled].map(([name]) => name).join(' · ') ||
-        (quotas.length ? (zh ? '各来源均有剩余' : 'Capacity available') : '—'),
-      details: [
-        ...quotas.map(
-          ([name, item]) =>
-            (zh ? '任务预留 · ' : 'Attempts · ') +
-            name +
-            ' · ' +
-            item.used +
-            ' / ' +
-            item.limit,
-        ),
-        ...(budget.sdk && !budget.sdk.enforcing
-          ? [
-              zh
-                ? 'SDK 用量仅计量，供应商余额未知'
-                : 'SDK metering only. Provider balance unknown.',
-            ]
-          : []),
-        ...operations.map(
-          ([name, item]) =>
-            'SDK · ' +
-            name +
-            ' · ' +
-            item.used +
-            (item.limits.daily ? ' / ' + item.limits.daily : '') +
-            (item.retry_at || item.background_retry_at
-              ? ' · ' +
-                (zh ? '可重试 ' : 'Retry ') +
-                localTime(item.retry_at || item.background_retry_at || '')
-              : ''),
-        ),
-        ...(budget.delayed?.count
-          ? [(zh ? '等待重试 · ' : 'Delayed · ') + budget.delayed.count]
-          : []),
+      title: zh ? '行情数据' : 'Market data',
+      rows: [
+        {
+          title: zh ? '股票日线回执' : 'Stock daily receipt',
+          state: bars,
+          summary: bars.trade_date
+            ? [bars.trade_date, bars.row_count?.toLocaleString(), bars.provider]
+                .filter(Boolean)
+                .join(' · ')
+            : '—',
+          details: bars.expected_date
+            ? [(zh ? '应覆盖至 ' : 'Expected through ') + bars.expected_date]
+            : [],
+          action:
+            bars.status === 'ready'
+              ? null
+              : zh
+                ? '检查最新交易日的行情回执'
+                : 'Review the last closed session’s receipt',
+        },
+        {
+          title: zh ? '历史覆盖' : 'History coverage',
+          state: history,
+          summary:
+            history.uncovered != null
+              ? (zh ? '缺口 ' : 'Missing ') +
+                history.uncovered.toLocaleString() +
+                (zh ? ' 个证券交易日' : ' symbol sessions')
+              : '—',
+          details: [
+            history.trade_date,
+            ...Object.entries(history.exchanges ?? {}).map(
+              ([exchange, n]) => exchange + ' · ' + n.toLocaleString(),
+            ),
+            history.halted != null
+              ? (zh ? '已核实停牌 ' : 'Verified halts ') + history.halted
+              : null,
+          ],
+          action:
+            history.status === 'ready'
+              ? null
+              : zh
+                ? '检查缺口所属交易所、停牌证据和数据源'
+                : 'Check exchange coverage, suspensions and data sources',
+        },
+        {
+          title: zh ? '数据源额度' : 'Provider budget',
+          state: {
+            ...budget,
+            status: quotas.length
+              ? exhausted.length || cooled.length
+                ? 'exhausted'
+                : 'ready'
+              : 'unavailable',
+            next_at: budget.delayed?.next_at ?? budget.reset_at,
+          },
+          summary: budget.delayed?.count
+            ? zh
+              ? `${budget.delayed.count} 个任务等待重试`
+              : `${budget.delayed.count} jobs waiting to retry`
+            : [...exhausted, ...cooled].map(([name]) => name).join(' · ') ||
+              (quotas.length
+                ? zh
+                  ? '各来源均有剩余'
+                  : 'Capacity available'
+                : '—'),
+          details: [
+            ...quotas.map(
+              ([name, item]) =>
+                (zh ? '任务预留 · ' : 'Attempts · ') +
+                name +
+                ' · ' +
+                item.used +
+                ' / ' +
+                item.limit,
+            ),
+            ...(budget.sdk && !budget.sdk.enforcing
+              ? [
+                  zh
+                    ? 'SDK 用量仅计量，供应商余额未知'
+                    : 'SDK metering only. Provider balance unknown.',
+                ]
+              : []),
+            ...operations.map(
+              ([name, item]) =>
+                'SDK · ' +
+                name +
+                ' · ' +
+                item.used +
+                (item.limits.daily ? ' / ' + item.limits.daily : '') +
+                (item.retry_at || item.background_retry_at
+                  ? ' · ' +
+                    (zh ? '可重试 ' : 'Retry ') +
+                    localTime(item.retry_at || item.background_retry_at || '')
+                  : ''),
+            ),
+            ...(budget.delayed?.count
+              ? [(zh ? '等待重试 · ' : 'Delayed · ') + budget.delayed.count]
+              : []),
+          ],
+          action:
+            exhausted.length || cooled.length
+              ? zh
+                ? '请到行情页查看任务和接口的恢复时间'
+                : 'Check the retry times for each upstream in Market'
+              : null,
+        },
       ],
-      action:
-        exhausted.length || cooled.length
-          ? zh
-            ? '请到行情页查看任务和接口的恢复时间'
-            : 'Check the retry times for each upstream in Market'
-          : null,
     },
     {
-      title: zh ? '夜间研究' : 'Research job',
-      state: research,
-      summary: research.run_date
-        ? [
-            research.run_date,
-            (research.attempts ?? 0) + (zh ? ' 次认领' : ' claims'),
-          ].join(' · ')
-        : '—',
-      details: [
-        research.first_blocker
-          ? (zh ? '首个阻塞原因 · ' : 'First blocker · ') +
-            reasonLabel(research.first_blocker, locale)
-          : null,
-        research.start_before
-          ? (zh ? '需在此时间前启动 · ' : 'Start before · ') +
-            localTime(research.start_before)
-          : null,
+      title: zh ? '账户与服务' : 'Account and services',
+      rows: [
+        {
+          title: zh ? '账户证据' : 'Account evidence',
+          state: account,
+          summary: account.as_of
+            ? (zh ? '快照 · ' : 'Snapshot · ') + localTime(account.as_of)
+            : '—',
+          action:
+            account.manual_action && account.manual_action !== 'none'
+              ? formatPublicCode(account.manual_action, locale)
+              : null,
+        },
+        {
+          title: zh ? '服务与进程' : 'Service and workers',
+          state: runtime,
+          summary:
+            Object.entries(runtime.components ?? {})
+              .filter(
+                ([, v]) => !['ready', 'disabled'].includes(v.status ?? ''),
+              )
+              .map(([k]) => components[k])
+              .join(' · ') ||
+            (runtime.status === 'ready'
+              ? zh
+                ? '心跳正常'
+                : 'Heartbeats current'
+              : '—'),
+          details: Object.entries(runtime.components ?? {}).map(([key, v]) =>
+            [
+              components[key] ?? key,
+              status(v.status, locale),
+              localTime(v.as_of),
+            ].join(' · '),
+          ),
+          action:
+            runtime.status === 'ready'
+              ? null
+              : zh
+                ? '检查本地进程及服务日志'
+                : 'Inspect local processes and logs',
+        },
       ],
-      action: research.next_at
-        ? zh
-          ? '等待下一次调度'
-          : 'Await the scheduled attempt'
-        : null,
-    },
-    {
-      title: zh ? '今日正式决策' : 'Daily decision',
-      state: decision,
-      summary: decision.reason
-        ? reasonLabel(decision.reason, locale)
-        : decision.candidates != null
-          ? (zh ? '正式候选 ' : 'Candidates ') + decision.candidates
-          : '—',
-      details:
-        decision.supplement && decision.supplement !== 'not_due'
-          ? [
-              (zh ? '补充预览 · ' : 'Morning preview · ') +
-                formatPublicCode(decision.supplement, locale),
-            ]
-          : [],
-      action: ['failed', 'blocked', 'claim_unresolved_after_window'].includes(
-        decision.status ?? '',
-      )
-        ? zh
-          ? '查看决策页的当日记录'
-          : 'Inspect the daily decision report'
-        : null,
-    },
-    {
-      title: zh ? '下次正式窗口' : 'Next reviewed window',
-      state: window,
-      summary: windowText,
-      action: window.official_calendar_verified
-        ? zh
-          ? '保持本地服务在线'
-          : 'Keep the local service running'
-        : zh
-          ? '核查交易日历'
-          : 'Check calendar verification',
     },
   ];
 }
 
-export function DailyDiagnosticsPanel() {
+const statusColors = {
+  success: 'text-[var(--app-success-text)]',
+  danger: 'text-[var(--app-danger-text)]',
+  warning: 'text-[var(--app-warning-text)]',
+  neutral: 'text-[var(--app-text-secondary)]',
+};
+
+function DiagnosticRow({
+  row,
+  locale,
+}: {
+  row: DiagnosticItem;
+  locale: Locale;
+}) {
+  const zh = locale === 'zh';
+  const { state } = row;
+  const color = tone(state.status);
+  const reason = state.reason ? reasonLabel(state.reason, locale) : null;
+  const records = [
+    reason && reason !== row.summary ? reason : null,
+    ...(row.details ?? []),
+    state.as_of && !row.summary.includes(localTime(state.as_of))
+      ? (zh ? '记录时间' : 'Observed') + ' · ' + localTime(state.as_of)
+      : null,
+    state.last_success_at
+      ? (zh ? '最近成功' : 'Last success') +
+        ' · ' +
+        localTime(state.last_success_at)
+      : null,
+    state.next_at
+      ? (zh ? '下次调度或重置' : 'Next retry or reset') +
+        ' · ' +
+        localTime(state.next_at)
+      : null,
+  ];
+  return (
+    <details className="group min-w-0">
+      <summary className="grid min-h-14 cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 py-3 text-left focus-visible:outline-2 focus-visible:outline-[var(--app-focus-ring)] [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0">
+          <span className="block text-sm font-medium text-[var(--app-text)] group-hover:text-[var(--app-accent)]">
+            {row.title}
+          </span>
+          <span className="mt-0.5 block text-xs leading-5 tabular-nums text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
+            {row.summary}
+          </span>
+        </span>
+        <span
+          className={`inline-flex items-center gap-1.5 text-xs font-medium ${statusColors[color]}`}
+        >
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-current"
+          />
+          {status(state.status, locale)}
+        </span>
+        <ChevronRight
+          aria-hidden="true"
+          size={15}
+          className="text-[var(--app-text-tertiary)] transition-transform group-open:rotate-90"
+        />
+      </summary>
+      <div className="mb-3 space-y-1 border-l-2 border-[var(--app-divider)] pl-3 text-xs leading-5 tabular-nums text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
+        {records.map((line) => (line ? <p key={line}>{line}</p> : null))}
+        <p className="text-[var(--app-text)]">
+          {row.action ??
+            (color === 'success' || color === 'neutral'
+              ? zh
+                ? '无需手动操作'
+                : 'No manual step'
+              : zh
+                ? '请核查该项证据'
+                : 'Review the underlying evidence')}
+        </p>
+      </div>
+    </details>
+  );
+}
+
+export function DailyDiagnosticsButton() {
   const { locale } = usePreferences();
   const zh = locale === 'zh';
+  const title = zh ? '每日运行诊断' : 'Daily diagnostics';
+  const [open, setOpen] = useState(false);
   const query = useQuery({
     queryKey: ['operations', 'daily-diagnostics'],
     queryFn: () =>
       apiClient<DailyDiagnostics>('/api/operations/daily-diagnostics'),
+    enabled: open,
     staleTime: 15_000,
-    refetchInterval: 60_000,
+    refetchInterval: open ? 60_000 : false,
     retry: false,
   });
   return (
-    <section
-      id="daily-diagnostics"
-      data-testid="daily-diagnostics"
-      className="min-w-0 border-b border-[var(--app-divider)] pb-3"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-        <h2 className="app-type-body font-semibold">
-          {zh ? '每日运行诊断' : 'Daily diagnostics'}
-        </h2>
-        <div className="flex items-center gap-3">
-          <span className="app-muted text-xs">
-            {zh ? '北京时间' : 'Shanghai'} · {localTime(query.data?.as_of)}
-          </span>
-          <button
-            type="button"
-            className="app-button-secondary flex items-center gap-1 rounded-[var(--app-radius-control)] px-2 py-1 text-xs"
-            disabled={query.isFetching}
-            onClick={() => void query.refetch()}
-          >
-            <RefreshCw size={13} />
-            {zh ? '刷新状态' : 'Refresh'}
-          </button>
+    <>
+      <button
+        type="button"
+        aria-label={title}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+        className="inline-flex min-h-9 items-center gap-1.5 rounded-[var(--app-radius-control)] px-2 text-xs font-medium text-[var(--app-text-secondary)] hover:bg-[var(--app-surface-raised)] hover:text-[var(--app-accent)] focus-visible:outline-2 focus-visible:outline-[var(--app-focus-ring)]"
+      >
+        <Activity aria-hidden="true" size={15} />
+        <span>{zh ? '运行诊断' : 'Diagnostics'}</span>
+      </button>
+      <EvidenceDrawer
+        open={open}
+        onClose={() => setOpen(false)}
+        title={title}
+        closeLabel={zh ? '关闭诊断' : 'Close diagnostics'}
+        className="w-full sm:w-[30rem]"
+        footer={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs tabular-nums text-[var(--app-text-secondary)]">
+              {zh ? '北京时间' : 'Shanghai'} · {localTime(query.data?.as_of)}
+            </span>
+            <button
+              type="button"
+              className="app-button-secondary inline-flex min-h-10 items-center gap-1.5 rounded-[var(--app-radius-control)] px-3 text-xs"
+              aria-label={zh ? '刷新状态' : 'Refresh'}
+              disabled={query.isFetching}
+              onClick={() => void query.refetch()}
+            >
+              <RefreshCw aria-hidden="true" size={14} />
+              {query.isFetching
+                ? zh
+                  ? '刷新中…'
+                  : 'Refreshing…'
+                : zh
+                  ? '刷新状态'
+                  : 'Refresh'}
+            </button>
+          </div>
+        }
+      >
+        <div data-testid="daily-diagnostics" aria-busy={query.isFetching}>
+          {query.isLoading ? (
+            <p role="status" className="app-muted py-4 text-sm">
+              {zh ? '正在读取运行记录…' : 'Loading daily records…'}
+            </p>
+          ) : query.isError || !query.data ? (
+            <p
+              role="alert"
+              className="py-4 text-sm text-[var(--app-warning-text)]"
+            >
+              {zh
+                ? '诊断数据读取失败，请重试。'
+                : 'Diagnostics unavailable. Retry the request.'}
+            </p>
+          ) : (
+            <div className="space-y-5">
+              {diagnosticsRows(query.data, locale).map((group) => (
+                <section key={group.title}>
+                  <h3 className="mb-1 text-xs font-semibold tracking-wide text-[var(--app-accent)]">
+                    {group.title}
+                  </h3>
+                  <div className="divide-y divide-[var(--app-divider)]">
+                    {group.rows.map((row) => (
+                      <DiagnosticRow
+                        key={row.title}
+                        row={row}
+                        locale={locale}
+                      />
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
         </div>
-      </div>
-      {query.isLoading ? (
-        <p role="status">
-          {zh ? '正在读取运行记录…' : 'Loading daily records…'}
-        </p>
-      ) : query.isError || !query.data ? (
-        <p role="alert">
-          {zh
-            ? '诊断数据读取失败，请重试。'
-            : 'Diagnostics unavailable. Retry the request.'}
-        </p>
-      ) : (
-        <div className="divide-y divide-[var(--app-divider)]">
-          {diagnosticsRows(query.data, locale).map((row) => (
-            <details key={row.title} className="group">
-              <summary className="grid cursor-pointer list-none grid-cols-[auto_1fr_auto] items-center gap-x-2 gap-y-1 py-2 sm:grid-cols-[auto_minmax(9rem,1fr)_minmax(0,3fr)_auto]">
-                <ChevronRight
-                  size={14}
-                  className="text-[var(--app-text-tertiary)] group-open:rotate-90"
-                />
-                <span className="app-type-compact font-medium">
-                  {row.title}
-                </span>
-                <span className="app-muted col-span-2 col-start-2 row-start-2 text-xs tabular-nums [overflow-wrap:anywhere] sm:col-span-1 sm:col-start-3 sm:row-start-1">
-                  {row.summary}
-                </span>
-                <StatusBadge tone={tone(row.state.status)}>
-                  {status(row.state.status, locale)}
-                </StatusBadge>
-              </summary>
-              <div className="space-y-1 pb-3 pl-6 text-xs text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
-                {row.state.reason ? (
-                  <p>{reasonLabel(row.state.reason, locale)}</p>
-                ) : null}
-                {row.details?.map((line) =>
-                  line ? <p key={line}>{line}</p> : null,
-                )}
-                {row.state.as_of ? (
-                  <p>
-                    {zh ? '记录时间' : 'Observed'} ·{' '}
-                    {localTime(row.state.as_of)}
-                  </p>
-                ) : null}
-                {row.state.last_success_at ? (
-                  <p>
-                    {zh ? '最近成功' : 'Last success'} ·{' '}
-                    {localTime(row.state.last_success_at)}
-                  </p>
-                ) : null}
-                {row.state.next_at ? (
-                  <p>
-                    {zh ? '下次调度或重置' : 'Next retry or reset'} ·{' '}
-                    {localTime(row.state.next_at)}
-                  </p>
-                ) : null}
-                <p>
-                  {row.action ??
-                    (tone(row.state.status) === 'success' ||
-                    tone(row.state.status) === 'neutral'
-                      ? zh
-                        ? '无需手动操作'
-                        : 'No manual step'
-                      : zh
-                        ? '请核查该项证据'
-                        : 'Review the underlying evidence')}
-                </p>
-              </div>
-            </details>
-          ))}
-        </div>
-      )}
-    </section>
+      </EvidenceDrawer>
+    </>
   );
 }

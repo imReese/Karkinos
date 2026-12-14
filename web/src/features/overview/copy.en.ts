@@ -214,7 +214,9 @@ export const overviewCopyEn = {
     strategyRecommendationRefreshForReview:
       'Refresh account truth and market data before manual review',
     strategyRecommendationSignalOnly:
-      'Showing strategy direction only; confirm account state before sizing',
+      'Signals only. Account amounts and quantities are unavailable.',
+    strategyRecommendationSelectionChanged:
+      'Signals changed after prices were frozen. No amounts or quantities were generated.',
     strategyRecommendationViewAll: 'View all',
     strategyRecommendationReadOnly:
       'Read-only recommendation · manual confirmation required · no broker order is created or submitted',
@@ -247,6 +249,11 @@ export const overviewCopyEn = {
       manual_confirmation: 'Manual confirmation',
     },
     decisionReasonLabels: {
+      signal_selection_changed_after_quote_freeze:
+        'Signal selection changed after prices were frozen',
+      promoted_strategy_scan_current_inputs_not_replayed:
+        'Signals have not been rechecked against the current account and market data',
+
       full_market_evidence_incomplete:
         'Latest full-market verification is incomplete',
       full_market_universe_snapshot_missing:
