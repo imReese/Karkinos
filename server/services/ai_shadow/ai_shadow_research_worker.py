@@ -155,6 +155,10 @@ class AiShadowResearchWorker:
 
         now = self._now()
         run_status = str(result.get("run_status") or result.get("status") or "")
+        deadline = datetime.fromisoformat(str(payload["deadline_at"]))
+        latest_start = deadline - timedelta(
+            seconds=SHADOW_RESEARCH_MINIMUM_OFF_PEAK_RUNWAY_SECONDS
+        )
         if run_status == "completed":
             committed = await asyncio.to_thread(
                 self._store.complete,
@@ -173,18 +177,28 @@ class AiShadowResearchWorker:
             "awaiting_verified_research_inputs",
             "awaiting_independent_validation",
         }:
+            blocker = _dependency_blocker(result)
             next_at = _retry_at(result, now=now, retry_seconds=self._retry_seconds)
+            reason = blocker.get("code") or result.get("failure_code") or run_status
+            result = {
+                **result,
+                "failure_code": _safe_code(str(reason), run_status),
+                "next_eligible_at": next_at.isoformat(),
+            }
+            # Data jobs can progress separately. Do not send or claim a model
+            # batch in a window too short to complete the reviewed workload.
+            expires = next_at >= latest_start
             committed = await asyncio.to_thread(
                 self._store.reschedule,
                 job_id=job_id,
                 lease_owner=self._lease_owner,
                 lease_generation=lease_generation,
                 rescheduled_at=now,
-                available_at=next_at,
+                available_at=deadline if expires else next_at,
                 result=result,
                 failure_attempt_count=0,
             )
-            disposition = "rescheduled"
+            disposition = "expired" if expires else "rescheduled"
         else:
             if run_status == "running" and result.get("reused") is True:
                 result = {
@@ -195,19 +209,15 @@ class AiShadowResearchWorker:
             failure_code = str(result.get("failure_code") or "")
             current_failures = int(payload.get("failure_attempt_count") or 0)
             next_failure_count = current_failures + 1
-            deadline = datetime.fromisoformat(str(payload["deadline_at"]))
-            runway_ok = (
-                deadline - now
-            ).total_seconds() >= SHADOW_RESEARCH_MINIMUM_OFF_PEAK_RUNWAY_SECONDS
+            backoff_seconds = min(300, 60 * (2 ** min(current_failures, 3)))
+            next_at = now + timedelta(seconds=backoff_seconds)
             is_fatal = failure_code in _FATAL_NON_RETRYABLE_FAILURE_CODES
 
             if (
                 not is_fatal
                 and next_failure_count < AI_SHADOW_RESEARCH_WORKER_MAX_RUNTIME_ATTEMPTS
-                and runway_ok
+                and next_at < latest_start
             ):
-                backoff_seconds = min(300, 60 * (2 ** (next_failure_count - 1)))
-                next_at = min(now + timedelta(seconds=backoff_seconds), deadline)
                 committed = await asyncio.to_thread(
                     self._store.reschedule,
                     job_id=job_id,
@@ -449,28 +459,41 @@ class _WorkerProviderExecutionFence:
         self.require_current()
 
 
+def _dependency_blocker(result: Mapping[str, Any]) -> Mapping[str, Any]:
+    forward = result.get("forward_validation")
+    blocker = forward.get("last_blocker") if isinstance(forward, Mapping) else None
+    return blocker if isinstance(blocker, Mapping) else {}
+
+
 def _retry_at(
     result: Mapping[str, Any], *, now: datetime, retry_seconds: int
 ) -> datetime:
-    next_eligible_at = result.get("next_eligible_at")
-    if next_eligible_at:
+    times = []
+    for value in (
+        result.get("next_eligible_at"),
+        _dependency_blocker(result).get("available_at"),
+    ):
+        if not value:
+            continue
         try:
-            parsed = datetime.fromisoformat(str(next_eligible_at))
-            if parsed.tzinfo is not None and parsed.utcoffset() is not None:
-                return max(
-                    now.astimezone(timezone.utc), parsed.astimezone(timezone.utc)
-                )
+            instant = datetime.fromisoformat(str(value))
         except ValueError:
-            pass
-    return now + timedelta(seconds=retry_seconds)
+            continue
+        if instant.utcoffset() is not None and instant > now:
+            times.append(instant.astimezone(timezone.utc))
+    return max(times) if times else now + timedelta(seconds=retry_seconds)
 
 
 def _failure_code(exc: Exception) -> str:
-    value = str(exc).strip()
+    return _safe_code(str(exc), type(exc).__name__)
+
+
+def _safe_code(value: str, fallback: str) -> str:
+    value = value.strip()
     if (
         value
         and len(value) <= 160
         and all(character.isalnum() or character in "_:-." for character in value)
     ):
         return value
-    return type(exc).__name__
+    return fallback

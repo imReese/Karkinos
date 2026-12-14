@@ -165,7 +165,7 @@ class AiShadowResearchJobScheduler:
             return False
         deadline_at = datetime.fromisoformat(str(deadline_text))
         remaining_seconds = (deadline_at - observed_at).total_seconds()
-        if remaining_seconds < SHADOW_RESEARCH_MINIMUM_OFF_PEAK_RUNWAY_SECONDS:
+        if remaining_seconds <= SHADOW_RESEARCH_MINIMUM_OFF_PEAK_RUNWAY_SECONDS:
             return False
         updated_text = job.get("updated_at")
         if updated_text:

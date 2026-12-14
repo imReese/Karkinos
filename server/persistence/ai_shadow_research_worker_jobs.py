@@ -383,6 +383,11 @@ class AiShadowResearchWorkerJobStore:
                 "provider_in_flight": None,
                 "last_result": _safe_result(result),
             }
+            if not payload.get("first_blocker") and result.get("failure_code"):
+                updated_payload["first_blocker"] = {
+                    "code": result["failure_code"],
+                    "observed_at": rescheduled.isoformat(),
+                }
             if failure_attempt_count is not None:
                 updated_payload["failure_attempt_count"] = max(
                     0, int(failure_attempt_count)

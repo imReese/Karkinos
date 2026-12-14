@@ -863,3 +863,58 @@ def _enqueue_direct(
         deadline_at=datetime(2026, 9, 7, 9, 0, tzinfo=SHANGHAI),
         enqueued_at=enqueued_at - timedelta(minutes=1),
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ready_hour, expected", [(3, "rescheduled"), (7, "expired")])
+async def test_research_wait_respects_dependency_and_latest_provider_start(
+    tmp_path, ready_hour, expected
+):
+    state, policy = _state(tmp_path)
+    store = AiShadowResearchWorkerJobStore(state.require_database().path)
+    now = datetime(2026, 9, 7, 2, 0, tzinfo=SHANGHAI)
+    job = _enqueue_direct(state=state, policy=policy, store=store, enqueued_at=now)
+    observed = now
+    available = now.replace(hour=ready_hour)
+    code = "market_daily_provider_call_budget_exhausted"
+
+    class Waiting:
+        async def run_once(self):
+            return {
+                "run_status": "awaiting_verified_research_inputs",
+                "forward_validation": {
+                    "last_blocker": {"code": code, "available_at": available},
+                    "job_ids": ["private"],
+                },
+            }
+
+    worker = AiShadowResearchWorker(
+        state=state,
+        store=store,
+        service_builder=lambda _: Waiting(),
+        lease_owner="research",
+        now=lambda: now,
+    )
+    result = await worker.run_one()
+    assert result["disposition"] == expected
+    row = store.get(job["run_id"])
+    assert row["status"] == ("pending" if expected == "rescheduled" else "expired")
+    assert row["payload"]["first_blocker"]["code"] == code
+    assert (
+        datetime.fromisoformat(row["payload"]["last_result"]["next_eligible_at"])
+        == available
+    )
+    assert "private" not in str(row["payload"])
+    now += timedelta(minutes=5)
+    assert await worker.run_one() is None
+    if expected == "rescheduled":
+        now = available
+        assert (await worker.run_one())["disposition"] == "rescheduled"
+        row = store.get(job["run_id"])
+        assert (
+            datetime.fromisoformat(row["payload"]["first_blocker"]["observed_at"])
+            == observed
+        )
+        assert datetime.fromisoformat(
+            row["payload"]["available_at"]
+        ) == now + timedelta(minutes=5)

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any, Protocol
+
+from server.contracts.ai_shadow_research_automation import (
+    SHADOW_RESEARCH_MINIMUM_OFF_PEAK_RUNWAY_SECONDS,
+)
 
 
 class ShadowResearchWorkerJobReader(Protocol):
@@ -27,8 +32,17 @@ def build_ai_shadow_research_worker_status(
 
 def _project_job(row: dict[str, Any]) -> dict[str, Any]:
     payload = dict(row["payload"])
+    deadline = payload.get("deadline_at")
+    try:
+        cutoff = datetime.fromisoformat(str(deadline)) - timedelta(
+            seconds=SHADOW_RESEARCH_MINIMUM_OFF_PEAK_RUNWAY_SECONDS
+        )
+    except (ValueError, OverflowError):
+        cutoff = None
     return {
         "job_id": row["run_id"],
+        "first_blocker": payload.get("first_blocker"),
+        "start_before": cutoff.isoformat() if cutoff is not None else None,
         "run_date": row["run_date"],
         "status": row["status"],
         "available_at": payload.get("available_at"),
