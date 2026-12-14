@@ -833,3 +833,41 @@ class TestAKShareFetchLatest:
 
         result = source.fetch_latest(Symbol("999999"), AssetClass.STOCK)
         assert result is None
+
+
+def test_index_backfill_uses_dated_sina_bars_when_eastmoney_disconnects(
+    monkeypatch, source
+):
+    def disconnected(*args, **kwargs):
+        raise ConnectionError
+
+    def daily(ak, *, symbol):
+        assert symbol == "sz399001"
+        return pd.DataFrame(
+            {
+                "date": ["2026-08-20", "2026-08-21", "2026-08-24"],
+                "open": [4, 5, 6],
+                "high": [5, 6, 7],
+                "low": [3, 4, 5],
+                "close": [4, 5, 6],
+                "volume": [1, 2, 3],
+            }
+        )
+
+    monkeypatch.setattr(
+        akshare_source_module.eastmoney_upstream,
+        "fetch_eastmoney_daily_bars",
+        disconnected,
+    )
+    monkeypatch.setattr(
+        akshare_source_module.sina_upstream, "fetch_sina_index_daily", daily
+    )
+    bars = source.fetch_bars(
+        Symbol("399001"),
+        datetime(2026, 8, 21),
+        datetime(2026, 8, 21),
+        asset_class=AssetClass.INDEX,
+    )
+    assert bars["timestamp"].tolist() == [pd.Timestamp("2026-08-21")]
+    assert bars["volume"].tolist() == [2]
+    assert "amount" not in bars

@@ -119,24 +119,11 @@ class DailyCandidateQuoteFreezeService:
         )
         run_id = f"{prefix}:{decision_date}:{content_fingerprint(base)[:16]}"
         existing = self._db.get_quote_fetch_run(run_id)
-        if existing is not None and str(existing.get("status") or "") == "success":
-            verification = self._verify_persisted_quotes(
-                symbols=symbols,
-                decision_date=decision_date,
-                expected_run_id=run_id,
-            )
-            if not verification["blockers"]:
-                return {
-                    **base,
-                    "run_id": run_id,
-                    "status": "complete",
-                    "blockers": [],
-                    "quote_results": verification["quote_results"],
-                    "reused": True,
-                }
+        if existing is not None:
+            return self._read_existing(base, run_id, existing)
 
         started_at = self._clock().isoformat()
-        if existing is None:
+        try:
             runtime_config = getattr(self._state, "config", None)
             self._db.create_quote_fetch_run(
                 run_id=run_id,
@@ -156,6 +143,13 @@ class DailyCandidateQuoteFreezeService:
                     "instrument_types": ["stock"] * len(symbols),
                 },
             )
+
+        except Exception:
+            # A concurrent claimant can win the unique run ID after our read.
+            existing = self._db.get_quote_fetch_run(run_id)
+            if existing is None:
+                raise
+            return self._read_existing(base, run_id, existing)
 
         raw_results: list[dict[str, Any]] = []
         for symbol in symbols:
@@ -222,6 +216,32 @@ class DailyCandidateQuoteFreezeService:
             "quote_results": verification["quote_results"],
             "provider_contact_performed": True,
             "reused": False,
+        }
+
+    def _read_existing(
+        self, base: dict[str, Any], run_id: str, existing: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """A capture scope has one writer. Only verified success can be reused."""
+        if existing.get("status") == "success":
+            verification = self._verify_persisted_quotes(
+                symbols=base["symbols"],
+                decision_date=base["decision_date"],
+                expected_run_id=run_id,
+            )
+        else:
+            reason = (
+                "selected_quote_fetch_run_pending"
+                if existing.get("status") == "running"
+                else "selected_quote_fetch_run_not_successful"
+            )
+            verification = {"blockers": [reason], "quote_results": []}
+        return {
+            **base,
+            **verification,
+            "run_id": run_id,
+            "status": "blocked" if verification["blockers"] else "complete",
+            "reused": not verification["blockers"],
+            "provider_contact_performed": False,
         }
 
     def _verify_persisted_quotes(

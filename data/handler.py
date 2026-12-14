@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -122,6 +123,13 @@ class DataHandler:
     def stream(self):
         """别名：返回迭代器。"""
         return iter(self)
+
+    @property
+    def latest_timestamp(self) -> datetime | None:
+        if self._df.empty or "timestamp" not in self._df:
+            return None
+        latest = self._df["timestamp"].max()
+        return None if pd.isna(latest) else pd.Timestamp(latest).to_pydatetime()
 
     @property
     def total_bars(self) -> int:

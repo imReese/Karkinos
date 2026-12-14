@@ -31,6 +31,7 @@ from server.scheduler.post_close import SchedulerPostCloseMixin
 from server.scheduler.quote_runs import SchedulerQuoteRunMixin
 from server.scheduler.signals import handle_scheduler_signal
 from server.scheduler.values import optional_float
+from server.services.market.calendar import resolve_latest_verified_closed_trading_date
 from server.services.market.hours import is_cn_trading_session
 from server.services.market.indices import default_market_index_assets
 from server.services.market.quotes import (
@@ -107,6 +108,8 @@ class TradingScheduler(
         self._instruments: dict[Symbol, Instrument] = {}
         self._latest_quotes: dict[str, dict[str, Any]] = {}  # 报价缓存
         self._last_historical_bar_backfill_key: str | None = None
+        self._pending_index_backfills: set[str] = set()
+        self._index_retry_at: datetime | None = None
         self._last_post_close_market_refresh_key: str | None = None
         self._last_post_close_market_refresh_attempt_at: datetime | None = None
         self._last_post_close_fund_nav_refresh_date: str | None = None
@@ -299,8 +302,16 @@ class TradingScheduler(
         """Backfill daily OHLCV bars once per effective close date."""
         current = now or datetime.now()
         start_date, end_date = self._historical_bar_backfill_range(current)
+        if callable(getattr(self._db, "get_market_calendar_snapshot_sync", None)):
+            session = resolve_latest_verified_closed_trading_date(self._db, current)
+            if session is None:
+                return
+            end_date = datetime.fromisoformat(session.trade_date)
         run_key = f"{BarFrequency.DAILY.value}:{end_date.date().isoformat()}"
-        if self._last_historical_bar_backfill_key == run_key:
+        retry_indices = self._last_historical_bar_backfill_key == run_key
+        if retry_indices and (
+            self._index_retry_at is None or current < self._index_retry_at
+        ):
             self._retry_pending_valuation_publication()
             return
 
@@ -314,15 +325,25 @@ class TradingScheduler(
                 targets.append((sym, AssetClass.INDEX))
                 instruments[sym] = make_index(str(sym), asset["display_name"])
 
+        if retry_indices:
+            targets = [
+                item
+                for item in targets
+                if item[1] is AssetClass.INDEX
+                and str(item[0]) in self._pending_index_backfills
+            ]
         if not targets:
             return
-        allow_remote_refresh = self._historical_backfill_remote_refresh_policy(
-            data_manager,
-            trade_date=end_date.date().isoformat(),
+        refresh_stocks = (
+            self._historical_backfill_remote_refresh_policy(
+                data_manager,
+                trade_date=end_date.date().isoformat(),
+            )
+            if any(kind is AssetClass.STOCK for _, kind in targets)
+            else False
         )
-        if allow_remote_refresh is None:
-            return
 
+        pending_indices: set[str] = set()
         updated = 0
         failed = 0
         for symbol, asset_class in targets:
@@ -338,10 +359,19 @@ class TradingScheduler(
                     frequency=BarFrequency.DAILY,
                     asset_class=asset_class,
                     instrument_type=instrument_type,
-                    allow_remote_refresh=allow_remote_refresh,
+                    allow_remote_refresh=asset_class is not AssetClass.STOCK
+                    or bool(refresh_stocks),
                     refresh_ttl_seconds=0,
                     degrade_to_cache=True,
                 )
+                if asset_class is AssetClass.INDEX and hasattr(
+                    handler, "latest_timestamp"
+                ):
+                    latest = handler.latest_timestamp
+                    if latest is None or latest.date() < end_date.date():
+                        pending_indices.add(str(symbol))
+                        failed += 1
+                        continue
                 updated += 1
                 logger.info(
                     "历史行情补齐完成: %s (%s) %s~%s, bars=%d",
@@ -353,6 +383,8 @@ class TradingScheduler(
                 )
             except Exception:
                 failed += 1
+                if asset_class is AssetClass.INDEX:
+                    pending_indices.add(str(symbol))
                 logger.warning(
                     "历史行情补齐失败: %s (%s) %s~%s",
                     symbol,
@@ -362,6 +394,10 @@ class TradingScheduler(
                     exc_info=True,
                 )
 
+        self._pending_index_backfills = pending_indices
+        self._index_retry_at = (
+            current + timedelta(minutes=15) if pending_indices else None
+        )
         self._last_historical_bar_backfill_key = run_key
         self._publish_current_valuation_snapshot(
             reason=f"historical_bar_backfill:{run_key}"

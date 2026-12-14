@@ -310,10 +310,14 @@ def _run_scheduler_once(
             self.prefer_fallback_asset_classes = prefer_fallback_asset_classes
 
         def poll_all(self, current_watchlist):
-            assert current_watchlist == watchlist
+            assert set(current_watchlist) <= set(watchlist)
             if poll_error is not None:
                 raise poll_error
-            return events
+            return [
+                event
+                for event in events
+                if (event.symbol, event.asset_class) in current_watchlist
+            ]
 
         def get_last_snapshot(self, symbol, asset_class=AssetClass.STOCK):
             explicit = snapshots.get((str(symbol), asset_class))
@@ -898,7 +902,7 @@ def test_scheduler_rejects_strategy_intent_outside_action_evidence_boundary(
 def test_scheduler_poll_partial_success_records_quote_fetch_run(monkeypatch, tmp_path):
     watchlist = [
         (Symbol("600519"), AssetClass.STOCK),
-        (Symbol("510300"), AssetClass.FUND),
+        (Symbol("600001"), AssetClass.STOCK),
     ]
     strategy = FakeStrategy()
     db = _run_scheduler_once(
@@ -918,7 +922,7 @@ def test_scheduler_poll_partial_success_records_quote_fetch_run(monkeypatch, tmp
     assert run["failure_count"] == 1
     assert metadata["provider_status"] == "partial"
     assert metadata["success_symbols"] == ["600519"]
-    assert metadata["failed_symbols"] == ["510300"]
+    assert metadata["failed_symbols"] == ["600001"]
     assert strategy.market_events == []
 
 
@@ -1018,10 +1022,13 @@ def test_scheduler_does_not_send_intraday_fund_estimates_to_strategy(
     latest_fund = db.get_latest_quote_sync("019999", asset_type="fund")
     assert latest_fund is not None
     assert latest_fund["quote_source"] == "sina_fund_estimate"
-    run = db.list_quote_fetch_runs()[0]
-    assert run["status"] == "success"
-    run_metadata = json.loads(run["metadata_json"])
-    assert run_metadata["quote_status_counts"] == {"estimated": 1, "live": 1}
+    runs = db.list_quote_fetch_runs()
+    assert len(runs) == 2
+    assert all(run["status"] == "success" for run in runs)
+    assert {
+        run["asset_type"]: json.loads(run["metadata_json"])["quote_status_counts"]
+        for run in runs
+    } == {"stock": {"live": 1}, "fund": {"estimated": 1}}
     assert set(observed_runtime_quotes) == {"600519", "019999"}
     assert observed_runtime_quotes["600519"]["quote_status"] == "live"
     assert observed_runtime_quotes["019999"]["quote_status"] == "estimated"
@@ -2749,3 +2756,88 @@ def test_scheduler_post_close_receipt_scoped_fallback(tmp_path):
     stock_quote = next(q for q in quotes if q["symbol"] == "600001")
     assert stock_quote["price"] == 20.5
     assert stock_quote["quote_status"] == "confirmed"
+
+
+def test_stale_open_end_fund_does_not_discard_stock_or_etf_quotes(
+    monkeypatch, tmp_path
+):
+    from dataclasses import replace
+
+    stock = _market_event("600519")
+    etf = _market_event("510300", AssetClass.FUND, instrument_type=InstrumentType.ETF)
+    fund = replace(
+        _market_event(
+            "019999", AssetClass.FUND, instrument_type=InstrumentType.OPEN_END_FUND
+        ),
+        timestamp=stock.timestamp - timedelta(days=1),
+    )
+    strategy = FakeStrategy()
+    db = _run_scheduler_once(
+        monkeypatch,
+        tmp_path,
+        watchlist=[(event.symbol, event.asset_class) for event in (fund, stock, etf)],
+        instruments={
+            fund.symbol: make_open_end_fund("019999", "样本基金"),
+            etf.symbol: make_etf("510300", "样本ETF"),
+        },
+        snapshots={
+            ("019999", AssetClass.FUND): {
+                "timestamp": fund.timestamp.isoformat(),
+                "quote_source": "sina_fund_estimate",
+            }
+        },
+        events=[fund, stock, etf],
+        strategy_factory=lambda _: strategy,
+    )
+    assert db.get_latest_quote_sync("019999", "open_end_fund") is None
+    assert db.get_latest_quote_sync("600519", "stock")["price"] == float(stock.close)
+    assert db.get_latest_quote_sync("510300", "etf")["price"] == float(etf.close)
+    runs = db.list_quote_fetch_runs()
+    assert {
+        json.loads(r["metadata_json"])["requested_symbols"][0]: r["status"]
+        for r in runs
+    } == {
+        "019999": "failed",
+        "600519": "success",
+        "510300": "success",
+    }
+    assert not strategy.market_events
+
+
+def test_historical_backfill_uses_verified_close_and_retries_only_incomplete_indices(
+    tmp_path,
+):
+    from server.scheduler import TradingScheduler
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    _install_verified_calendar(db)
+    scheduler = TradingScheduler(_scheduler_config(), FakeBridge(), db=db)
+    scheduler._watchlist = [(Symbol("600519"), AssetClass.STOCK)]
+    friday = datetime(2026, 5, 29)
+    monday = datetime(2026, 6, 1, 12)
+    calls = []
+
+    class Manager:
+        store = SimpleNamespace(
+            get_market_daily_ingestion_receipt=lambda **kwargs: {
+                "trade_date": kwargs["trade_date"]
+            }
+        )
+
+        def get_bars(self, symbol, **kwargs):
+            calls.append((str(symbol), kwargs["end"], kwargs["allow_remote_refresh"]))
+            old = str(symbol) == "000001" and len(calls) <= 7
+            return SimpleNamespace(
+                total_bars=10,
+                latest_timestamp=friday - timedelta(days=1) if old else friday,
+            )
+
+    for minutes in (0, 1, 15, 35):
+        scheduler._maybe_backfill_historical_bars(
+            Manager(), now=monday + timedelta(minutes=minutes)
+        )
+    assert calls[0] == ("600519", friday, False)
+    assert len(calls) == 8
+    assert calls[-1] == ("000001", friday, True)
+    assert all(end == friday and remote for _, end, remote in calls[1:])

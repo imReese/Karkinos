@@ -10,6 +10,11 @@ def fetch_sina_index_spot(ak):
         return ak.stock_zh_index_spot_sina()
 
 
+def fetch_sina_index_daily(ak, *, symbol: str):
+    with provider_network_env():
+        return ak.stock_zh_index_daily(symbol=symbol)
+
+
 def fetch_sina_bond_daily(ak, retry, *, symbol: str):
     return retry(ak.bond_zh_hs_daily, symbol=symbol)
 

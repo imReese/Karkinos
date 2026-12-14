@@ -241,6 +241,10 @@ class DataManager:
                                 asset_class,
                                 source_name=source_name,
                             )
+                            if asset_class == AssetClass.INDEX and not df.empty:
+                                # Incremental endpoints include the boundary day.
+                                # A fallback must not overwrite an existing observation.
+                                df = df[~df["timestamp"].isin(cached["timestamp"])]
                             if not df.empty:
                                 self.store.append_bars(
                                     symbol,

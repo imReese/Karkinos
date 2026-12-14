@@ -77,9 +77,11 @@ class SchedulerLoopDependencies:
     backfill_historical_bars: Callable[..., None]
     sync_fund_nav_quotes: Callable[[], bool]
     sync_market_index_quotes: Callable[[object, object | None], None]
-    poll_watchlist_quotes: Callable[[SchedulerFeed], tuple[list[MarketEvent], str]]
+    poll_watchlist_quotes: Callable[
+        [SchedulerFeed, list[tuple[Symbol, AssetClass]]], tuple[list[MarketEvent], str]
+    ]
     finish_persisted_quote_fetch_run: Callable[
-        [str, list[MarketEvent], list[str]], bool
+        [str, list[MarketEvent], list[str], list[tuple[Symbol, AssetClass]]], bool
     ]
     finish_quote_fetch_run: Callable[..., bool]
 
@@ -466,25 +468,61 @@ class SchedulerLoop:
             runtime.source,
             runtime.fallback_source,
         )
-        self._poll_and_process(runtime, now=current)
+        self._poll_and_process(runtime)
         state.mark_scheduler_iteration_completed()
         return True
 
-    def _poll_and_process(
-        self,
-        runtime: SchedulerRuntime,
-        *,
-        now: datetime,
-    ) -> None:
+    def _poll_and_process(self, runtime: SchedulerRuntime) -> None:
         state = self._state
+        watchlist = state.watchlist
+        instruments = state.instruments
+        # ETF and open-end funds share a provider class but use different clocks.
+        batches: dict[str, list[tuple[Symbol, AssetClass]]] = {}
+        for symbol, asset_class in watchlist:
+            group = asset_class.value
+            if asset_class is AssetClass.FUND:
+                kind = getattr(instruments.get(symbol), "instrument_type", None)
+                if isinstance(kind, InstrumentType):
+                    group = kind.value
+            batches.setdefault(group, []).append((symbol, asset_class))
+
+        events: list[MarketEvent] = []
+        for batch in batches.values():
+            events.extend(self._poll_batch(runtime, batch))
+        # Publication is independent. Strategy inputs still require the entire
+        # current watchlist, including all holdings, to be eligible.
+        if not events or not is_complete_quote_batch(state.watchlist, events):
+            runtime.strategy_events.discard()
+            return
+
+        self._mark_to_market()
+        try:
+            for market_event in events:
+                if market_event.asset_class is not AssetClass.FUND:
+                    runtime.strategy.on_data(market_event)
+        except Exception:
+            runtime.strategy_events.discard()
+            logger.exception("Strategy rejected persisted scheduler market batch")
+            return
+        event_bus = state.runtime_event_bus()
+        runtime.strategy_events.flush_into(event_bus)
+        event_bus.drain()
+
+    def _poll_batch(
+        self, runtime: SchedulerRuntime, watchlist: list[tuple[Symbol, AssetClass]]
+    ) -> list[MarketEvent]:
         dependencies = self._dependencies
         quote_fetch_run_id = None
         staged_quotes: list[StagedSchedulerQuote] = []
         try:
             events, quote_fetch_run_id = dependencies.poll_watchlist_quotes(
-                runtime.feed
+                runtime.feed, watchlist
             )
             events = [self._bind_market_event_identity(event) for event in events]
+            requested = set(watchlist)
+            received = {(event.symbol, event.asset_class) for event in events}
+            if not received <= requested or len(received) != len(events):
+                raise ValueError("scheduler quote batch identity mismatch")
             capture_time = dependencies.now()
             for market_event in events:
                 snapshot = (
@@ -506,38 +544,19 @@ class SchedulerLoop:
                 quote_fetch_run_id,
                 events,
                 [str(quote.runtime_quote["quote_status"]) for quote in staged_quotes],
+                watchlist,
             )
         except Exception as exc:
-            self._finish_failed_poll(quote_fetch_run_id, exc)
-            logger.exception("Error in trading loop iteration")
-            runtime.strategy_events.discard()
-            return
+            self._finish_failed_poll(quote_fetch_run_id, exc, watchlist)
+            logger.exception("Scheduler quote batch rejected")
+            return []
 
         if not completed:
-            runtime.strategy_events.discard()
-            return
-
+            return []
         self._publish_runtime_batch(staged_quotes)
-        if (
-            not events
-            or not is_complete_quote_batch(state.watchlist, events)
-            or not all(quote.strategy_eligible for quote in staged_quotes)
-        ):
-            runtime.strategy_events.discard()
-            return
-
-        self._mark_to_market()
-        try:
-            for market_event in events:
-                if market_event.asset_class is not AssetClass.FUND:
-                    runtime.strategy.on_data(market_event)
-        except Exception:
-            runtime.strategy_events.discard()
-            logger.exception("Strategy rejected persisted scheduler market batch")
-            return
-        event_bus = state.runtime_event_bus()
-        runtime.strategy_events.flush_into(event_bus)
-        event_bus.drain()
+        if not all(quote.strategy_eligible for quote in staged_quotes):
+            return []
+        return events
 
     def _bind_market_event_identity(self, event: MarketEvent) -> MarketEvent:
         """Bind provider output to the scheduler's explicit runtime identity."""
@@ -752,15 +771,15 @@ class SchedulerLoop:
         self,
         quote_fetch_run_id: str | None,
         exc: Exception,
+        watchlist: list[tuple[Symbol, AssetClass]],
     ) -> None:
-        state = self._state
         dependencies = self._dependencies
         if quote_fetch_run_id is None:
             return
-        failed_symbols = [str(symbol) for symbol, _ in state.watchlist]
+        failed_symbols = [str(symbol) for symbol, _ in watchlist]
         metadata = quote_fetch_metadata(
             dependencies.config,
-            state.watchlist,
+            watchlist,
             provider_status="failed",
             success_symbols=[],
             failed_symbols=failed_symbols,
@@ -771,7 +790,7 @@ class SchedulerLoop:
             finished_at=self._dependencies.now().isoformat(),
             status="failed",
             success_count=0,
-            failure_count=len(state.watchlist),
+            failure_count=len(watchlist),
             metadata=metadata,
             error_message=str(exc),
         )

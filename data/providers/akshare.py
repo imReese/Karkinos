@@ -697,6 +697,8 @@ class AKShareSource(OpenEndFundMixin, DataSource):
                 symbol
             ):
                 df = self._fetch_open_end_fund_bars(symbol, start, end)
+            elif asset_class == AssetClass.INDEX:
+                return self._index_daily_bars(ak, symbol, start, end)
             else:
                 df = eastmoney_upstream.fetch_eastmoney_daily_bars(
                     ak,
@@ -705,13 +707,7 @@ class AKShareSource(OpenEndFundMixin, DataSource):
                     symbol=str(symbol),
                     start_date=start.strftime("%Y%m%d"),
                     end_date=end.strftime("%Y%m%d"),
-                    adjust=(
-                        None
-                        if asset_class == AssetClass.INDEX
-                        else ""
-                        if asset_class == AssetClass.STOCK
-                        else "qfq"
-                    ),
+                    adjust="" if asset_class == AssetClass.STOCK else "qfq",
                 )
         else:
             # 黄金/债券：全量拉取
@@ -752,6 +748,54 @@ class AKShareSource(OpenEndFundMixin, DataSource):
             df = df[(ts_series >= start_ts) & (ts_series <= end_ts)]
 
         return df.reset_index(drop=True)
+
+    def _index_daily_bars(
+        self, ak, symbol: Symbol, start: datetime, end: datetime
+    ) -> pd.DataFrame:
+        """Use a single upstream per index range and preserve unavailable turnover."""
+        endpoint, mapping, _ = _HIST_CONFIG[AssetClass.INDEX]
+        lower = pd.Timestamp(start).tz_localize(None).normalize()
+        upper = pd.Timestamp(end).tz_localize(None).normalize()
+        try:
+            frame = eastmoney_upstream.fetch_eastmoney_daily_bars(
+                ak,
+                self._call_with_retry,
+                endpoint=endpoint,
+                symbol=str(symbol),
+                start_date=lower.strftime("%Y%m%d"),
+                end_date=upper.strftime("%Y%m%d"),
+                adjust=None,
+            )
+            bars = self._normalize_bars(frame, mapping)
+            if not bars.empty:
+                bars = bars[bars["timestamp"].between(lower, upper)]
+                if not bars.empty:
+                    return bars.reset_index(drop=True)
+        except Exception as exc:
+            logger.warning(
+                "Index history unavailable from Eastmoney for %s: %s",
+                symbol,
+                type(exc).__name__,
+            )
+        prefix = tencent_upstream.resolve_tencent_market_prefix(
+            symbol, AssetClass.INDEX
+        )
+        frame = sina_upstream.fetch_sina_index_daily(ak, symbol=f"{prefix}{symbol}")
+        bars = self._normalize_bars(frame, {"date": "timestamp"})
+        bars = bars[bars["timestamp"].between(lower, upper)].sort_values("timestamp")
+        values = bars[["open", "high", "low", "close", "volume"]]
+        if (
+            bars.empty
+            or bars["timestamp"].duplicated().any()
+            or values.isna().any().any()
+            or (values["volume"] < 0).any()
+            or (values["low"] <= 0).any()
+            or (values["low"] > values[["open", "close"]].min(axis=1)).any()
+            or (values["high"] < values[["open", "close"]].max(axis=1)).any()
+        ):
+            raise ValueError("index_daily_history_invalid")
+        bars.attrs["upstream"] = "sina"
+        return bars.reset_index(drop=True)
 
     def _fetch_minute_bars(
         self,

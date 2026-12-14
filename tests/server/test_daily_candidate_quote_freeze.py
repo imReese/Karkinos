@@ -216,3 +216,32 @@ def test_active_action_blockers_preserves_quote_freeze_for_sell_candidates() -> 
     # 5. Buy candidates also respect symbol-specific quote freeze
     assert active_action_blockers([other_blocker], buy_signals) == [other_blocker]
     assert active_action_blockers([symbol_blocker], buy_signals) == []
+
+
+def test_failed_quote_capture_is_terminal_and_new_scope_is_independent(tmp_path):
+    from server.db import AppDatabase
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    calls = []
+
+    async def timeout(_state, symbol, asset_class, *, fetch_run_id):
+        calls.append(fetch_run_id)
+        raise TimeoutError
+
+    freezer = DailyCandidateQuoteFreezeService(
+        db=db,
+        state=SimpleNamespace(config=SimpleNamespace(data_source="akshare")),
+        quote_refresher=timeout,
+    )
+    first = asyncio.run(freezer.run_once(_prepared_scan()))
+    prior = db.get_quote_fetch_run(first["run_id"])
+    repeated = asyncio.run(freezer.run_once(_prepared_scan()))
+    assert repeated["status"] == first["status"] == "blocked"
+    assert calls == [first["run_id"]] * 2
+    assert prior == db.get_quote_fetch_run(first["run_id"])
+    separate = asyncio.run(
+        freezer.run_once(_prepared_scan(), capture_scope="supplement")
+    )
+    assert separate["run_id"] != first["run_id"]
+    assert len(calls) == 4
