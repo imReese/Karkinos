@@ -443,3 +443,58 @@ class TestDataManager:
 
         assert handler.total_bars == 10
         assert source.fetch_count == 0
+
+
+def test_daily_nav_uses_fund_route_without_contacting_exchange_bar_provider():
+    exchange = MockSource("akshare_tencent")
+    funds = MockSource("akshare")
+    manager = DataManager({"akshare_tencent": exchange, "akshare": funds})
+    for symbol, kind in (
+        ("019999", InstrumentType.OPEN_END_FUND),
+        ("510300", InstrumentType.ETF),
+    ):
+        handler = manager.get_bars(
+            Symbol(symbol),
+            start=_TEST_START,
+            end=_TEST_END,
+            asset_class=AssetClass.FUND,
+            instrument_type=kind,
+        )
+        assert handler.instrument_type is kind
+        assert funds.fetch_count == 1
+        assert exchange.fetch_count == int(kind is InstrumentType.ETF)
+    with pytest.raises(ValueError, match="open_end_fund_nav_source_unsupported"):
+        manager.get_bars(
+            Symbol("019999"),
+            start=_TEST_START,
+            end=_TEST_END,
+            asset_class=AssetClass.FUND,
+            instrument_type=InstrumentType.OPEN_END_FUND,
+            source_name="akshare_tencent",
+        )
+    assert exchange.fetch_count == 1
+
+
+def test_open_end_nav_history_uses_explicit_type_for_nonzero_prefix(monkeypatch):
+    from data.providers import eastmoney
+    from data.providers.akshare import AKShareSource
+
+    def nav(_ak, _retry, *, symbol):
+        assert symbol == "519999"
+        return pd.DataFrame({"净值日期": ["2025-01-03"], "单位净值": [1.25]})
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected exchange bar request")
+
+    monkeypatch.setattr(eastmoney, "fetch_eastmoney_open_end_fund_info", nav)
+    monkeypatch.setattr(eastmoney, "fetch_eastmoney_daily_bars", unexpected)
+    manager = DataManager({"akshare": AKShareSource()})
+    handler = manager.get_bars(
+        Symbol("519999"),
+        _TEST_START,
+        _TEST_END,
+        asset_class=AssetClass.FUND,
+        instrument_type=InstrumentType.OPEN_END_FUND,
+    )
+    assert handler.total_bars == 1
+    assert float(next(iter(handler)).close) == 1.25

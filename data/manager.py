@@ -119,7 +119,12 @@ def _bar_instrument_type(
 def _bar_use_case(
     asset_class: AssetClass,
     frequency: BarFrequency,
+    instrument_type: InstrumentType,
 ) -> MarketDataUseCase:
+    if instrument_type is InstrumentType.OPEN_END_FUND:
+        if frequency != BarFrequency.DAILY:
+            raise ValueError("open_end_fund_nav_requires_daily_frequency")
+        return MarketDataUseCase.FUND_NAV
     if asset_class is AssetClass.INDEX:
         return MarketDataUseCase.INDEX_BARS
     if asset_class is AssetClass.GOLD:
@@ -181,6 +186,7 @@ class DataManager:
             asset_class,
             instrument_type=instrument_type,
         )
+        use_case = _bar_use_case(asset_class, frequency, resolved_instrument_type)
         if self.store is not None:
             cached = self.store.load_bars(
                 symbol,
@@ -240,6 +246,7 @@ class DataManager:
                                 frequency,
                                 asset_class,
                                 source_name=source_name,
+                                use_case=use_case,
                             )
                             if asset_class == AssetClass.INDEX and not df.empty:
                                 # Incremental endpoints include the boundary day.
@@ -298,10 +305,7 @@ class DataManager:
             "拉取数据: %s (%s) from %s",
             symbol,
             asset_class.value,
-            source_name
-            or self.source_policy.route(
-                _bar_use_case(asset_class, frequency)
-            ).candidates[0],
+            source_name or self.source_policy.route(use_case).candidates[0],
         )
         try:
             df = self._fetch_bars_remote(
@@ -311,6 +315,7 @@ class DataManager:
                 frequency,
                 asset_class,
                 source_name=source_name,
+                use_case=use_case,
             )
         except Exception:
             logger.warning(
@@ -353,18 +358,21 @@ class DataManager:
     def _source_candidates(
         self,
         *,
-        asset_class: AssetClass,
-        frequency: BarFrequency,
+        use_case: MarketDataUseCase,
         source_name: str | None = None,
     ) -> list[tuple[str, DataSource]]:
+        names = list(self.source_policy.route(use_case).candidates)
         if source_name is not None:
+            if use_case is MarketDataUseCase.FUND_NAV and source_name not in names:
+                raise ValueError("open_end_fund_nav_source_unsupported")
             return [(source_name, self._get_source(source_name))]
-        route_names = self.source_policy.route(
-            _bar_use_case(asset_class, frequency)
-        ).candidates
-        names = list(route_names)
         explicit = self._explicit_default_source
-        if explicit and explicit in self.sources and explicit not in names:
+        if (
+            use_case is not MarketDataUseCase.FUND_NAV
+            and explicit
+            and explicit in self.sources
+            and explicit not in names
+        ):
             names.insert(0, explicit)
         return [
             (name, source)
@@ -380,14 +388,14 @@ class DataManager:
         frequency: BarFrequency,
         asset_class: AssetClass,
         *,
+        use_case: MarketDataUseCase,
         source_name: str | None = None,
     ) -> pd.DataFrame:
         errors: list[Exception] = []
         empty_sources: list[str] = []
         unsupported_sources: list[str] = []
         for candidate_name, source in self._source_candidates(
-            asset_class=asset_class,
-            frequency=frequency,
+            use_case=use_case,
             source_name=source_name,
         ):
             supports_bars = getattr(source, "supports_bars", None)
@@ -404,7 +412,11 @@ class DataManager:
                 )
                 continue
             try:
-                df = source.fetch_bars(symbol, start, end, frequency, asset_class)
+                nav_reader = getattr(source, "fetch_open_end_fund_bars", None)
+                if use_case is MarketDataUseCase.FUND_NAV and callable(nav_reader):
+                    df = nav_reader(symbol, start, end)
+                else:
+                    df = source.fetch_bars(symbol, start, end, frequency, asset_class)
             except Exception as exc:
                 errors.append(exc)
                 logger.warning(
@@ -424,9 +436,7 @@ class DataManager:
                 requested_source = (
                     source_name
                     or self._explicit_default_source
-                    or self.source_policy.route(
-                        _bar_use_case(asset_class, frequency)
-                    ).candidates[0]
+                    or self.source_policy.route(use_case).candidates[0]
                 )
                 if candidate_name != requested_source:
                     logger.info(

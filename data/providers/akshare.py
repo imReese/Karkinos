@@ -130,7 +130,7 @@ class OpenEndFundMixin:
             return None
         return self._open_end_fund_alias_map().get(normalized)
 
-    def _fetch_open_end_fund_bars(
+    def fetch_open_end_fund_bars(
         self,
         symbol: Symbol,
         start: datetime,
@@ -138,7 +138,14 @@ class OpenEndFundMixin:
     ) -> pd.DataFrame:
         import akshare as ak
 
-        fund_code = self._resolve_open_end_fund_code(symbol)
+        # The caller has already resolved an open-end instrument. Older fund
+        # codes need not start with zero and cannot use the exchange ETF path.
+        code = str(symbol).strip()
+        fund_code = (
+            code
+            if code.isdigit() and len(code) == 6
+            else self._resolve_open_end_fund_code(symbol)
+        )
         if not fund_code:
             return pd.DataFrame(
                 columns=[
@@ -696,7 +703,7 @@ class AKShareSource(OpenEndFundMixin, DataSource):
             if asset_class == AssetClass.FUND and self._resolve_open_end_fund_code(
                 symbol
             ):
-                df = self._fetch_open_end_fund_bars(symbol, start, end)
+                df = self.fetch_open_end_fund_bars(symbol, start, end)
             elif asset_class == AssetClass.INDEX:
                 return self._index_daily_bars(ak, symbol, start, end)
             else:
