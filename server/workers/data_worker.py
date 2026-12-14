@@ -255,6 +255,10 @@ def _require_current_verified_daily_market_job(
             "verified_daily_market_source_policy_stale"
         )
     if request.is_range:
+        if request.range_start_date is None or request.range_end_date is None:
+            raise VerifiedDailyMarketJobNotCurrent(
+                "verified_daily_market_range_calendar_mismatch"
+            )
         try:
             dates = resolve_verified_closed_trading_dates_in_range(
                 db,
@@ -798,15 +802,15 @@ async def _execute_daily_market_job(
                     != VERIFIED_DAILY_MARKET_RANGE_JOB_SCHEMA_VERSION,
                 )
             elif isinstance(exc, DailyBarIngestionCapturedFailure):
-                code = getattr(exc, "public_error_code", None)
+                capture_code = getattr(exc, "public_error_code", None)
                 safe_code = (
-                    code
-                    if isinstance(code, str)
+                    capture_code
+                    if isinstance(capture_code, str)
                     and re.fullmatch(
                         r"baostock_response_(?:fields_invalid|row_invalid|row_width_invalid|"
                         r"code_mismatch|adjustflag_invalid|tradestatus_invalid|iteration_failed|"
                         r"number_(?:missing|invalid)(?::(?:open|high|low|close|volume|amount))?)",
-                        code,
+                        capture_code,
                     )
                     else "daily_bar_ingestion_failed_after_capture"
                 )
@@ -883,11 +887,11 @@ async def run_data_worker(config) -> None:
     owner = f"data-worker:{os.getpid()}:{uuid.uuid4().hex}"
     preparation_stop = threading.Event()
 
-    async def execute_market_job(market_job):
-        verified_service = VerifiedDailyMarketDataService(
-            db.path.resolve().parent / "research",
-            config,
-        )
+    verified_service = VerifiedDailyMarketDataService(
+        db.path.resolve().parent / "research", config
+    )
+
+    async def execute_market_job(market_job, *, background=False):
         try:
             grant = observation_daily_job_grant(market_job.payload)
         except ValueError:
@@ -918,6 +922,12 @@ async def run_data_worker(config) -> None:
                 descriptor,
                 now=datetime.now(timezone.utc),
                 defer_job=False,
+                background_history=(
+                    background
+                    and grant is None
+                    and market_job.payload.get("schema_version")
+                    == VERIFIED_DAILY_MARKET_RANGE_JOB_SCHEMA_VERSION
+                ),
             )
 
         def record_source_resolution(payload: dict[str, object]) -> None:
@@ -1131,7 +1141,7 @@ async def run_data_worker(config) -> None:
                     now=datetime.now(timezone.utc),
                 )
                 if market_job:
-                    await execute_market_job(market_job)
+                    await execute_market_job(market_job, background=True)
             await asyncio.sleep(5)
 
     async def consume_with_lock_retry():

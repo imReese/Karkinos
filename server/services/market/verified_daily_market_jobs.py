@@ -19,6 +19,7 @@ from data.source_policy import (
     source_policy_for_config,
     verification_source_policy_for_config,
 )
+from domain.instrument import a_share_identity
 from server.contracts.jobs import JobRun, JobStore
 from server.persistence.jobs import SQLiteJobStore, job_id_for
 from server.persistence.market_daily_call_budget import BUDGET_DEFERRED_CODE
@@ -355,6 +356,7 @@ def verified_daily_instrument_batches(
     instruments: tuple[InstrumentKey, ...],
     *,
     historical_range: bool = False,
+    legacy_layout: bool = False,
 ) -> tuple[tuple[InstrumentKey, ...], ...]:
     """Transport batches never narrow the declared research universe."""
     maximum = (
@@ -365,8 +367,21 @@ def verified_daily_instrument_batches(
     ordered = tuple(
         sorted(instruments, key=lambda item: (item.instrument_type.value, item.symbol))
     )
+    # One independent provider pair must support every member of a batch.
+    # Keep existing mixed ETF requests together unless Beijing routing is required.
+    groups: dict[str, list[InstrumentKey]] = {}
+    for key in ordered:
+        group = "standard"
+        if (
+            key.instrument_type is InstrumentType.STOCK
+            and (a_share_identity(key.symbol) or {}).get("exchange") == "BSE"
+        ):
+            group = "beijing"
+        groups.setdefault("legacy" if legacy_layout else group, []).append(key)
     return tuple(
-        ordered[index : index + maximum] for index in range(0, len(ordered), maximum)
+        tuple(group[index : index + maximum])
+        for group in groups.values()
+        for index in range(0, len(group), maximum)
     )
 
 

@@ -4522,6 +4522,37 @@ def test_partial_receipt_with_verified_halts_skips_provider_and_has_no_blockers(
     )
     assert "full_market_daily_symbol_coverage_unverified" not in cov["blockers"]
     assert cov["full_market_partial_receipt_dates"] == []
+    # A later roster need not repeat old trading status. The frozen session's
+    # actual capture must still be available at the evaluation cutoff.
+    receipts = store.list_market_daily_ingestion_receipts(
+        start_date=trade_date, end_date=trade_date, provider_name="akshare"
+    )
+    current = [{"symbol": sym} for sym in all_syms]
+    args = ([trade_date], receipts, [], all_syms, current)
+    assert (
+        svc._verified_session_halts(*args, as_of=completed - timedelta(seconds=1)) == {}
+    )
+    halts = svc._verified_session_halts(*args, as_of=completed)
+    assert halts == {trade_date: (snap["snapshot_id"], frozenset({"600000"}))}
+    from server.services.market.market_universe_automation import (
+        compute_market_coverage_evidence_fingerprint,
+    )
+
+    evidence = dict(
+        snapshot_id="new-master",
+        trading_dates=[trade_date],
+        receipts=receipts,
+        members=all_syms,
+        member_metadata=current,
+    )
+    assert compute_market_coverage_evidence_fingerprint(**evidence) is None
+    bound = compute_market_coverage_evidence_fingerprint(
+        **evidence, verified_halts=halts
+    )
+    assert bound and bound != compute_market_coverage_evidence_fingerprint(
+        **evidence,
+        verified_halts={trade_date: ("different-master", frozenset({"600000"}))},
+    )
 
 
 def test_partial_receipt_with_unverified_missing_recovers_via_scoped_batch(tmp_path):

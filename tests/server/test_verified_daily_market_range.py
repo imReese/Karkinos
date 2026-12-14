@@ -700,3 +700,55 @@ def test_range_calendar_expands_only_with_explicit_bounded_budget(tmp_path):
         resolve_verified_closed_trading_dates_in_range(
             db, NOW, start_date=start, end_date=end, maximum_calendar_days=3654
         )
+
+
+def test_range_retry_reopens_primary_capture_and_only_fetches_missing_source(
+    tmp_path, monkeypatch
+):
+    from data.market.contracts import DailyBarProviderUnavailableError
+    from server.services.market.verified_daily_market_data import (
+        VerifiedDailyMarketDataUnavailable,
+    )
+
+    db = _db(tmp_path, trading_days=DAYS)
+    (job,) = _plan(db)
+    service, primary, comparison = _service(tmp_path, monkeypatch)
+
+    def fail(request):
+        raise DailyBarProviderUnavailableError("offline")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(comparison, "fetch_daily_bars", fail)
+        with pytest.raises(VerifiedDailyMarketDataUnavailable):
+            service.run(job.payload, checked_at=NOW)
+    admitted = []
+    result = service.run(
+        job.payload,
+        checked_at=NOW,
+        before_provider_fetch=lambda d: admitted.append(d.provider),
+    )
+    assert len(primary.calls) == len(comparison.calls) == 1
+    assert admitted == [comparison.descriptor.provider]
+    assert result.verification_id
+    assert read_daily_bar_dataset(
+        ContentAddressedObjectStore(tmp_path / "research" / "objects"),
+        result.dataset_ref,
+    ).snapshot.verification_bound
+
+
+def test_batch_routing_separates_beijing_and_preserves_declared_members():
+    from server.services.market.verified_daily_market_jobs import (
+        verified_daily_instrument_batches,
+    )
+
+    keys = tuple(
+        InstrumentKey(symbol, InstrumentType.STOCK)
+        for symbol in ["920001", "688001", "000001", "600001"]
+    )
+    for historical in (True, False):
+        batches = verified_daily_instrument_batches(keys, historical_range=historical)
+        assert len(batches) == 2
+        assert (keys[0],) in batches
+        assert sorted(key.symbol for batch in batches for key in batch) == sorted(
+            key.symbol for key in keys
+        )

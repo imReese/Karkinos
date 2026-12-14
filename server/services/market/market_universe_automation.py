@@ -54,6 +54,20 @@ def automation_coverage_policy_dict(policy: MarketUniversePolicy) -> dict[str, A
     }
 
 
+def _session_gap(members, metadata, receipt, scoped_symbols):
+    session = str(receipt["trade_date"])
+    expected = history_session_symbols(members, metadata, session)
+    return expected - set(receipt.get("symbols") or ()) - scoped_symbols
+
+
+def _scoped_symbols_by_date(scoped_receipts):
+    by_date: dict[str, set[str]] = {}
+    for scoped in scoped_receipts:
+        day = str(scoped.get("trade_date") or "")
+        by_date.setdefault(day, set()).update(scoped.get("symbols") or ())
+    return by_date
+
+
 def check_receipts_session_coverage(
     *,
     trading_dates: Sequence[str],
@@ -61,11 +75,13 @@ def check_receipts_session_coverage(
     members: Sequence[str] | None = None,
     member_metadata: Sequence[Mapping[str, Any]] | None = None,
     scoped_receipts: Sequence[Mapping[str, Any]] | None = None,
+    verified_halts: Mapping[str, tuple[str, frozenset[str]]] | None = None,
 ) -> bool:
     """Verify that receipts exist for every required trading date and cover all listed symbols."""
     if not trading_dates or not receipts:
         return False
     scoped_receipts = select_replayable_scoped_receipts(receipts, scoped_receipts or ())
+    scoped_by_date = _scoped_symbols_by_date(scoped_receipts)
     receipt_by_date = {str(r.get("trade_date")): r for r in receipts}
     member_symbols = [str(m) for m in members or []]
     metadata = member_metadata or []
@@ -77,31 +93,15 @@ def check_receipts_session_coverage(
         if row_count <= 0:
             return False
         if member_symbols:
-            expected = history_session_symbols(member_symbols, metadata, session)
-            receipt_symbols = set(receipt.get("symbols") or [])
-            halted_in_session = {
-                str(row["symbol"])
-                for row in metadata
-                if row.get("trade_status") == "0"
-                and str(row.get("status_session_date") or "") == session
-            }
-            scoped_in_session = {
-                sym
-                for sc in (scoped_receipts or [])
-                if str(sc.get("trade_date") or "") == session
-                for sym in (sc.get("symbols") or [])
-            }
-            covered = receipt_symbols | scoped_in_session | halted_in_session
-            if expected:
-                if receipt_symbols or scoped_in_session:
-                    if not expected.issubset(covered):
-                        return False
-                else:
-                    total_count = (
-                        row_count + len(scoped_in_session) + len(halted_in_session)
-                    )
-                    if total_count < len(expected):
-                        return False
+            missing = _session_gap(
+                member_symbols, metadata, receipt, scoped_by_date.get(session, set())
+            )
+            if missing and (
+                not verified_halts
+                or session not in verified_halts
+                or not missing.issubset(verified_halts[session][1])
+            ):
+                return False
     return True
 
 
@@ -113,6 +113,7 @@ def compute_market_coverage_evidence_fingerprint(
     members: Sequence[str] | None = None,
     member_metadata: Sequence[Mapping[str, Any]] | None = None,
     scoped_receipts: Sequence[Mapping[str, Any]] | None = None,
+    verified_halts: Mapping[str, tuple[str, frozenset[str]]] | None = None,
 ) -> str | None:
     """Deterministic content fingerprint binding master snapshot and daily bar receipts.
 
@@ -128,6 +129,7 @@ def compute_market_coverage_evidence_fingerprint(
         members=members,
         member_metadata=member_metadata,
         scoped_receipts=scoped_receipts,
+        verified_halts=verified_halts,
     ):
         return None
 
@@ -156,12 +158,17 @@ def compute_market_coverage_evidence_fingerprint(
         for sc in (scoped_receipts or [])
         if str(sc.get("trade_date")) in trading_dates
     ]
-    payload = {
+    payload: dict[str, Any] = {
         "policy_id": MARKET_UNIVERSE_COVERAGE_POLICY_ID,
         "snapshot_id": snapshot_id,
         "trading_dates": sorted(trading_dates),
         "receipts": receipt_cores,
     }
+    if verified_halts:
+        payload["dated_status_sources"] = {
+            day: {"snapshot_id": identity, "symbols": sorted(symbols)}
+            for day, (identity, symbols) in sorted(verified_halts.items())
+        }
     if scoped_cores:
         payload["scoped_receipts"] = sorted(
             scoped_cores,
@@ -421,7 +428,7 @@ def market_universe_legacy_candidate_ids(
 
 
 def _matches_market_universe_scope(
-    payload: Mapping[str, Any],
+    payload: object,
     *,
     run_id: str | None,
     task_key: str | None,
@@ -1138,8 +1145,10 @@ class MarketUniverseAutomationService:
             end_date=trade_date,
         )
 
-        latest_master = self._data_store.get_market_universe_snapshot(
-            trade_date=trade_date, provider_name=master_provider_name
+        latest_master: dict[str, Any] | None = (
+            self._data_store.get_market_universe_snapshot(
+                trade_date=trade_date, provider_name=master_provider_name
+            )
         )
         current_receipts = self._data_store.list_market_daily_ingestion_receipts(
             start_date=start_date.isoformat(),
@@ -1178,6 +1187,18 @@ class MarketUniverseAutomationService:
             except (ValueError, OSError):
                 scoped_receipts = []
 
+        verified_halts = (
+            self._verified_session_halts(
+                trading_dates,
+                current_receipts,
+                scoped_receipts,
+                master_members,
+                master_metadata,
+                as_of=current,
+            )
+            if latest_master
+            else {}
+        )
         evidence_fingerprint = (
             compute_market_coverage_evidence_fingerprint(
                 snapshot_id=str(latest_master.get("snapshot_id") or ""),
@@ -1186,6 +1207,7 @@ class MarketUniverseAutomationService:
                 members=master_members,
                 member_metadata=master_metadata,
                 scoped_receipts=scoped_receipts,
+                verified_halts=verified_halts,
             )
             if (latest_master and has_complete_current_receipts)
             else None
@@ -1229,7 +1251,7 @@ class MarketUniverseAutomationService:
             return reusable_run
 
         # 3. Throttle / backoff check if prior run failed with identical inputs
-        if self._is_failed_run_throttled(
+        if prior_run and self._is_failed_run_throttled(
             prior_run=prior_run,
             validation_policy_id=validation_policy_id,
             policy_fingerprint=policy_fingerprint,
@@ -1291,6 +1313,11 @@ class MarketUniverseAutomationService:
                 members=members,
                 member_metadata=snapshot.get("member_metadata") or [],
                 snapshot_id=snapshot.get("snapshot_id"),
+                verified_halts=verified_halts
+                if latest_master
+                and latest_master.get("snapshot_id") == snapshot.get("snapshot_id")
+                and not remote_attempted
+                else None,
             )
             blockers = coverage["blockers"]
             final_evidence_fingerprint = (
@@ -1793,9 +1820,11 @@ class MarketUniverseAutomationService:
                 )
             )
             for market_date in trading_dates:
-                receipt = self._data_store.get_market_daily_ingestion_receipt(
-                    trade_date=market_date,
-                    provider_name=daily_provider_name,
+                receipt: dict[str, Any] | None = (
+                    self._data_store.get_market_daily_ingestion_receipt(
+                        trade_date=market_date,
+                        provider_name=daily_provider_name,
+                    )
                 )
                 if receipt is not None:
                     if not current_trade_date or str(market_date) != str(
@@ -1824,7 +1853,7 @@ class MarketUniverseAutomationService:
                             }
                         except Exception:
                             halted_symbols = set()
-                    scoped_symbols = set()
+                    scoped_symbols: set[str] = set()
                     if hasattr(self._data_store, "list_market_daily_scoped_receipts"):
                         try:
                             scopes = self._data_store.list_market_daily_scoped_receipts(
@@ -1950,6 +1979,52 @@ class MarketUniverseAutomationService:
                 )
         return updated, failed, remote_attempted, receipt_skipped
 
+    def _verified_session_halts(
+        self, trading_dates, receipts, scoped_receipts, members, metadata, *, as_of
+    ):
+        """Only dated, replayed master captures can explain a missing bar."""
+        from data.store import (
+            require_stock_master_capture_evidence,
+            stock_master_nontrading_instruments,
+        )
+
+        result: dict[str, tuple[str, frozenset[str]]] = {}
+        if not hasattr(self._data_store, "_root"):
+            return result
+        scopes = _scoped_symbols_by_date(
+            select_replayable_scoped_receipts(receipts, scoped_receipts)
+        )
+        sessions = set(trading_dates)
+        objects = ContentAddressedObjectStore(
+            self._data_store._root / "research" / "objects"
+        )
+        for receipt in receipts:
+            day = str(receipt["trade_date"])
+            if day not in sessions:
+                continue
+            gap = _session_gap(members, metadata, receipt, scopes.get(day, set()))
+            if not gap:
+                continue
+            try:
+                master = self._data_store.get_market_universe_snapshot(
+                    trade_date=day, as_of=as_of
+                )
+                if not master or not master.get("source_capture_ids"):
+                    continue
+                halted = frozenset(
+                    key.symbol
+                    for key in stock_master_nontrading_instruments(
+                        master, session_date=day
+                    )
+                    if key.symbol in gap
+                )
+                if halted:
+                    require_stock_master_capture_evidence(objects, master)
+                    result[day] = (str(master["snapshot_id"]), halted)
+            except (ValueError, OSError, RuntimeError):
+                logger.warning("Unverified suspension evidence for %s", day)
+        return result
+
     def _history_coverage(
         self,
         *,
@@ -1960,6 +2035,7 @@ class MarketUniverseAutomationService:
         members,
         member_metadata=(),
         snapshot_id=None,
+        verified_halts=None,
     ):
         receipts = self._data_store.list_market_daily_ingestion_receipts(
             start_date=start_date.isoformat(),
@@ -2001,32 +2077,40 @@ class MarketUniverseAutomationService:
                 minimum_rows=self._policy.minimum_history_rows,
             )
         )
-        scoped_by_date: dict[str, set[str]] = {}
-        for sc in scoped_receipts:
-            dt = str(sc.get("trade_date") or "")
-            if dt:
-                scoped_by_date.setdefault(dt, set()).update(sc.get("symbols") or [])
-
+        scoped_by_date = _scoped_symbols_by_date(scoped_receipts)
+        if verified_halts is None:
+            verified_halts = self._verified_session_halts(
+                trading_dates,
+                receipts,
+                scoped_receipts,
+                members,
+                member_metadata,
+                as_of=self._capture_clock(),
+            )
         partial_dates = []
         missing_symbol_sessions = 0
+        missing_by_exchange: dict[str, int] = {}
+        from domain.instrument import a_share_identity
+
         for receipt in receipts:
             session = str(receipt["trade_date"])
             if session not in trading_dates:
                 continue
-            expected = history_session_symbols(members, member_metadata, session)
-            receipt_symbols = set(receipt.get("symbols") or [])
-            halted_in_session = {
-                str(row["symbol"])
-                for row in member_metadata
-                if row.get("trade_status") == "0"
-                and str(row.get("status_session_date") or "") == session
-            }
-            scoped_symbols = scoped_by_date.get(session, set())
-            covered = receipt_symbols | scoped_symbols | halted_in_session
-            missing = expected - covered
+            missing = _session_gap(
+                members, member_metadata, receipt, scoped_by_date.get(session, set())
+            )
+            if session in verified_halts:
+                missing.difference_update(verified_halts[session][1])
             if missing:
                 partial_dates.append(session)
                 missing_symbol_sessions += len(missing)
+                for symbol in missing:
+                    exchange = (a_share_identity(symbol) or {}).get(
+                        "exchange", "unknown"
+                    )
+                    missing_by_exchange[exchange] = (
+                        missing_by_exchange.get(exchange, 0) + 1
+                    )
         if partial_dates:
             blockers.append("full_market_daily_symbol_coverage_unverified")
         end_receipt: Mapping[str, Any] = next(
@@ -2064,6 +2148,10 @@ class MarketUniverseAutomationService:
             "full_market_partial_receipt_dates": partial_dates[:100],
             "full_market_partial_receipt_date_count": len(partial_dates),
             "full_market_uncovered_symbol_session_count": missing_symbol_sessions,
+            "uncovered_symbol_sessions_by_exchange": missing_by_exchange,
+            "verified_halt_session_count": sum(
+                len(item[1]) for item in verified_halts.values()
+            ),
             "history_repair_entrypoint": "market_sync.full-market"
             if partial_dates
             else None,
@@ -2082,6 +2170,7 @@ class MarketUniverseAutomationService:
                 members=members,
                 member_metadata=member_metadata,
                 scoped_receipts=scoped_receipts,
+                verified_halts=verified_halts,
             )
             if (snapshot_id and full_coverage)
             else None,

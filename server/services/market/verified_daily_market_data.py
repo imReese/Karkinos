@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +45,11 @@ from data.market.reconciliation import (
     reconcile_daily_bar_revisions,
 )
 from data.market.reported_activity import TushareEastmoneyActivity
-from data.market.revision import validate_daily_bar_materialization
+from data.market.revision import (
+    read_market_revision,
+    read_market_revision_materialization,
+    validate_daily_bar_materialization,
+)
 from data.market.serving import MarketServingStore
 from data.providers.baostock import (
     has_historical_daily_status,
@@ -453,6 +458,11 @@ class VerifiedDailyMarketDataService:
     def __init__(self, root: str | Path, config: object) -> None:
         self.root = Path(root).resolve()
         self._config = config
+        # Only failed range work is retained, and only in this worker process.
+        self._retry_sources: OrderedDict[
+            VerifiedDailyMarketJobRequest,
+            dict[tuple[object, ...], tuple[DailyBarIngestionResult, ...]],
+        ] = OrderedDict()
 
     def run(
         self,
@@ -875,6 +885,34 @@ class VerifiedDailyMarketDataService:
             source_class="single_source",
         )
 
+    def _resume_range_sources(self, request, store, checked_at):
+        sources = self._retry_sources.pop(request, {})
+        now = _utc_now(checked_at)
+        for key, rows in list(sources.items()):
+            if not rows or any(
+                not row.eligible_for_dataset_publication
+                or row.quality.checked_at > now
+                or not timedelta(0)
+                <= now - row.capture.completed_at
+                < timedelta(days=1)
+                for row in rows
+            ):
+                del sources[key]
+                continue
+            # The cache is an I/O optimization, never a verification result.
+            # Reopen immutable lineage before allowing another independent fetch.
+            for item in rows:
+                revision = read_market_revision(store, item.revision.ref)
+                materialization = read_market_revision_materialization(
+                    store, item.materialization.manifest_ref
+                )
+                if revision != item.revision or materialization != item.materialization:
+                    raise ValueError("range_retry_materialization_conflict")
+                validate_daily_bar_materialization(
+                    store, revision=revision, materialization=materialization
+                )
+        return sources
+
     def _run_range(
         self,
         request: VerifiedDailyMarketJobRequest,
@@ -910,10 +948,8 @@ class VerifiedDailyMarketDataService:
         attempted: list[tuple[str, str]] = []
         evidence_rows: tuple[CrossSourceDailyBarResult, ...] = ()
         selected_pair = None
-        ingestion_cache: dict[
-            tuple[object, ...], tuple[DailyBarIngestionResult, ...]
-        ] = {}
         missing_failure = None
+        ingestion_cache = self._resume_range_sources(request, store, checked_at)
         for pair in pairs:
             if {pair.primary_name, pair.comparison_name} & unavailable:
                 continue
@@ -974,6 +1010,10 @@ class VerifiedDailyMarketDataService:
             break
         if not evidence_rows or selected_pair is None:
             _record_unpaired_sources(pairs, provider_attempts)
+            if ingestion_cache and unavailable and missing_failure is None:
+                self._retry_sources[request] = ingestion_cache
+                while len(self._retry_sources) > 16:
+                    self._retry_sources.popitem(last=False)
             if missing_failure is not None:
                 _raise_missing_failure(
                     missing_failure,

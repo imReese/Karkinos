@@ -50,6 +50,7 @@ def reserve_market_daily_provider_call(
     daily_limit: int = DEFAULT_DAILY_PROVIDER_ATTEMPT_LIMIT,
     guard: Callable[[sqlite3.Connection], None] | None = None,
     defer_job: bool = True,
+    background_history: bool = False,
 ) -> None:
     """Count one canonical fetch attempt before I/O under the admission lock.
 
@@ -93,6 +94,19 @@ def reserve_market_daily_provider_call(
             "WHERE shanghai_date=? AND upstream_group=?",
             (local_day, group),
         ).fetchone()[0]
+        if background_history:
+            # Leave one fifth for new sessions. Bound repeated requests from
+            # one historical shard even across restarts and lease takeovers.
+            job_calls = conn.execute(
+                "SELECT COUNT(*) FROM market_daily_provider_call_reservations "
+                "WHERE shanghai_date=? AND upstream_group=? AND job_id=?",
+                (local_day, group, lease.job_id),
+            ).fetchone()[0]
+            if job_calls >= 3:
+                raise MarketDailyProviderBudgetExhausted(
+                    group, available_at, job_calls, 3
+                )
+            daily_limit -= daily_limit // 5
         if used >= daily_limit and defer_job:
             # Keep attempt monotonic for lease fencing. One budget deferral adds
             # one claim slot, preserving the existing finite failure allowance.

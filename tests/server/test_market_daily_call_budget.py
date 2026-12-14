@@ -206,3 +206,39 @@ def test_unknown_upstream_and_unreadable_budget_fail_closed(tmp_path):
     assert store.get(job.job_id).status == "running"
     with pytest.raises(OSError, match="budget_unreadable"):
         market_daily_provider_call_budget_status(tmp_path / "missing.db", now=NOW)
+
+
+def test_background_history_reserves_capacity_for_fresh_work(tmp_path):
+    from server.persistence.market_daily_call_budget import (
+        MarketDailyProviderBudgetExhausted,
+    )
+
+    store = _store(tmp_path)
+    job = _claimed(store, 1)
+
+    def reserve(job, background):
+        reserve_market_daily_provider_call(
+            store.path,
+            job.lease,
+            BAOSTOCK_DAILY_BAR_DESCRIPTOR,
+            now=NOW,
+            daily_limit=5,
+            defer_job=False,
+            background_history=background,
+        )
+
+    for _ in range(3):
+        reserve(job, True)
+    with pytest.raises(MarketDailyProviderBudgetExhausted):
+        reserve(job, True)
+    other = _claimed(store, 2)
+    reserve(other, True)
+    with pytest.raises(MarketDailyProviderBudgetExhausted):
+        reserve(other, True)
+    reserve(_claimed(store, 3), False)
+    assert (
+        market_daily_provider_call_budget_status(store.path, now=NOW, daily_limit=5)[
+            "groups"
+        ]["baostock"]["remaining"]
+        == 0
+    )

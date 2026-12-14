@@ -396,8 +396,12 @@ def require_observation_preparation_job(db, config, job: JobRun) -> None:
         planned.instruments
         not in (
             *verified_daily_instrument_batches(expected),
-            # Already queued v1 jobs retain their original 40-stock layout.
-            *verified_daily_instrument_batches(expected, historical_range=True),
+            # Queued observations may predate route-specific grouping or the
+            # change in daily batch size. Validate their original exact layouts.
+            *verified_daily_instrument_batches(expected, legacy_layout=True),
+            *verified_daily_instrument_batches(
+                expected, historical_range=True, legacy_layout=True
+            ),
         )
         or planned.trade_date.isoformat() not in {item.trade_date for item in dates}
         or planned.source_policy_id
