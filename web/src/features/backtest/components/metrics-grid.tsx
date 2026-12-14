@@ -66,7 +66,7 @@ export function MetricsGrid({
       value: formatRatio(metrics.total_return),
       detail: (
         <>
-          {formatCurrency(metrics.initial_cash)} -&gt;{' '}
+          {formatCurrency(metrics.initial_cash)} →{' '}
           {formatCurrency(metrics.final_equity)}
           {distributionMode || unadjustedReturns ? (
             <span className="mt-1 block text-[var(--app-warning-text)]">

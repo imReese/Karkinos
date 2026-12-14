@@ -88,6 +88,7 @@ export function ShadowResearchCandidateWorkspace({
       (source) =>
         source.strategy_id === `ai_formula_shadow:${candidate.candidate_id}`,
     );
+  const inspectorRef = useRef<HTMLElement>(null);
   const [selectedCandidateId, setSelectedCandidateId] = useState<string | null>(
     null,
   );
@@ -170,8 +171,66 @@ export function ShadowResearchCandidateWorkspace({
     );
   }
 
+  const registryControl = (
+    <label className="flex min-w-0 items-center gap-3 text-xs text-[var(--app-text-secondary)]">
+      <span className="shrink-0">
+        {zh ? '切换候选' : 'Select candidate'} · {ordered.length}
+      </span>
+      <select
+        aria-label={copy.currentCandidates}
+        className="app-field min-h-11 w-full min-w-0 truncate px-2 text-sm sm:max-w-72"
+        data-testid="shadow-research-current-registry"
+        onChange={(event) => setSelectedCandidateId(event.target.value)}
+        value={selectedCandidate?.candidate_id ?? ''}
+      >
+        {current.length ? (
+          <optgroup label={copy.currentCandidates}>
+            {current.map((candidate) => (
+              <option
+                value={candidate.candidate_id}
+                key={candidate.candidate_id}
+              >
+                {formatCandidateOptionLabel(candidate, zh)}
+              </option>
+            ))}
+          </optgroup>
+        ) : null}
+        {historical.length ? (
+          <optgroup label={copy.candidateHistory}>
+            {historical.map((candidate) => (
+              <option
+                value={candidate.candidate_id}
+                key={candidate.candidate_id}
+              >
+                {formatCandidateOptionLabel(candidate, zh)}
+              </option>
+            ))}
+          </optgroup>
+        ) : null}
+      </select>
+    </label>
+  );
+
   const renderSelectedCandidate = (candidate: ShadowResearchCandidate) => (
     <CandidateCard
+      registry={registryControl}
+      lineage={
+        <StrategyEvolutionLineage
+          candidates={ordered}
+          onSelectCandidate={(id) => {
+            setSelectedCandidateId(id);
+            const inspector = inspectorRef.current;
+            if (inspector && inspector.getBoundingClientRect().top < 0) {
+              inspector.focus({ preventScroll: true });
+              inspector.scrollIntoView?.({ block: 'start' });
+            }
+          }}
+          schedulerRecord={schedulerRecord}
+          persistedTasks={persistedTasks}
+          selectedCandidateId={candidate.candidate_id}
+          verifiedWinnerCandidateIds={verifiedWinnerCandidateIds}
+        />
+      }
       approvals={approvals}
       approvalError={approvalError}
       candidate={candidate}
@@ -237,67 +296,17 @@ export function ShadowResearchCandidateWorkspace({
     />
   );
 
-  const registryControl = (
-    <label className="inline-flex items-center">
-      <span className="sr-only">{copy.currentCandidates}</span>
-      <select
-        aria-label={copy.currentCandidates}
-        className="min-h-11 max-w-[180px] sm:max-w-[240px] truncate rounded-[var(--app-radius-control)] border border-[var(--app-divider)] bg-[var(--app-surface-raised)] px-2.5 py-2 text-xs font-mono font-medium text-[var(--app-text)] shadow-sm transition-colors focus:border-[var(--app-accent)] focus:outline-none"
-        data-testid="shadow-research-current-registry"
-        onChange={(event) => setSelectedCandidateId(event.target.value)}
-        value={selectedCandidate?.candidate_id ?? ''}
-      >
-        {current.length ? (
-          <optgroup label={copy.currentCandidates}>
-            {current.map((candidate) => (
-              <option
-                value={candidate.candidate_id}
-                key={candidate.candidate_id}
-              >
-                {formatCandidateOptionLabel(candidate, zh)}
-              </option>
-            ))}
-          </optgroup>
-        ) : null}
-        {historical.length ? (
-          <optgroup label={copy.candidateHistory}>
-            {historical.map((candidate) => (
-              <option
-                value={candidate.candidate_id}
-                key={candidate.candidate_id}
-              >
-                {formatCandidateOptionLabel(candidate, zh)}
-              </option>
-            ))}
-          </optgroup>
-        ) : null}
-      </select>
-    </label>
-  );
-
   return (
     <section
       className="min-w-0 space-y-4"
       data-testid="shadow-research-candidate-workspace"
     >
-      {ordered.length > 0 ? (
-        <StrategyEvolutionLineage
-          candidates={ordered}
-          currentCandidates={current}
-          historicalCandidates={historical}
-          onSelectCandidate={setSelectedCandidateId}
-          registryControl={registryControl}
-          schedulerRecord={schedulerRecord}
-          persistedTasks={persistedTasks}
-          selectedCandidateId={selectedCandidate?.candidate_id ?? null}
-          verifiedWinnerCandidateIds={verifiedWinnerCandidateIds}
-        />
-      ) : null}
-
       {selectedCandidate ? (
         <section
           aria-label={copy.selectedCandidate}
-          className="min-w-0"
+          ref={inspectorRef}
+          tabIndex={-1}
+          className="min-w-0 scroll-mt-16 focus:outline-none"
           data-testid="shadow-research-candidate-inspector"
         >
           {renderSelectedCandidate(selectedCandidate)}

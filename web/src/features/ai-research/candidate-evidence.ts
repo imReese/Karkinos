@@ -38,17 +38,12 @@ export function evaluateCandidateEvidence(
       ? candidate.candidate_result_id
       : null;
 
-  // 1. 候选撤回检查 (Candidate failed closed or evidence explicitly invalidated)
-  const candidateInvalidation =
-    candidate.status === 'failed_closed'
-      ? { status: 'failed_closed', reason: 'candidate_failed_closed' }
-      : (candidate.evidence_invalidation ?? null);
+  // A failed run alone does not say whether a source report was withdrawn.
+  const invalidation =
+    candidate.evidence_invalidation ??
+    sourceQuery?.data?.evidence_invalidation ??
+    (candidate.status === 'failed_closed' ? { status: 'failed_closed' } : null);
 
-  // 2. 报告撤回检查 (Report invalidation)
-  const reportInvalidation = sourceQuery?.data?.evidence_invalidation ?? null;
-  const invalidation = candidateInvalidation ?? reportInvalidation;
-
-  // 3. 报告 ID 校验 (Report ID positive integer and matching queried report ID)
   const hasWrongId = Boolean(
     sourceQuery?.data &&
     sourceResultId &&
@@ -59,29 +54,26 @@ export function evaluateCandidateEvidence(
 
   // 必须满足：未撤回、无查询错误、具备有效报告 ID、报告 ID 无错配
   const isReportValid =
-    !invalidation && !isQueryError && hasValidId && !hasWrongId;
+    !invalidation &&
+    !isQueryError &&
+    hasValidId &&
+    !hasWrongId &&
+    (!candidate.comparison?.candidate ||
+      candidate.comparison.candidate.result_id === sourceResultId);
 
-  let metrics: {
-    sharpe: number;
-    total_return: number;
-    max_drawdown: number;
-  } | null = null;
-
-  if (isReportValid) {
-    if (sourceQuery?.data?.metrics) {
-      metrics = {
-        sharpe: sourceQuery.data.metrics.sharpe,
-        total_return: sourceQuery.data.metrics.total_return,
-        max_drawdown: sourceQuery.data.metrics.max_drawdown,
-      };
-    } else if (candidate.comparison?.candidate) {
-      metrics = {
-        sharpe: candidate.comparison.candidate.sharpe,
-        total_return: candidate.comparison.candidate.total_return,
-        max_drawdown: candidate.comparison.candidate.max_drawdown,
-      };
-    }
-  }
+  const values = sourceQuery?.data?.metrics ?? candidate.comparison?.candidate;
+  const metrics =
+    isReportValid &&
+    values &&
+    Number.isFinite(values.sharpe) &&
+    Number.isFinite(values.total_return) &&
+    Number.isFinite(values.max_drawdown)
+      ? {
+          sharpe: values.sharpe,
+          total_return: values.total_return,
+          max_drawdown: values.max_drawdown,
+        }
+      : null;
 
   return {
     isReportValid,

@@ -77,7 +77,19 @@ describe('candidate-display', () => {
     expect(formatCandidateTitle(c5, true)).toBe('Gen 5 · 高频量价共振反转');
     expect(resolveCandidateEngine(c5)).toBe('Gemini 3.8 Flash');
 
-    // When no hypothesis is provided, draft ID acts strictly as identifier, never guessing strategy type
+    expect(
+      formatCandidateTitle(
+        {
+          ...c5,
+          comparison: {
+            ...c5.comparison,
+            economic_hypothesis: '第四代策略使用动量。第五代策略使用反转。',
+          },
+        },
+        true,
+      ),
+    ).toBe('Gen 5 · 使用反转');
+
     const cNoHypo = makeMockCandidate('ai-strategy-draft-v5-opaque-1234', 5);
     expect(formatCandidateTitle(cNoHypo, true)).toBe(
       'Gen 5 · 策略候选 v5-opaqu',

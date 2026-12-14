@@ -148,7 +148,7 @@ function verifiedDailyCandidateIds(
   };
 }
 
-function ShadowResearchTelemetryHUD({
+function ResearchStatusBar({
   copy,
   status,
   policy,
@@ -162,125 +162,68 @@ function ShadowResearchTelemetryHUD({
   locale: string;
 }) {
   const zh = locale === 'zh';
-  const isEnabled = status?.policy.enabled ?? false;
-  const isKillSwitch = status?.kill_switch.enabled ?? false;
+  const enabled = status?.policy.enabled;
+  const killSwitch = status?.kill_switch;
+  const usage = status?.usage;
   const maxCalls =
     status?.policy.max_provider_calls_per_market_date ??
     policy.max_provider_calls_per_market_date;
-  const actualCalls = status?.usage.provider_calls ?? 0;
-  const candidateCount = status?.candidates.length ?? 0;
-  const reservedTokens = status?.usage.reserved_tokens ?? 0;
-  const actualTokens = status?.usage.actual_tokens ?? 0;
-
-  const windowEligible = providerWindow?.status === 'eligible_off_peak';
-  const windowLabel = windowEligible
-    ? zh
-      ? '避峰优惠时段'
-      : 'Off-peak active'
-    : zh
-      ? '日间避峰锁定'
-      : 'Peak lock active';
-
   return (
     <div
-      className="app-dsh-cockpit-hud relative p-3.5 transition-all"
+      className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-[var(--app-divider)] pb-3 text-xs text-[var(--app-text-secondary)]"
       data-testid="shadow-research-telemetry-hud"
     >
-      <div className="app-dsh-light-strip" />
-      <div className="app-dsh-ambient-glow" />
-
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Engine & Telemetry Status */}
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <span className="app-dsh-pulse-beacon size-2 rounded-full bg-[var(--app-accent)] shadow-[0_0_8px_var(--app-accent)]" />
-            <h2
-              id="shadow-research-title"
-              className="flex flex-wrap items-center gap-2 font-mono text-xs font-bold tracking-tight text-[var(--app-text)] sm:text-sm uppercase"
-            >
-              <span>{copy.title}</span>
-            </h2>
-          </div>
-
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <h2
+          id="shadow-research-title"
+          className="text-sm font-semibold text-[var(--app-text)]"
+        >
+          {copy.title}
+        </h2>
+        <span className="inline-flex items-center gap-1.5">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono app-type-micro font-semibold ${
-              isEnabled
-                ? 'border-[var(--app-success-border)] bg-[var(--app-success-bg)] text-[var(--app-success-text)]'
-                : 'border-[var(--app-divider)] bg-[var(--app-surface-raised)] text-[var(--app-text-secondary)]'
-            }`}
-          >
-            <span
-              className={`size-1.5 rounded-full ${
-                isEnabled
-                  ? 'bg-[var(--app-success-text)] shadow-[0_0_6px_var(--app-success-text)]'
-                  : 'bg-[var(--app-text-tertiary)]'
-              }`}
-            />
-            {isEnabled ? copy.enabled : copy.disabled}
+            aria-hidden="true"
+            className={`size-1.5 rounded-full ${enabled && !killSwitch?.enabled ? 'bg-[var(--app-success-text)]' : 'bg-[var(--app-text-tertiary)]'}`}
+          />
+          {enabled == null ? '—' : enabled ? copy.enabled : copy.disabled}
+        </span>
+        {providerWindow ? (
+          <span>
+            {providerWindow.status === 'eligible_off_peak'
+              ? zh
+                ? '当前为低峰时段'
+                : 'Off-peak window'
+              : zh
+                ? '等待调用时段'
+                : 'Waiting for off-peak'}
           </span>
-
-          <span className="hidden items-center gap-1.5 rounded-full border border-[var(--app-divider)] bg-[var(--app-surface-raised)] px-2.5 py-0.5 font-mono app-type-micro text-[var(--app-text-secondary)] sm:inline-flex">
-            <span className="size-1 rounded-full bg-[var(--app-accent)]" />
-            {windowLabel}
-            <span className="text-[var(--app-text-tertiary)]">
-              {zh ? '(09:00-18:00 避峰锁定)' : '(09:00-18:00 Lock)'}
-            </span>
-          </span>
-        </div>
-
-        {/* Right: Metrics & Kill Switch */}
-        <div className="flex flex-wrap items-center gap-3 font-mono app-type-micro tabular-nums">
-          <div className="flex items-center gap-3 text-[var(--app-text-secondary)]">
-            <span>
-              <span className="text-[var(--app-text-tertiary)]">
-                {zh ? '调用: ' : 'Calls: '}
-              </span>
-              <strong className="font-semibold text-[var(--app-text)]">
-                {actualCalls}
-              </strong>
-              {' / '}
-              {maxCalls}
-            </span>
-            <span className="text-[var(--app-divider)]">/</span>
-            <span>
-              <span className="text-[var(--app-text-tertiary)]">
-                {zh ? 'Tokens: ' : 'Tokens: '}
-              </span>
-              <strong className="font-semibold text-[var(--app-text)]">
-                {actualTokens > 0
-                  ? actualTokens.toLocaleString()
-                  : `Est. ${reservedTokens.toLocaleString()}`}
-              </strong>
-            </span>
-            <span className="text-[var(--app-divider)]">/</span>
-            <span>
-              <span className="text-[var(--app-text-tertiary)]">
-                {zh ? '策略库: ' : 'Pool: '}
-              </span>
-              <strong className="font-semibold text-[var(--app-text)]">
-                {candidateCount}
-              </strong>
-            </span>
-          </div>
-
-          <span
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 app-type-micro font-semibold ${
-              isKillSwitch
-                ? 'border-[var(--app-danger-border)] bg-[var(--app-danger-bg)] text-[var(--app-danger-text)]'
-                : 'border-[var(--app-divider)] bg-[var(--app-surface)] text-[var(--app-text-tertiary)]'
-            }`}
-          >
-            <span
-              className={`size-1.5 rounded-full ${
-                isKillSwitch
-                  ? 'bg-[var(--app-danger-text)] shadow-[0_0_6px_var(--app-danger-text)]'
-                  : 'bg-[var(--app-text-tertiary)]'
-              }`}
-            />
-            {copy.killSwitch}:{' '}
-            {isKillSwitch ? status?.kill_switch.reason || 'ON' : copy.clear}
-          </span>
-        </div>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-2 tabular-nums">
+        <span>
+          {zh ? '调用' : 'Calls'} {usage?.provider_calls ?? '—'} / {maxCalls}
+        </span>
+        <span>
+          {usage
+            ? usage.actual_tokens > 0
+              ? `Tokens ${usage.actual_tokens.toLocaleString()}`
+              : `${zh ? '预留' : 'Reserved'} Tokens ${usage.reserved_tokens.toLocaleString()}`
+            : 'Tokens —'}
+        </span>
+        <span
+          className={
+            killSwitch?.enabled
+              ? 'font-semibold text-[var(--app-danger-text)]'
+              : ''
+          }
+        >
+          {zh ? '全局暂停' : copy.killSwitch} ·{' '}
+          {!killSwitch
+            ? '—'
+            : killSwitch.enabled
+              ? killSwitch.reason || (zh ? '已触发' : 'On')
+              : copy.clear}
+        </span>
       </div>
     </div>
   );
@@ -498,7 +441,7 @@ export function ShadowResearchPanel() {
       data-evidence-kind="persisted-ai-shadow-research"
       data-testid="shadow-research-panel"
     >
-      <ShadowResearchTelemetryHUD
+      <ResearchStatusBar
         copy={copy}
         status={status}
         policy={policy}
@@ -507,7 +450,6 @@ export function ShadowResearchPanel() {
       />
 
       <div className="min-w-0 space-y-8">
-        {/* Primary Research & Lineage Review (Full Width) */}
         <ShadowResearchCandidateWorkspace
           approvals={approvals}
           approvalError={

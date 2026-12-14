@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+import { useCandidateEvidence } from './use-candidate-evidence';
 import { usePreferences } from '../../../shared/preferences/context';
 import { formatPercent, formatTimestamp } from '../../../shared/format';
 import { ChevronDown } from 'lucide-react';
@@ -18,6 +20,8 @@ import {
 import { CandidateDecisionForms } from './candidate-decision-forms';
 
 export function CandidateCard({
+  registry,
+  lineage,
   candidate,
   copy,
   notes,
@@ -45,6 +49,8 @@ export function CandidateCard({
   isResearchWinner,
   pending,
 }: {
+  registry: ReactNode;
+  lineage: ReactNode;
   candidate: ShadowResearchCandidate;
   copy: ShadowResearchCopy;
   notes: Record<string, string>;
@@ -72,12 +78,15 @@ export function CandidateCard({
   isResearchWinner: boolean;
   pending: boolean;
 }) {
+  const evidence = useCandidateEvidence(candidate);
   const comparison = candidate.comparison;
   const hasHistoricalPromotion =
     promotionStage !== undefined && promotionStage !== 'paper_shadow';
   const isCurrentlyActiveInPaperShadow = promotionStage === 'paper_shadow';
 
+  const hasSourceMetrics = evidence.metrics !== null;
   const eligible =
+    hasSourceMetrics &&
     candidate.status === 'awaiting_human_approval' &&
     candidate.recommendation === 'paper_shadow_review' &&
     comparison.promotion_gate.status === 'pass' &&
@@ -88,13 +97,14 @@ export function CandidateCard({
     candidate.promotion_status === 'paper_shadow_approved' &&
     promotionStage === 'paper_shadow';
   const reinstatable =
-    explicitReinstatable ??
-    (hasHistoricalPromotion &&
-      (promotionStage === 'paused' ||
-        promotionStage === 'retired' ||
-        candidate.promotion_status === 'paper_shadow_approved') &&
-      !isCurrentlyActiveInPaperShadow &&
-      !eligible);
+    hasSourceMetrics &&
+    (explicitReinstatable ??
+      (hasHistoricalPromotion &&
+        (promotionStage === 'paused' ||
+          promotionStage === 'retired' ||
+          candidate.promotion_status === 'paper_shadow_approved') &&
+        !isCurrentlyActiveInPaperShadow &&
+        !eligible));
   const critique = comparison.deepseek_critique;
   const evidenceGate = comparison.research_gate ?? comparison.promotion_gate;
   const { locale } = usePreferences();
@@ -114,117 +124,93 @@ export function CandidateCard({
       className="min-w-0 space-y-4"
       data-testid="shadow-research-candidate"
     >
-      <div className="app-dsh-cockpit-hud relative rounded-[var(--app-radius-control)] p-4 transition-all">
-        <div className="app-dsh-light-strip" />
-        <div className="app-dsh-ambient-glow" />
-        <div className="relative z-10 flex min-w-0 flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <span className="app-type-overline text-[var(--app-text-tertiary)] tracking-widest font-mono">
-                {zh ? '审阅策略' : 'Selected strategy'}
-              </span>
-              <h3 className="font-sans text-sm sm:text-base font-bold tracking-tight text-[var(--app-text)]">
-                {formatCandidateTitle(candidate, zh)}
-              </h3>
-              <span
-                className="inline-flex items-center gap-1 rounded-[var(--app-radius-control)] border border-[var(--app-divider)] bg-[var(--app-surface-raised)] px-2 py-0.5 font-mono app-type-micro text-[var(--app-text-tertiary)]"
-                title={candidate.draft_id || candidate.candidate_id}
-              >
-                <span className="select-none text-[var(--app-text-tertiary)]">
-                  ID:
-                </span>
-                <span className="max-w-[140px] truncate font-medium text-[var(--app-text-secondary)] sm:max-w-[220px]">
-                  {candidate.draft_id || candidate.candidate_id}
-                </span>
-              </span>
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--app-divider)] bg-[var(--app-surface)] px-2.5 py-0.5 font-mono app-type-micro font-medium text-[var(--app-text)]">
-                <span className="size-1 rounded-full bg-[var(--app-accent)]" />
-                {resolveCandidateEngine(candidate)}
-              </span>
-              <span
-                className="inline-flex items-center rounded-full border border-[var(--app-divider)] bg-[var(--app-surface)] px-2.5 py-0.5 font-medium text-[var(--app-text)]"
-                title={candidate.status}
-              >
-                {candidate.promotion_status === 'paper_shadow_approved'
-                  ? promotionStage === 'paper_shadow' && publicationUsable
-                    ? copy.approved
-                    : promotionStage === 'paper_shadow'
-                      ? copy.publicationUnverified
-                      : promotionStateLoaded
-                        ? copy.paused
-                        : candidateStatus
-                  : candidateStatus}
-              </span>
-              {isDailyWinner ? (
-                <span
-                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-semibold ${
-                    (candidate.comparison.candidate?.total_return ?? 0) >= 0
-                      ? 'border-[var(--app-success-border)] bg-[var(--app-success-bg)] text-[var(--app-success-text)]'
-                      : 'border-[var(--app-warning-border)] bg-[var(--app-warning-bg)] text-[var(--app-warning-text)]'
-                  }`}
-                >
-                  {copy.winnerBadge}
-                </span>
-              ) : null}
-              {isResearchWinner ? (
-                <span className="inline-flex items-center rounded-full border border-[var(--app-divider)] bg-[var(--app-surface)] px-2.5 py-0.5 font-semibold text-[var(--app-text)]">
-                  {copy.researchWinnerBadge}
-                </span>
-              ) : null}
-              {candidate.comparison.iteration_lineage ? (
-                <span className="inline-flex items-center rounded-full border border-[var(--app-divider)] bg-[var(--app-surface)] px-2.5 py-0.5 font-medium text-[var(--app-text-secondary)]">
-                  {copy.iterationRound}{' '}
-                  <span className="font-mono tabular-nums font-semibold">
-                    {candidate.comparison.iteration_lineage.iteration_number}/
-                    {candidate.comparison.iteration_lineage.total_iterations}
-                  </span>
-                </span>
-              ) : null}
-              <span className="text-[var(--app-text-tertiary)]">·</span>
-              <span className="font-mono text-xs tabular-nums text-[var(--app-text-tertiary)]">
-                {formatTimestamp(candidate.updated_at)}
-              </span>
-            </div>
-          </div>
+      <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+        <h3 className="min-w-0 text-xl font-semibold tracking-tight text-[var(--app-text)] [overflow-wrap:anywhere] sm:text-2xl">
+          {formatCandidateTitle(candidate, zh)}
+        </h3>
+        {registry}
+      </header>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--app-text-secondary)]">
+        <span
+          className="font-semibold text-[var(--app-text)]"
+          title={candidate.status}
+        >
+          {candidate.promotion_status === 'paper_shadow_approved'
+            ? promotionStage === 'paper_shadow' && publicationUsable
+              ? copy.approved
+              : promotionStage === 'paper_shadow'
+                ? copy.publicationUnverified
+                : promotionStateLoaded
+                  ? copy.paused
+                  : candidateStatus
+            : candidateStatus}
+        </span>
+        {isDailyWinner && hasSourceMetrics ? (
+          <span className="font-medium text-[var(--app-accent)]">
+            {copy.winnerBadge}
+          </span>
+        ) : null}
+        {isResearchWinner && hasSourceMetrics ? (
+          <span>{copy.researchWinnerBadge}</span>
+        ) : null}
+        {comparison.iteration_lineage ? (
+          <span>
+            {copy.iterationRound}{' '}
+            {comparison.iteration_lineage.iteration_number}/
+            {comparison.iteration_lineage.total_iterations}
+          </span>
+        ) : null}
+        {candidate.model_id || candidate.provider_id ? (
+          <span>{resolveCandidateEngine(candidate)}</span>
+        ) : null}
+        <time className="tabular-nums" dateTime={candidate.updated_at}>
+          {formatTimestamp(candidate.updated_at)}
+        </time>
+      </div>
+
+      <div className="grid min-w-0 items-start gap-5 min-[1150px]:grid-cols-[minmax(0,1.5fr)_minmax(390px,1fr)]">
+        <CandidateResearchResults
+          candidate={candidate}
+          copy={copy}
+          evidence={evidence}
+        />
+        {lineage}
+        <div className="min-w-0 space-y-3">
+          {comparison.economic_hypothesis ? (
+            <section className="min-w-0 border-t border-[var(--app-divider)] pt-3">
+              <h4 className="text-sm font-semibold">
+                {zh ? '研究假设' : 'Research hypothesis'}
+              </h4>
+              <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
+                {comparison.economic_hypothesis}
+              </p>
+            </section>
+          ) : null}
           <a
             href={`/backtest?strategy=${encodeURIComponent(candidate.draft_id || candidate.candidate_id)}&source=ai_research`}
             data-testid="shadow-research-clone-backtest"
-            className="app-button app-button-secondary inline-flex min-h-11 shrink-0 items-center justify-center gap-1.5 rounded-[var(--app-radius-control)] px-3.5 py-2 text-xs font-semibold tracking-wide"
+            className="app-link inline-flex min-h-11 items-center gap-2 text-sm font-semibold"
             title={copy.openInStrategyLabDetail}
           >
-            <span>{copy.openInStrategyLab}</span>
-            <span aria-hidden="true">&rarr;</span>
+            {copy.openInStrategyLab} <span aria-hidden="true">&rarr;</span>
           </a>
-        </div>
-
-        {comparison.economic_hypothesis ? (
-          <div className="relative z-10 mt-3 rounded-[var(--app-radius-control)] border border-[var(--app-divider)] bg-[var(--app-surface-raised)] p-3 text-xs leading-relaxed text-[var(--app-text)]">
-            <span className="app-type-overline mb-1.5 block font-semibold text-[var(--app-text-tertiary)] tracking-wider">
-              {zh
-                ? '经济学假说与演化逻辑'
-                : 'Economic Hypothesis & Evolution Logic'}
-            </span>
-            <p className="whitespace-pre-wrap font-sans app-type-body sm:text-sm leading-relaxed text-[var(--app-text-secondary)] font-normal">
-              {comparison.economic_hypothesis}
-            </p>
-          </div>
-        ) : null}
-
-        <div className="relative z-10 mt-3.5 border-t border-[var(--app-divider)] pt-3">
-          <CritiqueEvolutionTimeline candidate={candidate} copy={copy} />
         </div>
       </div>
 
-      <CandidateResearchResults candidate={candidate} copy={copy} />
+      <CritiqueEvolutionTimeline
+        candidate={candidate}
+        copy={copy}
+        target={evidence.target}
+        baseline={evidence.baseline}
+      />
 
       {comparison.research_capital_mode === 'normalized_notional' ? (
         <ShadowResearchObservations candidate={candidate} defaultOpen />
       ) : null}
 
       <section
-        className="grid min-w-0 gap-4 rounded-[var(--app-radius-control)] border border-[var(--app-border)] bg-[var(--app-surface-raised)] p-4 sm:grid-cols-2"
+        className="grid min-w-0 gap-4 border-y border-[var(--app-divider)] py-4 sm:grid-cols-2"
         data-testid="research-evidence-next-step"
       >
         <EvidenceList items={missingEvidence} title={copy.blockers} />
@@ -262,7 +248,8 @@ export function CandidateCard({
         </div>
       </section>
 
-      {candidate.status === 'awaiting_human_approval' &&
+      {hasSourceMetrics &&
+      candidate.status === 'awaiting_human_approval' &&
       candidate.recommendation === 'paper_shadow_review' &&
       comparison.promotion_gate.status === 'pass' &&
       !isDailyWinner ? (
@@ -315,6 +302,9 @@ export function CandidateCard({
           />
         </summary>
         <div className="mt-4 min-w-0 space-y-6">
+          <p className="font-mono text-xs text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
+            ID · {candidate.draft_id || candidate.candidate_id}
+          </p>
           <ResearchCandidateDefinition candidate={candidate} />
           <EvidenceList
             items={[
@@ -445,10 +435,14 @@ export function NumberField({
   );
 }
 
-export function CritiqueEvolutionTimeline({
+function CritiqueEvolutionTimeline({
+  baseline,
+  target,
   candidate,
   copy,
 }: {
+  target: ShadowResearchCandidate['comparison']['candidate'];
+  baseline: ShadowResearchCandidate['comparison']['baseline'];
   candidate: ShadowResearchCandidate;
   copy: ShadowResearchCopy;
 }) {
@@ -457,9 +451,10 @@ export function CritiqueEvolutionTimeline({
   const comparison = candidate.comparison;
   const critique = comparison.deepseek_critique;
   const lineage = comparison.iteration_lineage;
-  const baseline = comparison.baseline;
-  const target = comparison.candidate;
-
+  const drawdownReduction =
+    baseline && target && baseline.max_drawdown > 0
+      ? (baseline.max_drawdown - target.max_drawdown) / baseline.max_drawdown
+      : null;
   const returnDelta =
     baseline && target ? target.total_return - baseline.total_return : null;
   const sharpeDelta =
@@ -467,17 +462,13 @@ export function CritiqueEvolutionTimeline({
 
   return (
     <div
-      className="relative min-w-0 pt-1"
+      className="min-w-0 border-t border-[var(--app-divider)] pt-4"
       data-testid="critique-evolution-timeline"
     >
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--app-divider)] pb-2.5">
-          <div className="flex items-center gap-2 text-xs font-bold text-[var(--app-text)] font-mono uppercase tracking-tight">
-            <span className="app-dsh-pulse-beacon size-2 rounded-full bg-[var(--app-accent)] shadow-[0_0_8px_var(--app-accent)]" />
-            <span>
-              {resolveCandidateEngine(candidate).toUpperCase()} ·{' '}
-              {copy.critiqueTrajectory}
-            </span>
+          <div className="text-sm font-semibold text-[var(--app-text)]">
+            <span>{copy.critiqueTrajectory}</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {lineage?.sequential_feedback_bound ? (
@@ -518,13 +509,13 @@ export function CritiqueEvolutionTimeline({
                 {critique ? (critique.supported_claims?.length ?? 0) : '—'}
               </span>
               <span className="text-[var(--app-text-secondary)]">
-                supported claims ·
+                {zh ? '项支持 ·' : 'supported claims ·'}
               </span>
               <span className="font-mono font-semibold text-[var(--app-text)]">
                 {critique ? (critique.contradicted_claims?.length ?? 0) : '—'}
               </span>
               <span className="text-[var(--app-text-secondary)]">
-                contradicted
+                {zh ? '项反驳' : 'contradicted'}
               </span>
             </div>
             {critique?.uncertainty ? (
@@ -549,7 +540,7 @@ export function CritiqueEvolutionTimeline({
                         : 'text-[var(--app-text)]'
                   }
                 >
-                  Sharpe:{' '}
+                  {zh ? '夏普 ' : 'Sharpe: '}
                   {sharpeDelta > 0
                     ? `+${sharpeDelta.toFixed(2)}`
                     : sharpeDelta.toFixed(2)}
@@ -567,17 +558,24 @@ export function CritiqueEvolutionTimeline({
                         : 'text-[var(--app-text)]'
                   }`}
                 >
-                  Return:{' '}
+                  {zh ? '收益 ' : 'Return: '}
                   {returnDelta > 0
                     ? `+${formatPercent(returnDelta)}`
                     : formatPercent(returnDelta)}
                 </span>
               ) : null}
             </div>
+            {drawdownReduction !== null && drawdownReduction > 0 ? (
+              <div className="mt-1 text-xs tabular-nums text-[var(--app-text-secondary)]">
+                {zh ? '相对基线回撤降幅' : 'Relative drawdown reduction'}{' '}
+                {formatPercent(drawdownReduction)}
+              </div>
+            ) : null}
             {target ? (
               <div className="mt-0.5 font-mono app-type-micro text-[var(--app-text-tertiary)]">
-                OOS: {target.oos_validation_status} ({target.oos_fold_count}{' '}
-                folds)
+                {zh
+                  ? `样本外验证 · ${formatPublicStatus(target.oos_validation_status, locale)}（${target.oos_fold_count} 折）`
+                  : `OOS: ${target.oos_validation_status} (${target.oos_fold_count} folds)`}
               </div>
             ) : null}
           </div>

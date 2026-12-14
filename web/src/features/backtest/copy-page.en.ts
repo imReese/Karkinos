@@ -47,6 +47,7 @@ export const backtestPageEn = {
   initialCash: 'Initial cash',
   strategy: 'Strategy',
   strategyNames: {
+    ai_formula_research: 'AI formula research',
     dual_ma: 'Dual Moving Average',
     monthly_rebalance: 'Monthly Rebalance',
     bollinger: 'Bollinger Mean Reversion',

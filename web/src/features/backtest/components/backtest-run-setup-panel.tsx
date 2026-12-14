@@ -1,3 +1,4 @@
+import { instrumentSummary } from './backtest-instruments';
 import { StatusBadge } from '../../../shared/ui/workbench';
 import { formatStrategyDisplayName as strategyDisplayName } from '../../../shared/strategy-display';
 import {
@@ -31,13 +32,12 @@ function BacktestSetupForm() {
     endDate,
     formError,
     initialCash,
-    latestReport,
+    locale,
     labels,
     parameterSchema,
     parameterValues,
     runBacktest,
     runAssets,
-    savedResults,
     selectedAssetClassLabel,
     selectedStrategy,
     setAssetClass,
@@ -54,7 +54,7 @@ function BacktestSetupForm() {
 
   return (
     <form
-      className={`mt-3 grid min-w-0 gap-4 ${latestReport || savedResults.data?.length ? '' : 'lg:grid-cols-2'}`}
+      className="mt-3 grid min-w-0 items-start gap-4 xl:grid-cols-2 [&>details]:col-span-full"
       onSubmit={submitRun}
     >
       <div className="grid gap-3 sm:grid-cols-2">
@@ -206,7 +206,7 @@ function BacktestSetupForm() {
         labels={labels}
         parameterCount={parameterSchema.length}
         selectedStrategy={selectedStrategy}
-        symbol={runAssets?.map((asset) => asset.symbol).join(', ') || symbol}
+        symbol={instrumentSummary(runAssets, locale === 'zh') || symbol}
       />
 
       {formError ? (

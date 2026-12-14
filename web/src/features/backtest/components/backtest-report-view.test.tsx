@@ -273,3 +273,49 @@ test.each([
     expect(screen.getAllByText('8.2%')).toHaveLength(2);
   },
 );
+
+test('searches the complete saved universe from any page and keeps the report in place', async () => {
+  const user = userEvent.setup();
+  const assets = Array.from({ length: 5374 }, (_, index) => ({
+    symbol: String(index + 1).padStart(6, '0'),
+    asset_class: 'stock',
+  }));
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input).endsWith('/api/backtest/results')
+        ? jsonResponse([summary])
+        : jsonResponse({
+            ...summary,
+            config: {
+              strategy: 'dual_ma',
+              assets,
+              start_date: '2025-01-01',
+              end_date: '2025-10-01',
+            },
+            metrics: summary,
+            equity_curve: [],
+            fills: [],
+          }),
+    ),
+  );
+  renderReportView();
+  const trigger = await screen.findByRole('button', {
+    name: '5,374 instruments',
+  });
+  expect(
+    screen.getByTestId('backtest-selected-report-context'),
+  ).not.toHaveTextContent('000001');
+  await user.click(trigger);
+  expect(screen.getByText('000001')).toBeVisible();
+  expect(screen.queryByText('005374')).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Next' }));
+  expect(screen.queryByText('000001')).toBeNull();
+  await user.type(screen.getByRole('searchbox'), '005374');
+  expect(screen.getByText('005374')).toBeVisible();
+  await user.keyboard('{Escape}');
+  expect(trigger).toHaveFocus();
+  expect(
+    screen.getByTestId('backtest-selected-report-context'),
+  ).toHaveTextContent('Selected report #7');
+});

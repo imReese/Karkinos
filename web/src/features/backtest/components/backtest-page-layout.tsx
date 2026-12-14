@@ -8,7 +8,7 @@ export function BacktestPageLayout() {
   const { mobileWorkspaceView } = useBacktestPage();
   return (
     <section
-      className="app-workbench-route space-y-4 pb-8 sm:space-y-5"
+      className="app-workbench-route space-y-2 pb-8 sm:space-y-4"
       data-workbench-route="backtest"
       data-workbench-width="wide"
     >

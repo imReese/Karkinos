@@ -81,17 +81,36 @@ export function formatCandidateTitle(
   // 2. Extract theme from economic hypothesis
   const hypo = (candidate.comparison?.economic_hypothesis || '').trim();
   if (hypo) {
-    const titleMatch = hypo.match(
+    // A critique often discusses the previous generation before the current proposal.
+    const generation = genNum && '一二三四五六七八九十'[genNum - 1];
+    const current = generation
+      ? hypo.split(`第${generation}代策略`)[1]?.trim()
+      : undefined;
+    if (
+      !current &&
+      candidate.candidate_result_id &&
+      /^(?:上一轮|迭代\s*\d+|父代)/.test(hypo)
+    ) {
+      const name = zh ? '候选报告' : 'Candidate report';
+      return `${genNum ? `Gen ${genNum} · ` : ''}${name} #${candidate.candidate_result_id}`;
+    }
+    const titleMatch = (current || hypo).match(
       /^(?:(?:真实)?(?:研究)?(?:经济)?(?:核心)?假设|第[一二三四五六七八九十\d]+代策略)?(?:\s*[(（][^）)]+[）)])?[：:]?\s*([^。，；\n]{2,80})/,
     );
     const theme =
       titleMatch && titleMatch[1]
-        ? titleMatch[1].replace(/^[（(][^）)]+[）)]\s*/, '').trim()
+        ? titleMatch[1]
+            .replace(/^[（(][^）)]+[）)]\s*/, '')
+            .replace(/[（(][^）)]*$/, '')
+            .trim()
         : hypo.length <= 24
           ? hypo
           : `${hypo.slice(0, 20)}…`;
     if (theme.length >= 2) {
-      return genNum ? `Gen ${genNum} · ${theme}` : theme;
+      const beforeFormula = theme.split(/[（(]/, 1)[0].trim();
+      const title =
+        theme.length > 24 && beforeFormula.length >= 6 ? beforeFormula : theme;
+      return genNum ? `Gen ${genNum} · ${title}` : title;
     }
   }
 
@@ -113,4 +132,36 @@ export function formatCandidateOptionLabel(
   const engineBadge = engine !== '—' ? ` (${engine})` : '';
 
   return `${title}${engineBadge}`;
+}
+
+export function candidateEvidenceNotice(
+  invalidation: Record<string, unknown> | null,
+  zh: boolean,
+) {
+  if (!invalidation) return null;
+  switch (invalidation.status) {
+    case 'failed_closed':
+      return {
+        label: zh ? '已阻断' : 'Blocked',
+        detail: zh
+          ? '候选研究未通过，暂不展示比较指标。'
+          : 'Candidate research was blocked. Comparison metrics are unavailable.',
+      };
+    case 'withdrawn':
+    case 'invalidated':
+    case 'fingerprint_mismatch':
+      return {
+        label: zh ? '已撤回' : 'Withdrawn',
+        detail: zh
+          ? '来源回测证据已撤回，不能用于当前研究。历史报告仍可查看。'
+          : 'Source backtest evidence was withdrawn from current research. The historical report remains accessible.',
+      };
+    default:
+      return {
+        label: zh ? '未核验' : 'Unverified',
+        detail: zh
+          ? '来源证据有效性暂时无法核验，不能用于当前研究。历史报告仍可查看。'
+          : 'Source evidence validity is unavailable for current research. The historical report remains accessible.',
+      };
+  }
 }

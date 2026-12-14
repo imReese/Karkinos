@@ -888,7 +888,12 @@ test('shows old/new OOS evidence and records only an explicit paper-shadow appro
     screen.getByText(/Last provider call: .*research market date: 2026-08-11/),
   ).toBeTruthy();
   expect(screen.getByText('More regimes are needed.')).toBeTruthy();
-  expect(screen.getAllByText('Mean / worst OOS')).toHaveLength(2);
+  const oos = screen.getByRole('row', { name: /Mean \/ worst OOS/ });
+  expect(
+    within(oos)
+      .getAllByRole('cell')
+      .map((cell) => cell.textContent),
+  ).toEqual(['4.0% / 1.0%', '2.0% / -1.0%']);
   const approveButton = screen.getByRole('button', {
     name: 'Approve for paper/shadow only',
   }) as HTMLButtonElement;
@@ -1682,8 +1687,14 @@ test.each(['registry', 'raw_report'] as const)(
     expect(
       within(results).queryByLabelText('Source report metrics'),
     ).toBeNull();
+    expect(within(results).queryByRole('table')).toBeNull();
+    const review = screen.getByTestId(
+      'critique-evolution-timeline',
+    ).textContent;
+    expect(review).not.toContain('Sharpe: +0.60');
+    expect(review).not.toContain('Return: +7.0%');
     expect(
-      within(results).queryByTestId('research-advancement-delta-ribbon'),
+      screen.queryByRole('button', { name: 'Approve for paper/shadow only' }),
     ).toBeNull();
     expect(within(results).getByRole('link').getAttribute('href')).toBe(
       '/backtest?id=8',

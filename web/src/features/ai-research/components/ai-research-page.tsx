@@ -1,3 +1,4 @@
+import { usePreferences } from '../../../shared/preferences/context';
 import { useCopy } from '../../../shared/i18n/context';
 import { handleClientNavigation } from '../../../shared/routing/client-navigate';
 import { MetricStrip, WorkspaceHeader } from '../../../shared/ui/workbench';
@@ -9,6 +10,7 @@ import {
 import { ShadowResearchPanel } from './shadow-research-panel';
 
 export function AiResearchPage() {
+  const { locale } = usePreferences();
   const copy = useCopy();
   const labels = copy.aiResearchPage;
   const savedBacktests = useBacktestResultsQuery();
@@ -20,12 +22,12 @@ export function AiResearchPage() {
 
   return (
     <section
-      className="app-workbench-route min-w-0 space-y-8 pb-8"
+      className="app-workbench-route min-w-0 space-y-4 pb-8"
       data-workbench-route="ai-research"
       data-workbench-width="wide"
     >
       <WorkspaceHeader
-        eyebrow={labels.kicker}
+        className="flex-row flex-wrap items-center justify-between"
         title={labels.title}
         actions={
           <a
@@ -49,7 +51,9 @@ export function AiResearchPage() {
             <div className="flex items-center gap-2 border-t border-[var(--app-divider)] pt-4 text-xs font-mono font-medium text-[var(--app-text-tertiary)] uppercase tracking-wider">
               <span className="size-1.5 rounded-full bg-[var(--app-text-tertiary)] opacity-60" />
               <span>
-                人工复核工单与已冻结证据工作区 / Human Research & Evidence Audit
+                {locale === 'zh'
+                  ? '人工复核与冻结证据'
+                  : 'Human review and frozen evidence'}
               </span>
             </div>
           </div>

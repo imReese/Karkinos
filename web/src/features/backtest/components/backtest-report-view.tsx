@@ -15,6 +15,7 @@ import {
   formatTimestamp,
 } from '../../../shared/format';
 import { StrategyHypothesisPanel } from '../backtest-feature-boundary';
+import { BacktestInstruments } from './backtest-instruments';
 import { DatasetSnapshotPanel } from './dataset-snapshot-panel';
 import { EquityDrawdownChart } from './equity-drawdown-chart';
 import { FillsTable } from './fills-table';
@@ -72,7 +73,7 @@ function ResultSelector({
         <div
           aria-label={labels.ariaLabel}
           aria-orientation="vertical"
-          className="min-w-[760px]"
+          className="min-w-0"
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget)) {
               setFocusedId(null);
@@ -82,7 +83,7 @@ function ResultSelector({
         >
           <div
             aria-hidden="true"
-            className="sticky top-0 z-10 grid h-8 grid-cols-[72px_minmax(160px,1fr)_96px_84px_96px_160px] items-center gap-3 border-b border-[var(--app-divider)] bg-[var(--app-surface)] px-3 text-[length:var(--app-font-size-micro)] font-semibold text-[var(--app-text-secondary)] shadow-sm"
+            className="sticky top-0 z-10 hidden h-8 grid-cols-[60px_minmax(120px,1fr)_90px_74px_90px_132px] xl:grid items-center gap-3 border-b border-[var(--app-divider)] bg-[var(--app-surface)] px-3 text-[length:var(--app-font-size-micro)] font-semibold text-[var(--app-text-secondary)] shadow-sm"
           >
             <span>{labels.run}</span>
             <span>{pageLabels.strategy}</span>
@@ -94,6 +95,10 @@ function ResultSelector({
           <div className="divide-y divide-[var(--app-divider)]">
             {results.map((result, index) => {
               const selected = result.id === selectedId;
+              const strategyName = formatStrategyDisplayName(
+                { name: result.strategy },
+                pageLabels.strategyNames,
+              );
               const returnClass =
                 result.total_return > 0
                   ? 'text-[var(--app-pnl-positive)]'
@@ -103,7 +108,7 @@ function ResultSelector({
               return (
                 <button
                   aria-selected={selected}
-                  className={`grid min-h-10 w-full grid-cols-[72px_minmax(160px,1fr)_96px_84px_96px_160px] items-center gap-3 px-3 text-left text-xs tabular-nums transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--app-focus-ring)] ${
+                  className={`grid min-h-10 w-full grid-cols-3 items-center gap-1.5 px-2 py-2 xl:grid-cols-[60px_minmax(120px,1fr)_90px_74px_90px_132px] xl:gap-3 xl:px-3 xl:py-0 text-left text-xs tabular-nums transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--app-focus-ring)] ${
                     selected
                       ? 'bg-[var(--app-accent-bg)] font-medium text-[var(--app-text)]'
                       : 'hover:bg-[color-mix(in_srgb,var(--app-surface-overlay)_50%,transparent)]'
@@ -137,19 +142,34 @@ function ResultSelector({
                   <span className="font-mono font-semibold text-[var(--app-text)]">
                     #{result.id}
                   </span>
-                  <span className="truncate font-semibold text-[var(--app-text)]">
-                    {result.strategy}
+                  <span
+                    className="col-span-2 truncate text-right font-semibold text-[var(--app-text)] xl:col-span-1 xl:text-left"
+                    title={result.strategy}
+                  >
+                    {strategyName}
+                    {strategyName !== result.strategy ? (
+                      <span className="sr-only"> ({result.strategy})</span>
+                    ) : null}
                   </span>
                   <span className={`text-right font-semibold ${returnClass}`}>
+                    <span className="block text-[var(--app-text-secondary)] font-normal xl:hidden">
+                      {metricLabels.totalReturn}
+                    </span>
                     {formatPercent(result.total_return)}
                   </span>
                   <span className="text-right text-[var(--app-text)]">
+                    <span className="block text-[var(--app-text-secondary)] font-normal xl:hidden">
+                      {metricLabels.sharpe}
+                    </span>
                     {formatAmount(result.sharpe)}
                   </span>
                   <span className="text-right text-[var(--app-pnl-negative)]">
+                    <span className="block text-[var(--app-text-secondary)] font-normal xl:hidden">
+                      {metricLabels.maxDrawdown}
+                    </span>
                     {formatPercent(-Math.abs(result.max_drawdown))}
                   </span>
-                  <span className="text-right text-[var(--app-text-tertiary)]">
+                  <span className="col-span-full text-right text-[var(--app-text-tertiary)] xl:col-span-1">
                     {formatTimestamp(result.created_at)}
                   </span>
                 </button>
@@ -346,7 +366,7 @@ export function BacktestReportView({
   return (
     <div
       data-backtest-report-workspace="saved-evidence"
-      className="min-w-0 space-y-6"
+      className="min-w-0 space-y-4"
     >
       {invalidation ? (
         <p
@@ -363,14 +383,14 @@ export function BacktestReportView({
               : 'This backtest evidence was withdrawn from current research and promotion. The original historical record is retained below.'}
         </p>
       ) : null}
-      <header className="flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+      <header className="relative grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2">
         {selectedSummary ? (
           <section
             aria-label={labels.selection.selectedReport}
-            className="min-w-0"
+            className="col-span-full col-start-1 row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid items-center"
             data-testid="backtest-selected-report-context"
           >
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-1">
               <h2 className="app-type-section-title text-[var(--app-text)]">
                 {labels.selection.selectedReport} #{selectedSummary.id}
               </h2>
@@ -382,7 +402,7 @@ export function BacktestReportView({
                 <ArrowUpRight aria-hidden="true" className="size-4" />
               </a>
             </div>
-            <dl className="mt-1 flex flex-wrap gap-x-6 gap-y-2 text-xs">
+            <dl className="col-span-full row-start-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs sm:mt-1">
               <div className="flex min-w-0 gap-2">
                 <dt className="sr-only">{labels.page.strategy}</dt>
                 <dd className="min-w-0 break-words font-medium text-[var(--app-text)]">
@@ -402,14 +422,17 @@ export function BacktestReportView({
                     <dt className="sr-only">
                       {labels.page.runContextInstrument}
                     </dt>
-                    <dd className="min-w-0 break-words font-mono text-[var(--app-text-secondary)]">
-                      {(report.data.config.assets?.length
-                        ? report.data.config.assets
-                        : report.data.metrics_json?.dataset_snapshot
-                            ?.symbol_universe
-                      )
-                        ?.map((asset) => asset.symbol)
-                        .join(', ') || labels.page.notDeclared}
+                    <dd className="min-w-0 break-words text-[var(--app-text-secondary)]">
+                      <BacktestInstruments
+                        key={report.data.id}
+                        assets={
+                          report.data.config.assets?.length
+                            ? report.data.config.assets
+                            : report.data.metrics_json?.dataset_snapshot
+                                ?.symbol_universe
+                        }
+                        fallback={labels.page.notDeclared}
+                      />
                     </dd>
                   </div>
                   <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1">
@@ -435,7 +458,13 @@ export function BacktestReportView({
           </section>
         ) : null}
         <details
-          className="relative min-w-0 shrink-0 self-start"
+          className="col-start-2 row-start-1 min-w-0"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && event.currentTarget.open) {
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector('summary')?.focus();
+            }
+          }}
           data-testid="backtest-report-selector-disclosure"
         >
           <summary className="app-button-secondary flex min-h-9 cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--app-focus-ring)] [&::-webkit-details-marker]:hidden">
@@ -445,7 +474,7 @@ export function BacktestReportView({
             </span>
             <ChevronDown aria-hidden="true" className="size-3.5" />
           </summary>
-          <div className="mt-3 w-[min(900px,calc(100vw-3rem))] max-w-full border border-[var(--app-divider)] bg-[var(--app-surface)] p-4 sm:absolute sm:right-0 sm:top-full sm:z-20 sm:max-w-none">
+          <div className="absolute right-0 top-full z-20 mt-2 w-[min(900px,100%)] max-h-[65dvh] overflow-y-auto border border-[var(--app-divider)] bg-[var(--app-surface)] p-3 sm:p-4">
             <ResultSelector
               results={results.data}
               selectedId={selectedId}

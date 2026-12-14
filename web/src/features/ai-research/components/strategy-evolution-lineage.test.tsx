@@ -118,9 +118,11 @@ describe('StrategyEvolutionLineage', () => {
     );
 
     expect(screen.getByTestId('strategy-evolution-lineage')).toBeTruthy();
-    expect(
-      screen.getByTestId('strategy-lineage-sliding-indicator'),
-    ).toBeTruthy();
+    expect(screen.getByRole('button', { pressed: true }).textContent).toContain(
+      'Volume confirmation filter',
+    );
+    expect(screen.getByText('+0.40')).toBeTruthy();
+    expect(screen.getByText('+7.0%')).toBeTruthy();
     expect(screen.getByText('Base momentum breakout')).toBeTruthy();
     expect(screen.getByText('Volume confirmation filter')).toBeTruthy();
     expect(screen.getByText('Adaptive holding period')).toBeTruthy();
@@ -132,6 +134,112 @@ describe('StrategyEvolutionLineage', () => {
     fireEvent.click(screen.getByText('Adaptive holding period'));
     expect(onSelect).toHaveBeenCalledWith('cand-3');
   });
+
+  it('keeps the selected branch and uses its declared parent, never the adjacent row or a different run', () => {
+    const parent = createMockCandidate('cand-1', 1, 3, 1, 0.08, 'Parent');
+    const sibling = createMockCandidate(
+      'sibling',
+      2,
+      3,
+      2,
+      0.1,
+      'Other branch',
+    );
+    const selected = createMockCandidate(
+      'selected',
+      2,
+      3,
+      1.5,
+      0.15,
+      'Selected branch',
+    );
+    const unrelated = {
+      ...createMockCandidate('other', 3, 3, 4, 0.32, 'Unrelated'),
+      run_id: 'other',
+    };
+    renderWithClient(
+      <StrategyEvolutionLineage
+        candidates={[parent, sibling, selected, unrelated]}
+        selectedCandidateId="selected"
+        onSelectCandidate={() => {}}
+      />,
+    );
+    const row = screen.getByRole('button', { pressed: true });
+    expect(row.textContent).toContain('Selected branch');
+    expect(row.textContent).toContain('+0.50');
+    expect(row.textContent).toContain('+7.0%');
+    expect(screen.queryByText('Unrelated')).toBeNull();
+  });
+
+  it('never substitutes another run for a lone candidate or shows metrics with a mismatched report identity', () => {
+    const selected = {
+      ...createMockCandidate('solo', 1, 1, 9, 0.5, 'Solo'),
+      candidate_result_id: 8,
+      run_id: 'only',
+    };
+    renderWithClient(
+      <StrategyEvolutionLineage
+        candidates={[
+          createMockCandidate('cand-1', 1, 2, 1, 0.1, 'First'),
+          createMockCandidate('cand-2', 2, 2, 2, 0.2, 'Second'),
+          selected,
+        ]}
+        selectedCandidateId="solo"
+        onSelectCandidate={() => {}}
+      />,
+    );
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByRole('button', { pressed: true }).textContent).toContain(
+      'Solo',
+    );
+    expect(screen.queryByText('50.0%')).toBeNull();
+  });
+
+  it('preserves a linked parent from an earlier run and ignores a conflicting fingerprint', () => {
+    const prior = createMockCandidate('cand-1', 1, 2, 1, 0.05, 'Previous');
+    const current = {
+      ...createMockCandidate('cand-2', 2, 2, 1.5, 0.1, 'Continuation'),
+      run_id: 'continued',
+    };
+    const conflicting = createMockCandidate('bad', 2, 2, 2, 0.22, 'Conflict');
+    conflicting.comparison.iteration_lineage!.parent_formula_fingerprint =
+      'different';
+    conflicting.run_id = 'other';
+    renderWithClient(
+      <StrategyEvolutionLineage
+        candidates={[current, prior, conflicting]}
+        selectedCandidateId="cand-2"
+        onSelectCandidate={() => {}}
+      />,
+    );
+    expect(screen.getByText('Previous')).toBeTruthy();
+    expect(screen.getByText('+0.50')).toBeTruthy();
+    expect(screen.queryByText('Conflict')).toBeNull();
+  });
+
+  it.each([
+    [{ status: 'unavailable' }, /Unverified|未核验/],
+    [null, /Blocked|已阻断/],
+  ] as const)(
+    'keeps failed candidates distinct from withdrawn reports (%j)',
+    (invalidation, label) => {
+      const candidate: ShadowResearchCandidate = {
+        ...createMockCandidate('candidate', 1, 1, 1.5, 0.2, 'Failed run'),
+        status: 'failed_closed',
+        evidence_invalidation: invalidation,
+      };
+      renderWithClient(
+        <StrategyEvolutionLineage
+          candidates={[candidate]}
+          selectedCandidateId="candidate"
+          onSelectCandidate={() => {}}
+        />,
+      );
+      expect(screen.getByRole('button', { name: label })).toBeTruthy();
+      expect(screen.queryByText(/Withdrawn|已撤回/)).toBeNull();
+      expect(screen.queryByText('20.0%')).toBeNull();
+    },
+  );
 
   it('returns null gracefully when candidates array is empty', () => {
     const { container } = renderWithClient(
@@ -258,7 +366,7 @@ describe('StrategyEvolutionLineage', () => {
 
       // Withdrawn badge should appear
       expect(
-        screen.getByTestId('lineage-evidence-withdrawn-badge'),
+        screen.getByRole('button', { name: /Withdrawn|已撤回/ }),
       ).toBeTruthy();
 
       // No fake queued beacon should appear
@@ -419,7 +527,7 @@ describe('StrategyEvolutionLineage', () => {
       expect(screen.getByTestId('strategy-lineage-queued-beacon')).toBeTruthy();
       expect(
         screen.getByText(
-          /DeepSeek V4.1 Flash 待命中|DeepSeek V4.1 Flash Scheduled/,
+          /DeepSeek V4.1 Flash 待运行|DeepSeek V4.1 Flash Scheduled/,
         ),
       ).toBeTruthy();
       expect(screen.getByText(/已排队|Queued/)).toBeTruthy();

@@ -54,7 +54,7 @@ export function AppShellToolbar({
 }: AppShellToolbarProps) {
   return (
     <header className="app-toolbar-shell relative z-[80] shrink-0 overflow-visible border-b border-[var(--app-divider)] bg-[var(--app-surface-raised)]">
-      <div className="flex h-12 items-center gap-3 px-3 sm:px-4">
+      <div className="flex h-12 items-center gap-3 px-3 max-[354px]:gap-1 max-[354px]:px-1 sm:px-4">
         <button
           type="button"
           className="app-button-secondary inline-flex h-8 w-8 items-center justify-center rounded-[var(--app-radius-control)] p-0 text-sm xl:hidden"

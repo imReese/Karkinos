@@ -850,6 +850,32 @@ test('AI research keeps candidates and saved evidence ahead of task drafts acros
     await expect(
       candidateInspector.getByLabel('Source report metrics'),
     ).toBeVisible();
+    const versions = page.getByTestId('strategy-evolution-lineage');
+    const rows = versions.getByRole('button');
+    await expect(rows).toHaveCount(status.candidates.length);
+    await expect(
+      versions.getByRole('button', { pressed: true }),
+    ).toHaveAccessibleName(
+      new RegExp(`#${selectedCandidate.candidate_result_id}\\b`),
+    );
+    expect(
+      await rows.evaluateAll((buttons) =>
+        buttons.every((button, index) => {
+          const rect = button.getBoundingClientRect();
+          const cells = Array.from(button.children, (cell) =>
+            cell.getBoundingClientRect(),
+          );
+          return (
+            rect.height >= 44 &&
+            button.scrollWidth <= button.clientWidth + 1 &&
+            (index === 0 ||
+              rect.top >= buttons[index - 1].getBoundingClientRect().bottom) &&
+            cells.every((cell, i) => i === 0 || cell.left >= cells[i - 1].right)
+          );
+        }),
+      ),
+      `candidate metrics and rows stay separate at ${viewport.width}px`,
+    ).toBe(true);
     for (const label of ['Total return', 'Sharpe', 'Max drawdown']) {
       await expect(
         candidateInspector

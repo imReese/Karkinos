@@ -198,79 +198,48 @@ export function EquityDrawdownChart({
   }
 
   return (
-    <section
-      data-backtest-report-section="equity-drawdown"
-      className="min-w-0 border-t border-[var(--app-divider)] pt-4"
-    >
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <div className="app-kicker app-type-overline">{labels.kicker}</div>
-          <h3 className="app-type-subsection-title mt-1 text-[var(--app-text)]">
+    <section data-backtest-report-section="equity-drawdown" className="min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-baseline gap-3">
+          <h3 className="app-type-section-title text-[var(--app-text)]">
             {labels.title}
           </h3>
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          {fillMarkers.length > 0 ? (
-            <div
-              data-testid="backtest-marker-filter-controls"
-              className="flex items-center gap-1 rounded-[var(--app-radius-control)] border border-[var(--app-border)] bg-[var(--app-surface-raised)] p-0.5 text-xs"
-            >
-              <button
-                type="button"
-                onClick={() => setMarkerFilter('all')}
-                className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                  markerFilter === 'all'
-                    ? 'bg-[var(--app-accent)] text-white'
-                    : 'text-[var(--app-text-secondary)] hover:text-[var(--app-text)]'
-                }`}
-              >
-                {locale === 'zh' ? '全部' : 'All'} ({fillMarkers.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setMarkerFilter('buy')}
-                className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                  markerFilter === 'buy'
-                    ? 'bg-[var(--app-chart-buy)] text-white'
-                    : 'text-[var(--app-text-secondary)] hover:text-[var(--app-text)]'
-                }`}
-              >
-                {locale === 'zh' ? '买入' : 'Buy'} ({buyCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setMarkerFilter('sell')}
-                className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                  markerFilter === 'sell'
-                    ? 'bg-[var(--app-chart-sell)] text-white'
-                    : 'text-[var(--app-text-secondary)] hover:text-[var(--app-text)]'
-                }`}
-              >
-                {locale === 'zh' ? '卖出' : 'Sell'} ({sellCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setMarkerFilter('none')}
-                className={`rounded px-2 py-0.5 font-medium transition-colors ${
-                  markerFilter === 'none'
-                    ? 'bg-[var(--app-surface)] text-[var(--app-text)] font-semibold'
-                    : 'text-[var(--app-text-secondary)] hover:text-[var(--app-text)]'
-                }`}
-              >
-                {locale === 'zh' ? '隐藏' : 'Hide'}
-              </button>
-            </div>
-          ) : null}
-          <div className="app-muted text-xs tabular-nums">
+          <span className="app-muted text-xs tabular-nums">
             {labels.points(data.length)}
-          </div>
+          </span>
         </div>
+        {fillMarkers.length > 0 ? (
+          <div
+            data-testid="backtest-marker-filter-controls"
+            className="flex max-w-full flex-wrap items-center gap-1 rounded-[var(--app-radius-control)] border border-[var(--app-border)] bg-[var(--app-surface-raised)] p-0.5 text-xs"
+          >
+            {(
+              [
+                ['all', locale === 'zh' ? '全部' : 'All', fillMarkers.length],
+                ['buy', locale === 'zh' ? '买入' : 'Buy', buyCount],
+                ['sell', locale === 'zh' ? '卖出' : 'Sell', sellCount],
+                ['none', locale === 'zh' ? '隐藏' : 'Hide', null],
+              ] as const
+            ).map(([filter, label, count]) => (
+              <button
+                type="button"
+                key={filter}
+                aria-pressed={markerFilter === filter}
+                onClick={() => setMarkerFilter(filter)}
+                className="rounded px-1.5 py-1 font-medium tabular-nums text-[var(--app-text-secondary)] transition-colors hover:text-[var(--app-text)] aria-pressed:bg-[color-mix(in_srgb,var(--app-accent)_14%,transparent)] aria-pressed:text-[var(--app-accent)] sm:px-2"
+              >
+                {label}
+                {count !== null ? ` (${count})` : ''}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </div>
 
-      <div className="mt-5 grid gap-4">
+      <div className="mt-3 grid gap-2">
         <ResponsiveChartFrame
-          ariaLabel={`${labels.title}. ${labels.points(data.length)}. ${labels.markersCount(fillMarkers.length)}.`}
-          className="h-[320px] border-y border-[var(--app-divider)] bg-transparent"
+          ariaLabel={`${labels.title}. ${labels.points(data.length)}. ${labels.markersCount(visibleMarkers.length)}.`}
+          className="h-[240px] sm:h-[320px] border-y border-[var(--app-divider)] bg-transparent"
           testId="backtest-equity-chart-frame"
         >
           {({ height, width }) => (
@@ -325,7 +294,7 @@ export function EquityDrawdownChart({
                 stroke="var(--app-chart-label)"
                 fontSize={11}
               />
-              <Tooltip content={<EquityTooltip markers={fillMarkers} />} />
+              <Tooltip content={<EquityTooltip markers={visibleMarkers} />} />
               {visibleMarkers.map((marker, index) => (
                 <ReferenceDot
                   fill={
@@ -362,54 +331,6 @@ export function EquityDrawdownChart({
             </AreaChart>
           )}
         </ResponsiveChartFrame>
-
-        {fillMarkers.length > 0 ? (
-          <div className="border-t border-[var(--app-divider)] pt-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="app-kicker app-type-overline">
-                  {labels.markersKicker}
-                </div>
-                <div className="mt-1 text-sm font-semibold text-[var(--app-text)]">
-                  {labels.markersTitle}
-                </div>
-              </div>
-              <div className="app-muted text-xs tabular-nums">
-                {labels.markersCount(fillMarkers.length)}
-              </div>
-            </div>
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              {visibleMarkers.slice(0, 6).map((marker, index) => (
-                <div
-                  className="min-w-0 border-l border-[var(--app-divider)] py-1 pl-3 text-xs"
-                  key={`${marker.fill_id ?? marker.order_id ?? marker.symbol}-${index}-summary`}
-                >
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                    <span
-                      className={`font-semibold ${
-                        marker.side === 'buy'
-                          ? 'text-[var(--app-chart-buy)]'
-                          : 'text-[var(--app-chart-sell)]'
-                      }`}
-                    >
-                      {marker.sideLabel} · {marker.symbol}
-                    </span>
-                    <span className="tabular-nums text-[var(--app-text)]">
-                      {formatPrice(marker.fill_price)}
-                    </span>
-                  </div>
-                  <div className="app-muted mt-1 flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
-                    <span>{formatTimestamp(marker.timestamp ?? '')}</span>
-                    <span>
-                      {labels.markerQuantity}{' '}
-                      {formatQuantity(marker.fill_quantity)}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
 
         <ResponsiveChartFrame
           ariaLabel={`${labels.drawdown}. ${labels.points(data.length)}.`}
@@ -461,7 +382,7 @@ export function EquityDrawdownChart({
                 tickFormatter={(value: number) => formatPercent(value)}
                 tickLine={false}
                 axisLine={false}
-                width={56}
+                width={72}
                 stroke="var(--app-chart-label)"
                 fontSize={11}
               />
@@ -478,6 +399,54 @@ export function EquityDrawdownChart({
             </AreaChart>
           )}
         </ResponsiveChartFrame>
+
+        {visibleMarkers.length > 0 ? (
+          <div className="border-t border-[var(--app-divider)] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="app-kicker app-type-overline">
+                  {labels.markersKicker}
+                </div>
+                <div className="mt-1 text-sm font-semibold text-[var(--app-text)]">
+                  {labels.markersTitle}
+                </div>
+              </div>
+              <div className="app-muted text-xs tabular-nums">
+                {labels.markersCount(visibleMarkers.length)}
+              </div>
+            </div>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {visibleMarkers.slice(0, 6).map((marker, index) => (
+                <div
+                  className="min-w-0 border-l border-[var(--app-divider)] py-1 pl-3 text-xs"
+                  key={`${marker.fill_id ?? marker.order_id ?? marker.symbol}-${index}-summary`}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={`font-semibold ${
+                        marker.side === 'buy'
+                          ? 'text-[var(--app-chart-buy)]'
+                          : 'text-[var(--app-chart-sell)]'
+                      }`}
+                    >
+                      {marker.sideLabel} · {marker.symbol}
+                    </span>
+                    <span className="tabular-nums text-[var(--app-text)]">
+                      {formatPrice(marker.fill_price)}
+                    </span>
+                  </div>
+                  <div className="app-muted mt-1 flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+                    <span>{formatTimestamp(marker.timestamp ?? '')}</span>
+                    <span>
+                      {labels.markerQuantity}{' '}
+                      {formatQuantity(marker.fill_quantity)}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
     </section>
   );

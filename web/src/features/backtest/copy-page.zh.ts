@@ -44,6 +44,7 @@ export const backtestPageZh = {
   initialCash: '初始现金',
   strategy: '策略',
   strategyNames: {
+    ai_formula_research: 'AI 公式研究',
     dual_ma: '双均线策略',
     monthly_rebalance: '月度再平衡',
     bollinger: '布林带均值回归',

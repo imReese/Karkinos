@@ -188,12 +188,22 @@ test('allows filtering markers by side or hiding them', () => {
   // Click "买入 (1)"
   const buyBtn = screen.getByRole('button', { name: /买入/ });
   fireEvent.click(buyBtn);
+  expect(
+    screen
+      .getByTestId('backtest-equity-chart-frame')
+      .getAttribute('aria-label'),
+  ).toContain('1 个点位');
   expect(screen.getByText('买入 · SYN001')).toBeTruthy();
   expect(screen.queryByText('卖出 · SYN001')).toBeNull();
 
   // Click "隐藏"
   const hideBtn = screen.getByRole('button', { name: /隐藏/ });
   fireEvent.click(hideBtn);
+  expect(
+    screen
+      .getByTestId('backtest-equity-chart-frame')
+      .getAttribute('aria-label'),
+  ).toContain('0 个点位');
   expect(screen.queryByText('买入 · SYN001')).toBeNull();
   expect(screen.queryByText('卖出 · SYN001')).toBeNull();
 });
