@@ -12,6 +12,9 @@ from typing import Any
 from data.dataset.reader import daily_bar_dataset_read_scope
 from server.contracts.content_identity import content_fingerprint
 from server.services.automation.automation_control import AutomationControlService
+from server.services.decision.daily_decision_evidence_composition import (
+    prepare_stock_valuation,
+)
 from server.services.decision.daily_decision_evidence_contracts import (
     DAILY_CANDIDATE_BACKGROUND_ATTEMPT_RUN_TYPE,
     DAILY_CANDIDATE_BACKGROUND_SCHEDULE_SCHEMA_VERSION,
@@ -332,6 +335,15 @@ async def _preview_morning_supplement(
                 ),
             }
         decision, plan = await plan_reader(state)
+        if decision.get("decision_date") == run_date and not window_blockers():
+            decision, plan = await prepare_stock_valuation(
+                state,
+                decision=decision,
+                plan=plan,
+                plan_reader=plan_reader,
+                freezer=freezer,
+                capture_scope=run_id,
+            )
         blockers = current_blockers(decision, plan)
         if blockers:
             return {"status": "blocked", "blockers": blockers}

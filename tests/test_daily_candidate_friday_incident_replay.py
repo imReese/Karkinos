@@ -905,6 +905,7 @@ def _setup_environment(
         "set_clock": set_clock,
         "current_clock": current_clock,
         "quote_price_overrides": quote_price_overrides,
+        "offline_quote_refresher": offline_quote_refresher,
     }
 
 
@@ -981,6 +982,121 @@ def test_friday_pre_recovery_blocks_candidate_publication_and_decision_surface(
         )
 
     asyncio.run(_run_http(env["app"], verify_routes))
+
+
+@pytest.fixture
+def stale_stock_valuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    env = _setup_environment(
+        tmp_path,
+        monkeypatch,
+        produces_signals=True,
+        target_now=_PRE_WINDOW_RECOVERY_SH,
+        quote_timestamp=f"{_MARKET_DATE}T15:00:00+08:00",
+        with_unresolved_incident=False,
+    )
+    db = env["db"]
+    env["set_clock"](_IN_WINDOW_SH)
+    snapshot = db.publish_current_valuation_snapshot_sync(now=_IN_WINDOW_SH)
+    assert snapshot["status"] == "degraded"
+    return env
+
+
+def test_decision_refreshes_stale_stock_holdings_before_selecting_buys(
+    stale_stock_valuation,
+) -> None:
+    env = stale_stock_valuation
+    db = env["db"]
+
+    asyncio.run(
+        run_claimed_background_attempt(
+            db=db,
+            service=env["service"],
+            schedule=project_daily_candidate_background_schedule(
+                db=db, now=_IN_WINDOW_SH
+            ),
+            clock=env["current_clock"],
+        )
+    )
+
+    attempt = db.get_automation_run_sync(
+        f"automation:daily-candidate-background-attempt:{_DECISION_DATE}"
+    )
+    result = json.loads(attempt["payload_json"])
+    assert result["result_status"] == "paper_shadow_completed"
+    scan = json.loads(
+        db.get_automation_run_sync(result["promoted_strategy_scan_run_id"])[
+            "payload_json"
+        ]
+    )
+    assert scan["status"] == "completed"
+    selected = scan["selected_signals"]
+    assert {row["direction"] for row in selected} == {"buy", "sell"}
+    (refresh,) = db.list_quote_fetch_runs(
+        trigger="daily_candidate_holding_quote_refresh"
+    )
+    assert json.loads(refresh["metadata_json"])["requested_symbols"] == ["600001"]
+    (freeze,) = db.list_quote_fetch_runs(trigger="daily_candidate_signal_quote_freeze")
+    assert freeze["status"] == "success"
+    assert set(json.loads(freeze["metadata_json"])["requested_symbols"]) == {
+        row["symbol"] for row in selected
+    }
+    orders = db.list_oms_orders_sync()
+    assert orders and all(order["source"] == "paper_shadow_daily" for order in orders)
+    assert result["broker_submission_enabled"] is False
+
+
+@pytest.mark.parametrize("failure", ["provider_timeout", "ledger_change"])
+def test_holding_refresh_failure_stops_before_signal_freeze(
+    stale_stock_valuation, failure
+):
+    env = stale_stock_valuation
+    db = env["db"]
+
+    async def refresh(state, symbol, asset_type, *, fetch_run_id):
+        if failure == "provider_timeout":
+            raise TimeoutError("quote unavailable")
+        db.insert_ledger_entry_sync(
+            entry_type="cash_deposit",
+            timestamp=_IN_WINDOW_SH.isoformat(),
+            amount=100.0,
+            asset_class="cash",
+            source_ref="deposit-during-refresh",
+        )
+        return await env["offline_quote_refresher"](
+            state, symbol, asset_type, fetch_run_id=fetch_run_id
+        )
+
+    service = build_daily_decision_evidence_automation_service(
+        env["state"],
+        plan_reader=current_decision_and_trading_plan,
+        risk_runner=run_batch_pre_trade_risk_for_state,
+        quote_refresher=refresh,
+    )
+    reason = (
+        "daily_candidate_holding_quote_refresh_failed"
+        if failure == "provider_timeout"
+        else "daily_candidate_holding_valuation_unavailable"
+    )
+    with pytest.raises(RuntimeError, match=reason):
+        asyncio.run(
+            run_claimed_background_attempt(
+                db=db,
+                service=service,
+                schedule=project_daily_candidate_background_schedule(
+                    db=db, now=_IN_WINDOW_SH
+                ),
+                clock=env["current_clock"],
+            )
+        )
+    attempt = db.get_automation_run_sync(
+        f"automation:daily-candidate-background-attempt:{_DECISION_DATE}"
+    )
+    assert attempt["status"] == "failed_closed"
+    assert db.list_quote_fetch_runs(trigger="daily_candidate_signal_quote_freeze") == []
+    assert db.get_action_tasks_sync() == []
+    assert db.list_orders_sync() == []
 
 
 def test_friday_post_recovery_in_window_replays_to_manual_tickets_and_decision_page(

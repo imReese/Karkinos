@@ -344,7 +344,6 @@ async def run_daily_decision_evidence_automation_loop(
         adapter is not None for adapter in adapters
     ):
         raise ValueError("daily decision evidence adapters must be supplied together")
-    service: DailyDecisionEvidenceAutomationService | None = None
     current_time = clock or (lambda: datetime.now(timezone.utc))
     schedule_state = getattr(state, "daily_candidate_schedule_state", None)
     if not isinstance(schedule_state, dict):
@@ -422,20 +421,19 @@ async def run_daily_decision_evidence_automation_loop(
                     "Daily candidate decision window open for %s; claiming background attempt",
                     schedule["run_date"],
                 )
-                if service is None:
-                    if plan_reader is None:
-                        # Backward-compatible seam for tests that replace the
-                        # factory entirely.
-                        service = build_daily_decision_evidence_automation_service(  # type: ignore[call-arg]
-                            state
-                        )
-                    else:
-                        service = build_daily_decision_evidence_automation_service(
-                            state,
-                            plan_reader=plan_reader,
-                            risk_runner=risk_runner,  # type: ignore[arg-type]
-                            quote_refresher=quote_refresher,  # type: ignore[arg-type]
-                        )
+                # The initial portfolio read and scan cache belong to one
+                # decision attempt, even when the monitor runs across days.
+                if plan_reader is None:
+                    service = build_daily_decision_evidence_automation_service(  # type: ignore[call-arg]
+                        state
+                    )
+                else:
+                    service = build_daily_decision_evidence_automation_service(
+                        state,
+                        plan_reader=plan_reader,
+                        risk_runner=risk_runner,  # type: ignore[arg-type]
+                        quote_refresher=quote_refresher,  # type: ignore[arg-type]
+                    )
                 schedule_state["latest_attempt_claimed_at"] = now_dt.isoformat()
                 await asyncio.wait_for(
                     _run_claimed_background_attempt(

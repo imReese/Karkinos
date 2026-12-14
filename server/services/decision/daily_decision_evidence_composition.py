@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
 from data.dataset.reader import daily_bar_dataset_read_scope
 from server.contracts.content_identity import content_fingerprint
 from server.projections.portfolio_read_snapshot import PortfolioReadSnapshotRejected
+from server.services.account.valuation_snapshot import (
+    is_asset_class_valuation_healthy,
+    valuation_lane_status,
+)
 from server.services.automation.automation_control import AutomationControlService
 from server.services.decision.daily_decision_evidence_contracts import (
     QuoteRefresher,
@@ -25,6 +29,11 @@ from server.services.decision.daily_decision_evidence_values import (
     object_list,
 )
 
+if TYPE_CHECKING:
+    from server.services.strategy_scan.daily_candidate_quote_freeze import (
+        DailyCandidateQuoteFreezeService,
+    )
+
 _MARKET_REVISION_CONFLICT = (
     "persisted market facts changed while building the read snapshot"
 )
@@ -38,6 +47,53 @@ def _is_initial_market_revision_conflict(exc: Exception) -> bool:
         and exc.status_code == 503
         and exc.detail == _MARKET_REVISION_CONFLICT
     )
+
+
+async def prepare_stock_valuation(
+    state: Any,
+    *,
+    decision: dict[str, Any],
+    plan: dict[str, Any],
+    plan_reader: StatePlanReader,
+    freezer: DailyCandidateQuoteFreezeService,
+    capture_scope: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Establish usable stock equity before the first selection is fingerprinted."""
+    portfolio = object_dict(object_dict(decision.get("summary")).get("portfolio"))
+    decision_date = decision.get("decision_date")
+    if (
+        not decision_date
+        or decision_date != plan.get("plan_date")
+        or portfolio.get("fact_authority") != "persisted_valuation_snapshot"
+        or not portfolio.get("valuation_snapshot_id")
+        or not portfolio.get("ledger_fingerprint")
+        or valuation_lane_status(portfolio, "stock") not in {"missing", "degraded"}
+    ):
+        return decision, plan
+
+    refresh = await freezer.refresh_holdings(
+        decision_date=decision_date,
+        snapshot_id=portfolio["valuation_snapshot_id"],
+        capture_scope=capture_scope,
+    )
+    if refresh["status"] == "not_required":
+        return decision, plan
+    if refresh["status"] != "complete":
+        raise RuntimeError("daily_candidate_holding_quote_refresh_failed")
+
+    # A completed fetch alone cannot establish account equity. Reopen the
+    # published portfolio against the same ledger before preparing any signals.
+    decision, plan = await plan_reader(state)
+    updated = object_dict(object_dict(decision.get("summary")).get("portfolio"))
+    if (
+        decision.get("decision_date") != decision_date
+        or plan.get("plan_date") != decision_date
+        or updated.get("fact_authority") != "persisted_valuation_snapshot"
+        or updated.get("ledger_fingerprint") != portfolio.get("ledger_fingerprint")
+        or not is_asset_class_valuation_healthy(updated, "stock")
+    ):
+        raise RuntimeError("daily_candidate_holding_valuation_unavailable")
+    return decision, plan
 
 
 def build_daily_decision_evidence_automation_service(
@@ -86,7 +142,15 @@ def build_daily_decision_evidence_automation_service(
                 raise
             # All later reads may follow scan, quote, action, or risk writes. Only
             # failure of this first raw read can safely restart the whole cycle.
-            initial_read_pending = False
+            if initial_read_pending:
+                initial_read_pending = False
+                decision, trading_plan = await prepare_stock_valuation(
+                    state,
+                    decision=decision,
+                    plan=trading_plan,
+                    plan_reader=plan_reader,
+                    freezer=quote_freezer,
+                )
             decision_date = str(decision.get("decision_date") or "")
             plan_date = str(trading_plan.get("plan_date") or "")
             if decision_date and decision_date == plan_date:

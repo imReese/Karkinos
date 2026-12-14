@@ -1,4 +1,4 @@
-"""Audited decision-window quote refresh for selected stock signals."""
+"""Audited decision-window quotes for portfolio valuation and signal selection."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from core.types import AssetClass
 from data.source_policy import MarketDataUseCase
 from data.source_routing import preferred_legacy_provider
 from server.ai_runtime.contracts import content_fingerprint
+from server.services.account.valuation_snapshot import valuation_snapshot_from_row
 
 DAILY_CANDIDATE_QUOTE_FREEZE_SCHEMA_VERSION = "karkinos.daily_candidate_quote_freeze.v1"
 _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
@@ -18,7 +19,7 @@ QuoteRefresher = Callable[..., Awaitable[Any]]
 
 
 class DailyCandidateQuoteFreezeService:
-    """Refresh only selected buy symbols and persist an exact fetch-run audit."""
+    """Publish each scoped stock refresh as its own audited quote batch."""
 
     def __init__(
         self,
@@ -32,6 +33,32 @@ class DailyCandidateQuoteFreezeService:
         self._state = state
         self._quote_refresher = quote_refresher
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+    async def refresh_holdings(
+        self, *, decision_date: str, snapshot_id: str, capture_scope: str | None = None
+    ) -> dict[str, Any]:
+        """Refresh only stale or missing stocks from the published holding scope."""
+        row = self._db.get_valuation_snapshot_sync(snapshot_id)
+        if row is None:
+            raise ValueError("holding_valuation_snapshot_missing")
+        snapshot = valuation_snapshot_from_row(row)
+        symbols = sorted(
+            quote["symbol"]
+            for quote in snapshot["quotes"]
+            if quote.get("asset_type") == "stock"
+            and quote.get("quote_status") in {"stale", "missing"}
+        )
+        if not symbols:
+            return {"status": "not_required", "blockers": []}
+        return await self._refresh(
+            {
+                "decision_date": decision_date,
+                "source_valuation_snapshot_id": snapshot_id,
+                "symbols": symbols,
+                "capture_scope": capture_scope,
+            },
+            trigger="daily_candidate_holding_quote_refresh",
+        )
 
     async def run_once(
         self, prepared_scan: Mapping[str, Any], *, capture_scope: str | None = None
@@ -80,8 +107,17 @@ class DailyCandidateQuoteFreezeService:
                 "quote_results": [],
             }
 
-        run_fingerprint = content_fingerprint(base)
-        run_id = f"daily_candidate_quote_freeze:{decision_date}:{run_fingerprint[:16]}"
+        return await self._refresh(base, trigger="daily_candidate_signal_quote_freeze")
+
+    async def _refresh(self, base: dict[str, Any], *, trigger: str) -> dict[str, Any]:
+        decision_date = base["decision_date"]
+        symbols = base["symbols"]
+        prefix = (
+            "daily_candidate_quote_freeze"
+            if trigger == "daily_candidate_signal_quote_freeze"
+            else trigger
+        )
+        run_id = f"{prefix}:{decision_date}:{content_fingerprint(base)[:16]}"
         existing = self._db.get_quote_fetch_run(run_id)
         if existing is not None and str(existing.get("status") or "") == "success":
             verification = self._verify_persisted_quotes(
@@ -105,7 +141,7 @@ class DailyCandidateQuoteFreezeService:
             self._db.create_quote_fetch_run(
                 run_id=run_id,
                 started_at=started_at,
-                trigger="daily_candidate_signal_quote_freeze",
+                trigger=trigger,
                 provider=preferred_legacy_provider(
                     runtime_config,
                     MarketDataUseCase.REALTIME_QUOTES,
