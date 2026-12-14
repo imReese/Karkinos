@@ -575,11 +575,12 @@ def test_daily_report_http_exposes_research_feedback_without_authority(
     monkeypatch.setattr(
         "server.dependencies.get_app_state", lambda: SimpleNamespace(db=db)
     )
-    monkeypatch.setattr(
-        daily_decision_report,
-        "get_daily_decision_report",
-        lambda _db, _date: report,
-    )
+
+    def read_report(_db, _date, *, blocked_limit, blocked_offset):
+        assert (blocked_limit, blocked_offset) == (None, 0)
+        return report
+
+    monkeypatch.setattr(daily_decision_report, "get_daily_decision_report", read_report)
     app = FastAPI()
     app.include_router(decision_routes.create_router())
 
@@ -623,11 +624,12 @@ def test_daily_report_detail_route_attaches_outcomes(
     monkeypatch.setattr(
         "server.dependencies.get_app_state", lambda: SimpleNamespace(db=db)
     )
-    monkeypatch.setattr(
-        daily_decision_report,
-        "get_daily_decision_report",
-        lambda _db, _date: _formal_report(anchor),
-    )
+
+    def read_report(_db, _date, *, blocked_limit, blocked_offset):
+        assert (blocked_limit, blocked_offset) == (25, 50)
+        return _formal_report(anchor)
+
+    monkeypatch.setattr(daily_decision_report, "get_daily_decision_report", read_report)
     endpoint = next(
         route.endpoint
         for route in decision_routes.create_router().routes
@@ -635,7 +637,7 @@ def test_daily_report_detail_route_attaches_outcomes(
         and route.path == "/api/decision/daily-reports/{report_date}"
     )
 
-    result = asyncio.run(endpoint("2026-09-23"))
+    result = asyncio.run(endpoint("2026-09-23", blocked_limit=25, blocked_offset=50))
 
     assert result["report_date"] == "2026-09-23"
     assert (
