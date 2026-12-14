@@ -412,6 +412,18 @@ test('shows managed daily-bar quality, revision rounds, and attempt budget in ma
   const { fetchMock } = renderMarketPage({
     dailyCollection: [
       {
+        job_id: 'budget-deferred',
+        trade_date: '2026-06-16',
+        instrument: { symbol: '000002', instrument_type: 'stock' },
+        observation_round: 'post_close.next_session.2026-06-18',
+        job_status: 'queued',
+        attempt: 1,
+        error: 'market_daily_provider_call_budget_exhausted',
+        quality_read_status: 'not_recorded',
+        quality_attribution_status: 'not_checked',
+        quality: null,
+      },
+      {
         job_id: 'baseline-job',
         trade_date: '2026-06-16',
         instrument: { symbol: '600519', instrument_type: 'stock' },
@@ -516,6 +528,13 @@ test('shows managed daily-bar quality, revision rounds, and attempt budget in ma
   ).toBeTruthy();
   expect(within(panel).getByText(/Evidence attribution mismatch/)).toBeTruthy();
   expect(within(panel).getByText(/Used 2\/100 · Remaining 98/)).toBeTruthy();
+  expect(
+    within(panel).getByText(/Job: Queued · Quality: Not established/),
+  ).toBeTruthy();
+  expect(
+    within(panel).getByText(/scheduler will retry this job automatically/),
+  ).toBeTruthy();
+  expect(within(panel).queryByText(/^Error:/)).toBeNull();
   expect(within(panel).getByText('tushare.daily')).toBeTruthy();
   expect(within(panel).getByText(/210 \/ 4,000/)).toBeTruthy();
   expect(within(panel).getByText('Failed 3')).toBeTruthy();

@@ -446,8 +446,12 @@ function DailyResearchCollectionPanel({
                 </div>
                 <div className="mt-1 text-[var(--app-text-secondary)]">
                   {zh ? '任务：' : 'Job: '}
-                  {formatPublicStatus(run.job_status, locale)} ·{' '}
-                  {zh ? '质量：' : 'Quality: '}
+                  {run.job_status === 'queued'
+                    ? zh
+                      ? '已排队'
+                      : 'Queued'
+                    : formatPublicStatus(run.job_status, locale)}{' '}
+                  · {zh ? '质量：' : 'Quality: '}
                   {collectionQualityLabel(run, zh)}
                   {run.quality_attribution_status === 'verified' &&
                   run.quality?.provider
@@ -461,7 +465,14 @@ function DailyResearchCollectionPanel({
                     {formatTimestamp(run.quality.checked_at)}
                   </div>
                 ) : null}
-                {run.error ? (
+                {run.job_status === 'queued' &&
+                run.error === 'market_daily_provider_call_budget_exhausted' ? (
+                  <p className="app-muted mt-1">
+                    {zh
+                      ? '采集预算暂时用尽，任务将按调度自动重试。'
+                      : 'Collection budget exhausted. The scheduler will retry this job automatically.'}
+                  </p>
+                ) : run.error ? (
                   <div className="mt-1 break-words text-[var(--app-warning-text)]">
                     {zh ? '错误：' : 'Error: '}
                     {formatPublicCode(run.error, locale)}
