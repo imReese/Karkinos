@@ -12,6 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from analytics.paper_performance import evaluate_paper_health, paper_book_performance
+from analytics.paper_reviews import paper_review_progress
 from server.persistence.automation_runs import require_observation_automation_policy
 from server.persistence.connection import connect_sqlite
 
@@ -334,4 +335,5 @@ class ResearchPaperBooksRepository:
         result["health"] = evaluate_paper_health(
             result["performance"], result["policy"].get("health_policy")
         )
+        result["review_progress"] = paper_review_progress(result)
         return result

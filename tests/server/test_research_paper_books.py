@@ -958,6 +958,7 @@ def test_paper_scheduling_disable_during_replay_fences_the_commit(
 
     monkeypatch.setattr(paper_service, "replay_paper_book", replay_and_disable)
     assert automation.run_research_observation_automation_once(books.observations) == []
+    assert books.get(observation["id"]) == first
     assert client.get(path).json() == first
     assert (
         client.get(f"/api/research-observations/{observation['id']}").json()[
