@@ -379,3 +379,39 @@ def test_full_manual_book_reports_the_slot_limit_without_spending_exit_cash(mixe
     assert blocked == [
         {"symbol": "600099", "strategy_id": HUMAN, "reason": "position_limit"}
     ]
+
+
+@pytest.mark.trading_safety
+@pytest.mark.parametrize("equity", [10_010, 10_500, 16_900, 16_900.296047545184])
+def test_partial_lot_survives_the_persisted_weight_round_trip(mixed, equity):
+    from server.services.portfolio.allocation import allocate_action_tasks
+
+    inputs, _ = mixed
+    selected, blocked = account_eligible_signals(
+        [_signal(HUMAN, "600001")],
+        portfolio={**_portfolio(cash=2000), "total_equity": equity},
+        **inputs,
+    )
+    assert not blocked
+    (signal,) = selected
+    assert signal["allocation_quantity"] == 100
+    task = {
+        "symbol": signal["symbol"],
+        "direction": "buy",
+        "asset_class": "stock",
+        "target_weight": float(signal["target_weight"]),
+        "reserved_buy_quantity": signal["allocation_quantity"],
+    }
+
+    def quantity(price):
+        (allocation,) = allocate_action_tasks(
+            [task],
+            portfolio=SimpleNamespace(cash=2000, total_equity=equity, positions={}),
+            quotes={"600001": {"price": price}},
+            config=inputs["config"],
+        )
+        return allocation["allocation_quantity"]
+
+    assert quantity(10) == 100
+    assert quantity(10.01) == 0
+    assert quantity(9.99) == 100

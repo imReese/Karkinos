@@ -1484,6 +1484,36 @@ def _action_projection(
     return projected
 
 
+# The read side must distinguish a valid exclusion from corrupt evidence.
+# Keep the original price code for already persisted scans.
+_BUY_EXCLUSIONS = frozenset(
+    {
+        "board_permission_unknown",
+        "board_permission_disabled",
+        "unsupported_trade_unit",
+        "cash_evidence_missing",
+        "insufficient_cash_for_one_lot",
+        "frozen_price_invalid",
+        "position_limit",
+        "position_value_evidence_missing",
+        "account_exit_signal_conflict",
+        "frozen_price_or_target_invalid",
+        "already_held",
+        "cash_or_lot_constraint",
+        "cost_quote_unavailable",
+        "round_trip_cost_exceeds_limit",
+        "instrument_or_price_unavailable",
+        "frozen_entry_board_policy",
+        "deployment_entry_board_permissions_not_current",
+        "deployment_entry_board_permissions_missing:beijing",
+        "deployment_entry_board_permissions_missing:chinext",
+        "deployment_entry_board_permissions_missing:beijing,chinext",
+        "reviewed_fee_schedule_action_date_not_covered",
+        "current_portfolio_exceeds_publication_risk_bounds",
+    }
+)
+
+
 def _scan_semantic_blockers(payload: Mapping[str, Any]) -> list[str]:
     status = str(payload.get("status") or "")
     blockers = _strings(payload.get("blockers"))
@@ -1533,15 +1563,7 @@ def _scan_semantic_blockers(payload: Mapping[str, Any]) -> list[str]:
         violations.append("promoted_strategy_scan_raw_signal_count_mismatch")
     if any(
         not str(item.get("symbol") or "")
-        or str(item.get("reason") or "")
-        not in {
-            "board_permission_unknown",
-            "board_permission_disabled",
-            "unsupported_trade_unit",
-            "cash_evidence_missing",
-            "insufficient_cash_for_one_lot",
-            "frozen_price_invalid",
-        }
+        or str(item.get("reason") or "") not in _BUY_EXCLUSIONS
         for item in blocked_buys
     ):
         violations.append("promoted_strategy_scan_account_blocked_buy_invalid")

@@ -1989,3 +1989,97 @@ def test_full_market_truth_incomplete_allows_held_stock_exit_while_blocking_buys
     )
     assert blocked_result["action_tasks"] == []
     assert blocked_result["selected_signal_count"] == 0
+
+
+@pytest.mark.trading_safety
+def test_repriced_actions_cannot_expand_frozen_buys_or_skip_cost_check(tmp_path):
+    from server.services.decision.decision_action_application import (
+        allocate_decision_actions,
+        read_action_tasks,
+    )
+
+    db, scanner, _ = _service(tmp_path, produces_signals=True)
+    portfolio = {
+        "total_equity": 15992,
+        "cash": 15992,
+        "fact_authority": "persisted_valuation_snapshot",
+        "valuation_status": "complete",
+        "valuation_snapshot_id": _valuation_id(db),
+        "symbols": [],
+        "instrument_types": {},
+    }
+    scan = scanner.run_once(decision_date="2026-08-24", portfolio_summary=portfolio)
+    assert scan["status"] == "completed"
+    signals = scan["selected_signals"]
+    assert [s["allocation_quantity"] for s in signals] == [100] * 4
+    actions = read_action_tasks(db, decision_date="2026-08-24")
+    assert [a["reserved_buy_quantity"] for a in actions] == [100] * 4
+    state = SimpleNamespace(db=db, config=scanner._config)
+    book = SimpleNamespace(cash=15992, total_equity=15992, positions={})
+
+    def plan(px):
+        return allocate_decision_actions(
+            state,
+            {
+                "portfolio": book,
+                "authority": "persisted_valuation_snapshot",
+                "candidate_quotes": {s["symbol"]: {"price": px} for s in signals},
+            },
+            actions,
+        )
+
+    # At 19.98 two lots fit the target weight, but only one was reserved.
+    repriced = plan(19.98)
+    assert [a["allocation_quantity"] for a in repriced] == [100] * 4
+    assert all(
+        a["allocation_status"] == "allocated_reservation_capped"
+        and a["allocation_evidence"]["reserved_buy_quantity"] == 100
+        for a in repriced
+    )
+    assert all(a["allocation_quantity"] == 0 for a in plan(40))
+    costly = plan(1.44)
+    assert all(
+        a["allocation_quantity"] == 0
+        and a["allocation_status"] == "round_trip_cost_exceeds_limit"
+        for a in costly
+    )
+    with sqlite3.connect(db.path) as connection:
+        connection.execute(
+            "UPDATE automation_runs SET payload_json='{}' WHERE run_id=?",
+            (scan["run_id"],),
+        )
+    actions = read_action_tasks(db, decision_date="2026-08-24")
+    assert all(
+        a["allocation_quantity"] == 0
+        and a["allocation_status"] == "scan_reservation_unavailable"
+        for a in plan(19.98)
+    )
+
+
+@pytest.mark.trading_safety
+@pytest.mark.parametrize("full", [False, True])
+def test_book_exclusions_reopen_without_inventing_normal_no_signal(tmp_path, full):
+    db, scanner, symbols = _service(tmp_path, produces_signals=True)
+    held = symbols[1:5] if full else []
+    if not full:
+        scanner._config.account_commission_rate = "0.02"
+    portfolio = {
+        "cash": 100_000 - len(held) * 2_000,
+        "total_equity": 100_000,
+        "valuation_snapshot_id": _valuation_id(db),
+        "fact_authority": "persisted_valuation_snapshot",
+        "valuation_status": "complete",
+        "symbols": held,
+        "instrument_types": {sym: "stock" for sym in held},
+        "stock_position_market_values": {sym: 2_000 for sym in held},
+    }
+    result = scanner.run_once(decision_date="2026-08-24", portfolio_summary=portfolio)
+    assert result["status"] == "completed_no_signal"
+    assert result["raw_signal_count"] > 0 and not result["action_tasks"]
+    stored = resolve_latest_verified_promoted_strategy_scan(
+        db, decision_date="2026-08-24"
+    )
+    assert stored["verified"] and not stored["normal_no_signal"]
+    assert {r["reason"] for r in stored["account_blocked_buys"]} == {
+        "position_limit" if full else "round_trip_cost_exceeds_limit"
+    }

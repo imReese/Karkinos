@@ -131,7 +131,52 @@ def read_action_tasks(
             continue
         seen.add(identity)
         deduplicated.append(row)
+    if effective_date:
+        _bind_scan_entry_limits(db, deduplicated, effective_date)
     return deduplicated
+
+
+def _bind_scan_entry_limits(
+    db: Any, tasks: list[dict[str, Any]], decision_date: str
+) -> None:
+    """Reopen the original reservation before either planning or risk sizing."""
+    from server.projections.account_action_recommendation import (
+        resolve_latest_verified_promoted_strategy_scan,
+    )
+    from server.services.research.strategy_promotion_pipeline import (
+        AI_SHADOW_STRATEGY_PREFIX,
+    )
+
+    entries = [
+        task
+        for task in tasks
+        if task.get("direction") == "buy"
+        and str(task.get("strategy_id") or "").startswith(AI_SHADOW_STRATEGY_PREFIX)
+    ]
+    if not entries:
+        return
+    scan = resolve_latest_verified_promoted_strategy_scan(
+        db, decision_date=decision_date
+    )
+    ids, signals = scan["action_task_ids"], scan["signals"]
+    by_id = {}
+    if (
+        scan["verified"]
+        and scan["status"] == "completed"
+        and len(ids) == len(signals) == len(set(ids))
+    ):
+        by_id = dict(zip(ids, signals, strict=True))
+    for task in entries:
+        signal = by_id.get(str(task.get("id")))
+        if not signal or any(
+            signal.get(k) != task.get(k) for k in ("strategy_id", "symbol", "direction")
+        ):
+            task["reserved_buy_quantity"] = 0
+        elif "allocation_quantity" in signal:
+            qty = signal["allocation_quantity"]
+            task["reserved_buy_quantity"] = (
+                qty if type(qty) is int and qty > 0 and qty % 100 == 0 else 0
+            )
 
 
 def trading_plan_positions(

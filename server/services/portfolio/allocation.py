@@ -103,6 +103,15 @@ def allocate_action_tasks(
                 desired_delta,
                 buy_allocations.get(index, _ZERO),
             )
+            cost_blocker = None
+            if allocation_quantity > 0 and "reserved_buy_quantity" in action:
+                from server.services.portfolio.entry_costs import entry_cost_blocker
+
+                cost_blocker = entry_cost_blocker(
+                    config, symbol, price, allocation_quantity
+                )
+                if cost_blocker:
+                    allocation_quantity = _ZERO
             remaining_buy_cash = max(
                 remaining_buy_cash
                 - _buy_order_cost(
@@ -117,10 +126,16 @@ def allocate_action_tasks(
             effective_target_weight = (
                 (current_quantity + allocation_quantity) * price / total_equity
             )
-            if allocation_quantity <= 0:
-                allocation_status = "no_buy_capacity_or_target_delta"
+            if action.get("reserved_buy_quantity") == 0:
+                allocation_status = "scan_reservation_unavailable"
+            elif allocation_quantity <= 0:
+                allocation_status = cost_blocker or "no_buy_capacity_or_target_delta"
             elif allocation_quantity < desired_delta:
-                allocation_status = "allocated_cash_bounded"
+                allocation_status = (
+                    "allocated_reservation_capped"
+                    if allocation_quantity == action.get("reserved_buy_quantity")
+                    else "allocated_cash_bounded"
+                )
             elif raw_target_weight > capped_target_weight:
                 allocation_status = "allocated_concentration_capped"
             else:
@@ -140,6 +155,11 @@ def allocate_action_tasks(
                     "capped_target_weight": float(capped_target_weight),
                     "effective_target_weight": float(effective_target_weight),
                     "allocation_quantity": float(allocation_quantity),
+                    **(
+                        {"reserved_buy_quantity": action["reserved_buy_quantity"]}
+                        if "reserved_buy_quantity" in action
+                        else {}
+                    ),
                     "current_quantity": float(current_quantity),
                     "available_quantity": float(available_quantity),
                     "price": float(price) if price > 0 else None,
@@ -193,6 +213,12 @@ def _allocate_buy_quantities(
             asset_class=asset_class,
         )
         desired_delta = max(desired_total_quantity - current_quantity, _ZERO)
+        # The strategy reserved whole lots. Repricing can only reduce that
+        # request. Cap demand before distributing shared cash across actions.
+        if "reserved_buy_quantity" in action:
+            desired_delta = min(
+                desired_delta, _decimal(action["reserved_buy_quantity"])
+            )
         if desired_delta <= 0:
             continue
         demands.append(

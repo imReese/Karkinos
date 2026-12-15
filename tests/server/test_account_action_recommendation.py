@@ -253,7 +253,18 @@ def test_verified_completed_no_signal_is_first_class_account_no_action() -> None
 
 @pytest.mark.unit
 @pytest.mark.trading_safety
-def test_verified_account_ineligible_buy_is_blocked_not_no_action() -> None:
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "board_permission_unknown",
+        "position_limit",
+        "cash_or_lot_constraint",
+        "round_trip_cost_exceeds_limit",
+        "frozen_entry_board_policy",
+        "deployment_entry_board_permissions_missing:beijing,chinext",
+    ],
+)
+def test_verified_account_ineligible_buy_is_blocked_not_no_action(reason) -> None:
     row = _persisted_no_signal_scan()
     payload = json.loads(row["payload_json"])
     payload.update(
@@ -271,7 +282,7 @@ def test_verified_account_ineligible_buy_is_blocked_not_no_action() -> None:
                     "strategy_id": "ai_formula_shadow:candidate-1",
                     "symbol": "301251",
                     "board": "chinext",
-                    "reason": "board_permission_unknown",
+                    "reason": reason,
                 }
             ],
             "normal_no_signal": False,
@@ -301,12 +312,32 @@ def test_verified_account_ineligible_buy_is_blocked_not_no_action() -> None:
     assert scan["verified"] is True
     assert recommendation["status"] == "blocked"
     assert recommendation["presentation"]["signal_status"] == "account_blocked"
-    assert recommendation["reason_codes"] == [
-        "account_buy_blocked:board_permission_unknown"
-    ]
+    assert recommendation["reason_codes"] == [f"account_buy_blocked:{reason}"]
     assert (
         recommendation["promoted_scan"]["account_blocked_buys"][0]["symbol"] == "301251"
     )
+
+
+@pytest.mark.trading_safety
+@pytest.mark.parametrize(
+    "reason", ["not_a_reason", "deployment_entry_board_permissions_missing:other", ""]
+)
+def test_unknown_buy_exclusions_invalidate_even_a_rehashed_scan(reason):
+    row = _persisted_no_signal_scan()
+    payload = json.loads(row["payload_json"])
+    payload.pop("output_fingerprint")
+    payload.update(
+        raw_signal_count=1,
+        normal_no_signal=False,
+        account_blocked_buys=[{"symbol": "600001", "reason": reason}],
+    )
+    payload["output_fingerprint"] = "sha256:" + content_fingerprint(payload)
+    row["payload_json"] = json.dumps(payload)
+    scan = resolve_latest_verified_promoted_strategy_scan(
+        _Db([row]), decision_date="2026-09-01"
+    )
+    assert scan["verified"] is False
+    assert scan["blockers"] == ["promoted_strategy_scan_account_blocked_buy_invalid"]
 
 
 @pytest.mark.unit

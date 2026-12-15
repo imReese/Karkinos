@@ -662,14 +662,20 @@ def allocate_ranked_account_signals(
                     {"strategy_id": row["strategy_id"], "symbol": symbol, "reason": why}
                 )
                 continue
-            # Keep the source cap if all lots fit. A partial allocation must
-            # never request the original full target from the planner.
+            # Tasks persist weights as floats. For a partial reservation the
+            # nearest float can round below the exact lot (e.g. 1000/10500).
+            # Use the first representable weight covering the reserved amount,
+            # bounded by the original cap. The plan also caps the share count.
+            task_weight = float(weight)
             if (quantity + lot) * price <= weight * equity:
-                weight = allocation["target_weights"][symbol]
+                partial = float(allocation["target_weights"][symbol])
+                if Decimal(str(partial)) * equity < quantity * price:
+                    partial = math.nextafter(partial, math.inf)
+                task_weight = min(task_weight, partial)
             selected.append(
                 {
                     **row,
-                    "target_weight": float(weight),
+                    "target_weight": task_weight,
                     "allocation_quantity": int(quantity),
                 }
             )
