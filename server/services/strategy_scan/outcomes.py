@@ -16,15 +16,18 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from domain.instrument import make_research_stock
 from server.persistence.daily_candidate_outcome_store import (
     CandidateOutcomeReceiptReader,
     CandidateOutcomeStoreUnavailable,
     read_candidate_outcome_receipts,
+    read_frozen_stock_quotes,
     read_research_candidate_payloads,
     replay_research_dataset_snapshot,
 )
 from server.persistence.database_identity import optional_database_path
 from server.services.market.calendar import validate_verified_market_calendar
+from server.services.portfolio.entry_costs import SLIPPAGE, modeled_stock_amount
 
 _HORIZONS = (1, 5, 20)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -35,6 +38,8 @@ def evaluate_daily_candidate_outcomes(
     report: Mapping[str, Any],
     *,
     as_of: date | None = None,
+    config: Any = None,
+    compare_priority: bool = False,
 ) -> dict[str, Any]:
     """Evaluate one report's frozen candidates without writing or fetching data."""
     report_date = _date(report.get("report_date"))
@@ -72,6 +77,7 @@ def evaluate_daily_candidate_outcomes(
         if isinstance(item, Mapping)
     }
     calendar = _verified_sessions(db, report_date, today)
+    comparison = None
     if market_path is None or not market_path.is_file():
         evaluated = [
             _unavailable_item(item, "persisted_market_store_missing") for item in items
@@ -80,6 +86,34 @@ def evaluate_daily_candidate_outcomes(
         try:
             with read_candidate_outcome_receipts(market_path) as receipts:
                 snapshot_replays: dict[str, bool] = {}
+                quotes = {
+                    key: read_frozen_stock_quotes(
+                        path, report_date, scan["valuation_snapshot_id"]
+                    )
+                    for key, scan in scans.items()
+                    if path
+                    and scan.get("integrity_valid") is True
+                    and scan.get("valuation_snapshot_id")
+                }
+                if (
+                    compare_priority
+                    and config is not None
+                    and len(scans) == 1
+                    and not calendar["error"]
+                ):
+                    from server.services.strategy_scan.ranking_review import (
+                        compare_rankings,
+                    )
+
+                    comparison = compare_rankings(
+                        db,
+                        config,
+                        next(iter(scans.values())),
+                        report_day=report_date,
+                        receipts=receipts,
+                        sessions=calendar["sessions"],
+                        as_of=today,
+                    )
                 evaluated = [
                     _evaluate_item(
                         item,
@@ -91,6 +125,9 @@ def evaluate_daily_candidate_outcomes(
                         snapshot_replays=snapshot_replays,
                         calendar=calendar,
                         as_of=today,
+                        config=config,
+                        quotes=quotes,
+                        report_date=report_date,
                     )
                     for item in items
                 ]
@@ -111,6 +148,7 @@ def evaluate_daily_candidate_outcomes(
         "method": "next_verified_session_open_to_horizon_close",
         "horizons": list(_HORIZONS),
         "items": evaluated,
+        **({"ranking_review": comparison} if compare_priority else {}),
         "observed_horizon_count": observed,
         "formal_authoritative_directional_hits": _formal_directional_hits(evaluated),
         "research_preview_buy_candidate_directional_hits": (
@@ -139,6 +177,9 @@ def _evaluate_item(
     snapshot_replays: dict[str, bool],
     calendar: dict[str, Any],
     as_of: date,
+    config: Any,
+    quotes: dict,
+    report_date: date,
 ) -> dict[str, Any]:
     kind = str(item.get("kind") or "")
     symbol = str(item.get("symbol") or "")
@@ -164,7 +205,9 @@ def _evaluate_item(
         decision_day = _date(item.get("decision_date"))
     if reason is not None or anchor is None:
         return _unavailable_item(item, reason or "candidate_anchor_unavailable")
-    if decision_day is None:
+    if decision_day is None or (
+        kind == "formal_signal" and decision_day != report_date
+    ):
         return _unavailable_item(item, "candidate_decision_date_invalid")
 
     future_sessions = [day for day in calendar["sessions"] if day > decision_day]
@@ -226,7 +269,7 @@ def _evaluate_item(
             "available_at": None,
             "available_at_verified": False,
         }
-    return {
+    result = {
         "source_ref": source_ref,
         "kind": kind,
         "symbol": symbol,
@@ -237,6 +280,98 @@ def _evaluate_item(
         "horizons": horizons,
         "price_move_is_execution_pnl": False,
     }
+    if kind == "formal_signal":
+        result["observation_group"] = (
+            "formal" if result["report_authoritative"] else "diagnostic"
+        )
+        _add_price_review(
+            item,
+            result,
+            receipts=receipts,
+            sessions=future_sessions,
+            quote=quotes.get(str(item.get("scan_run_id")), {}).get(symbol),
+            day=decision_day,
+            config=config,
+        )
+    return result
+
+
+def _add_price_review(
+    item: Mapping[str, Any],
+    result: dict[str, Any],
+    *,
+    receipts: CandidateOutcomeReceiptReader,
+    sessions: list[date],
+    quote: Mapping[str, Any] | None,
+    day: date,
+    config: Any,
+) -> None:
+    """Review actual frozen marks and later daily bars on separate clocks."""
+    provider = result["anchor"]["provider"]
+    symbol = result["symbol"]
+    entry = sessions[0]
+    close, reason = receipts.bar(day, symbol=symbol, provider=provider)
+    decision_close = _positive_decimal(close["close"]) if close else None
+    if quote:
+        marked = {**quote, "close_move_pct": None, "reason_code": reason}
+        if close and _positive_decimal(close["close"]):
+            marked.update(
+                close=close["close"],
+                close_receipt_fingerprint=close["receipt_fingerprint"],
+                close_move_pct=float(
+                    (Decimal(close["close"]) / Decimal(quote["price"]) - 1) * 100
+                ),
+            )
+        result["decision_quote"] = marked
+
+    for n in _HORIZONS:
+        horizon = result["horizons"][f"T+{n}"]
+        if horizon["status"] != "observed":
+            continue
+        target = sessions[n - 1]
+        comparison = receipts.market_comparison(entry, target, provider)
+        horizon["matched_market"] = comparison
+        if comparison["mean_move_pct"] is not None:
+            horizon["excess_pct_points"] = (
+                horizon["price_move_pct"] - comparison["mean_move_pct"]
+            )
+        peak = Decimal(horizon["entry_open"])
+        drawdown = Decimal(0)
+        for current in sessions[:n]:
+            bar, _ = receipts.bar(current, symbol=symbol, provider=provider)
+            if not bar or not (value := _positive_decimal(bar["close"])):
+                break
+            peak = max(peak, value)
+            drawdown = min(drawdown, value / peak - 1)
+        else:
+            horizon["close_drawdown_pct"] = float(drawdown * 100)
+        finish = Decimal(horizon["horizon_close"])
+        if decision_close and close:
+            horizon["from_decision_close_pct"] = float(
+                (finish / decision_close - 1) * 100
+            )
+            horizon["decision_close_receipt_fingerprint"] = close["receipt_fingerprint"]
+        if not quote:
+            continue
+        price = Decimal(quote["price"])
+        horizon["from_quote_pct"] = float((finish / price - 1) * 100)
+        if config is None or result["direction"] != "buy":
+            continue
+        lot = make_research_stock(symbol, symbol).lot_size
+        size = item.get("allocation_quantity")
+        qty = lot if size is None else _positive_decimal(size)
+        if qty is None or qty % lot:
+            continue
+        cost = modeled_stock_amount(config, symbol, price, qty, direction="buy")
+        proceeds = modeled_stock_amount(config, symbol, finish, qty, direction="sell")
+        if cost and proceeds is not None:
+            horizon["quote_cost_scenario"] = {
+                "quantity": int(qty),
+                "quantity_basis": "one_lot" if size is None else "scan_reservation",
+                "net_move_pct": float((proceeds / cost - 1) * 100),
+                "cost_basis": "current_config_hypothetical",
+                "slippage_bps_per_side": float(SLIPPAGE * 10_000),
+            }
 
 
 def _formal_anchor(
@@ -248,7 +383,16 @@ def _formal_anchor(
     if (
         scan is None
         or scan.get("integrity_valid") is not True
-        or scan.get("status") != "completed"
+        or (
+            scan.get("status") != "completed"
+            and not (
+                scan.get("status") == "blocked"
+                and item.get("kind") == "formal_signal"
+                and item.get("report_authoritative") is False
+                and item.get("action_id") is None
+                and scan.get("action_count") == 0
+            )
+        )
         or (
             item.get("kind") == "account_blocked_signal"
             and item.get("source_bound") is not True

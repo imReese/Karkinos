@@ -647,3 +647,250 @@ def test_daily_report_detail_route_attaches_outcomes(
     assert result["candidate_outcomes"]["items"][0]["source_ref"] == (
         "scan:one:signal:41"
     )
+
+
+def test_blocked_scan_has_separate_observations_with_costs_but_no_formal_hits(tmp_path):
+    db, store, anchor = _store(tmp_path)
+    day = "2026-09-23"
+    for stamp, price in [(day, 10.25), ("2026-09-24", 11)]:
+        store.ingest_market_daily_batch(
+            trade_date=stamp,
+            provider_name="tushare",
+            bars=pd.concat(
+                [
+                    _bar(stamp, open_price=10, close=price),
+                    _bar(stamp, open_price=10, close=9).assign(symbol="600870"),
+                ],
+                ignore_index=True,
+            ),
+        )
+    report = _formal_report(anchor)
+    report["scans"][0].update(
+        status="blocked", action_count=0, valuation_snapshot_id="book"
+    )
+    report["candidates"][0].update(report_authoritative=False, action_id=None)
+    timestamp = day + "T09:36:00+08:00"
+    meta = {
+        "valuation_snapshot_id": "book",
+        "decision_date": day,
+        "run_id": "freeze",
+        "symbols": ["600869"],
+        "raw_results": [
+            {
+                "symbol": "600869",
+                "asset_class": "stock",
+                "status": "refreshed",
+                "quote_timestamp": timestamp,
+            }
+        ],
+    }
+    from server.persistence.financial_facts_quote_ingestion_uow import (
+        quote_completion_fingerprint,
+    )
+
+    meta["quote_publication_completion_fingerprint"] = quote_completion_fingerprint(
+        finished_at=day + "T09:36:05+08:00",
+        status="success",
+        success_count=1,
+        failure_count=0,
+        cache_hit_count=0,
+        error_message=None,
+        metadata={k: v for k, v in meta.items() if k != "valuation_snapshot_id"},
+    )
+    with sqlite3.connect(db.path) as conn:
+        conn.executescript("""
+        CREATE TABLE quote_fetch_runs(run_id,trigger,status,failure_count,started_at,finished_at,metadata_json,success_count,cache_hit_count,error_message);
+        CREATE TABLE quote_snapshots(fetch_run_id,symbol,asset_class,price,timestamp,provider_name,quote_status);
+        """)
+        conn.execute(
+            "INSERT INTO quote_fetch_runs VALUES ('freeze','daily_candidate_signal_quote_freeze','success',0,?,?,?,1,0,NULL)",
+            (timestamp, day + "T09:36:05+08:00", json.dumps(meta)),
+        )
+        conn.execute(
+            "INSERT INTO quote_snapshots VALUES ('freeze','600869','stock',10,?,'fixture','live')",
+            (timestamp,),
+        )
+        conn.execute(
+            "INSERT INTO quote_snapshots VALUES ('other','600869','stock',99,?,'fixture','live')",
+            (timestamp,),
+        )
+
+    def evaluate():
+        return evaluate_daily_candidate_outcomes(
+            db, report, as_of=date(2026, 9, 24), config=SimpleNamespace()
+        )
+
+    result = evaluate()
+    row = result["items"][0]
+    assert row["observation_group"] == "diagnostic"
+    assert row["decision_quote"]["close_move_pct"] == 2.5
+    assert result["formal_authoritative_directional_hits"]["T+1"]["observed_count"] == 0
+    horizon = row["horizons"]["T+1"]
+    assert horizon["matched_market"]["matched_count"] == 2
+    assert round(horizon["excess_pct_points"], 5) == 10
+    assert horizon["close_drawdown_pct"] == 0
+    assert round(horizon["from_decision_close_pct"], 2) == 7.32
+    assert horizon["from_quote_pct"] == 10
+    assert horizon["quote_cost_scenario"]["quantity_basis"] == "one_lot"
+    assert 8 < horizon["quote_cost_scenario"]["net_move_pct"] < 10
+    with sqlite3.connect(db.path) as conn:
+        conn.execute(
+            "UPDATE quote_snapshots SET quote_status='stale' WHERE fetch_run_id='freeze'"
+        )
+    stale = evaluate()["items"][0]
+    assert "decision_quote" not in stale
+    assert "quote_cost_scenario" not in stale["horizons"]["T+1"]
+    report["candidates"][0]["report_authoritative"] = True
+    assert evaluate()["items"][0]["anchor_status"] == "unavailable"
+
+
+def test_manual_ranking_replay_uses_shared_cash_and_never_infers_missing_exit():
+    from decimal import Decimal
+
+    from server.services.strategy_scan.ranking_review import _measure
+
+    class Receipts:
+        def bar(self, day, *, symbol, provider):
+            if symbol == "600002":
+                return None, "missing"
+            return {"open": "10", "close": "11"}, None
+
+    entries = [{"symbol": "600001", "allocation_quantity": 100}]
+    args = dict(
+        first=date(2026, 9, 23),
+        last=date(2026, 9, 30),
+        as_of=date(2026, 9, 30),
+        receipts=Receipts(),
+        provider="fixture",
+        config=SimpleNamespace(),
+        available=Decimal(2000),
+    )
+    assert 4 < _measure(entries, **args)["net_pct"] < 5
+    assert (
+        _measure(entries, **dict(args, last=None))["reason_code"]
+        == "verified_horizon_calendar_missing"
+    )
+    assert (
+        _measure(entries, **dict(args, available=Decimal(1000)))["status"]
+        == "unavailable"
+    )
+    assert (
+        _measure(entries, **dict(args, as_of=date(2026, 9, 29)))["status"] == "pending"
+    )
+    assert (
+        _measure([*entries, {"symbol": "600002", "allocation_quantity": 100}], **args)[
+            "status"
+        ]
+        == "unavailable"
+    )
+
+
+def test_paired_ranking_uses_only_bound_history_and_the_same_last_slot(monkeypatch):
+    from decimal import Decimal
+
+    from server.services.strategy_scan import ranking_review as review
+
+    day = date(2026, 8, 24)
+    days = [stamp.date() for stamp in pd.bdate_range(end="2026-08-21", periods=21)]
+    sessions = [
+        stamp.date() for stamp in pd.bdate_range(start="2026-08-25", periods=20)
+    ]
+    candidates = [
+        {
+            "direction": "buy",
+            "symbol": symbol,
+            "strategy_id": "fixture",
+            "target_weight": 0.25,
+            "frozen_close": 10,
+            "ranking_liquidity": rank,
+        }
+        for symbol, rank in (("600001", 100), ("600002", 50))
+    ]
+    source = {
+        "raw_signals": candidates,
+        "market_date": days[-1].isoformat(),
+        "receipt_fingerprints": ["history"],
+        "portfolio_binding": {
+            "valuation_snapshot_id": "book",
+            "ledger_fingerprint": "ledger",
+            "available_cash": 7000,
+            "bound_equity": 10000,
+            "board_buy_permissions_fingerprint": None,
+            "cash_buffer_ratio": "0.03",
+        },
+    }
+    source["output_fingerprint"] = "sha256:" + content_fingerprint(source)
+    scan = {
+        "run_id": "scan",
+        "status": "blocked",
+        "integrity_valid": True,
+        "output_fingerprint": source["output_fingerprint"],
+    }
+    db = SimpleNamespace(
+        get_automation_run_sync=lambda _: {"payload_json": json.dumps(source)},
+        get_valuation_snapshot_sync=lambda _: {"ledger_fingerprint": "ledger"},
+    )
+    monkeypatch.setattr(review, "valuation_snapshot_from_row", lambda item: item)
+    monkeypatch.setattr(
+        review,
+        "portfolio_stock_valuation_from_snapshot",
+        lambda *_a, **_kw: {
+            "cash": Decimal(7000),
+            "evaluation_equity": Decimal(10000),
+            "stock_position_market_values": {
+                s: Decimal(1000) for s in ["600011", "600012", "600013"]
+            },
+            "stock_symbols": ["600011", "600012", "600013"],
+        },
+    )
+    monkeypatch.setattr(
+        review,
+        "verified_trading_dates",
+        lambda *_a, **_kw: [d.isoformat() for d in days],
+    )
+
+    class Receipts:
+        fingerprint = "history"
+
+        def anchor(self, *_a, **_kw):
+            return {"provider": "fixture"}, None
+
+        def bar(self, stamp, *, symbol, provider):
+            assert provider == "fixture"
+            if stamp in days:
+                sign = 1 if symbol == "600001" else -1
+                return {
+                    "close": str(10 + sign * (20 - days.index(stamp)) / 10),
+                    "receipt_fingerprint": self.fingerprint,
+                }, None
+            assert stamp in (sessions[0], sessions[4])
+            return {"open": "10", "close": "9" if symbol == "600001" else "11"}, None
+
+    reader = Receipts()
+
+    def replay():
+        return review.compare_rankings(
+            db,
+            SimpleNamespace(),
+            scan,
+            report_day=day,
+            receipts=reader,
+            sessions=sessions,
+            as_of=sessions[4],
+        )
+
+    result = replay()
+    assert result["research_only"] and not result["authorizes_execution"]
+    assert (
+        result["liquidity"]["entry_count"]
+        == result["risk_adjusted_momentum"]["entry_count"]
+        == 1
+    )
+    assert (
+        result["liquidity"]["T+5"]["net_pct"]
+        < 0
+        < result["risk_adjusted_momentum"]["T+5"]["net_pct"]
+    )
+    assert result["liquidity"]["T+20"] == {"status": "pending"}
+    reader.fingerprint = "revised"
+    assert replay() is None

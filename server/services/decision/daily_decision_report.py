@@ -621,6 +621,7 @@ def _scan_summary(
                         f"{row.get('run_id')}:signal:{signal_id if isinstance(signal_id, int) else index}"
                     ),
                     "frozen_price": signal.get("frozen_close"),
+                    "allocation_quantity": signal.get("allocation_quantity"),
                 }
             )
         if (
@@ -655,6 +656,7 @@ def _scan_summary(
                     "action_id": action_id,
                     "source_ref": f"{row.get('run_id')}:signal:{signal_id}",
                     "frozen_price": signal.get("frozen_close"),
+                    "allocation_quantity": signal.get("allocation_quantity"),
                 }
             )
         if (
@@ -673,6 +675,11 @@ def _scan_summary(
     return {
         **_run_identity(row),
         "integrity_valid": integrity_valid,
+        "valuation_snapshot_id": (payload.get("portfolio_binding") or {}).get(
+            "valuation_snapshot_id"
+        )
+        if isinstance(payload.get("portfolio_binding"), dict)
+        else None,
         "market_date": payload.get("market_date"),
         **(
             {

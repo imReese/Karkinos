@@ -134,7 +134,10 @@ def create_router() -> APIRouter:
 
     @router.get("/daily-reports/{report_date}")
     async def get_daily_report(
-        report_date: str, blocked_limit: int | None = None, blocked_offset: int = 0
+        report_date: str,
+        blocked_limit: int | None = None,
+        blocked_offset: int = 0,
+        compare_priority: bool = False,
     ) -> dict[str, Any]:
         """Read the exact frozen sources for one verified trading day."""
         from server.dependencies import get_app_state
@@ -146,7 +149,8 @@ def create_router() -> APIRouter:
         )
 
         try:
-            db = get_app_state().db
+            state = get_app_state()
+            db = state.db
             report = await asyncio.to_thread(
                 get_daily_decision_report,
                 db,
@@ -155,7 +159,11 @@ def create_router() -> APIRouter:
                 blocked_offset=blocked_offset,
             )
             outcomes = await asyncio.to_thread(
-                evaluate_daily_candidate_outcomes, db, report
+                evaluate_daily_candidate_outcomes,
+                db,
+                report,
+                config=getattr(state, "config", None),
+                compare_priority=compare_priority,
             )
             return {**report, "candidate_outcomes": outcomes}
         except ValueError as exc:

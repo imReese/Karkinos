@@ -6,27 +6,17 @@ import { formatPublicCode } from '../../../shared/public-labels';
 import { formatInstrumentDisplayLabel } from '../../../shared/instrument-display';
 import { StatusBadge } from '../../../shared/ui/workbench';
 
+import {
+  CandidateOutcomeView,
+  RankingComparison,
+  OUTCOME_HORIZONS,
+  outcomeReason,
+  type CandidateOutcome,
+  type RankingReview,
+} from './daily-decision-outcomes';
+
 const PAGE_SIZE = 20;
 const BLOCKED_PAGE_SIZE = 25;
-const OUTCOME_HORIZONS = ['T+1', 'T+5', 'T+20'] as const;
-
-type CandidateHorizon = {
-  status: 'observed' | 'pending' | 'unavailable';
-  reason_code?: string;
-  price_move_pct?: number;
-  entry_open?: string;
-  horizon_close?: string;
-  horizon_receipt_fingerprint?: string;
-};
-
-type CandidateOutcome = {
-  source_ref: string | null;
-  anchor_status: 'verified' | 'unavailable';
-  reason_code?: string;
-  anchor: { receipt_fingerprint: string } | null;
-  horizons: Record<(typeof OUTCOME_HORIZONS)[number], CandidateHorizon>;
-};
-
 export type DailyReportCandidate = {
   kind: 'formal_signal';
   decision_date: string;
@@ -153,6 +143,7 @@ export type DailyDecisionReport = {
   candidate_outcomes?: {
     schema_version: 'karkinos.decision.candidate_outcomes.v1';
     items: CandidateOutcome[];
+    ranking_review?: RankingReview | null;
     formal_authoritative_directional_hits: Record<
       (typeof OUTCOME_HORIZONS)[number],
       {
@@ -193,78 +184,6 @@ function useDailyDecisionReportsQuery(page: number) {
     staleTime: 15_000,
     refetchOnWindowFocus: true,
   });
-}
-
-function outcomeReason(code: string | undefined, locale: 'zh' | 'en') {
-  const reasons = {
-    research_snapshot_source_unbound: {
-      zh: '历史研究快照未绑定行情来源',
-      en: 'Historical research snapshot has no market source binding',
-    },
-    horizon_receipt_missing: {
-      zh: '目标日缺少同源行情收据',
-      en: 'Target session has no receipt from the same source',
-    },
-    daily_receipt_unverified: {
-      zh: '行情收据校验失败',
-      en: 'Market receipt verification failed',
-    },
-    historical_price_basis_unverified: {
-      zh: '旧版行情收据缺少价格基准证明',
-      en: 'Legacy market receipt has no verified price basis',
-    },
-  } as const;
-  if (code && code in reasons) {
-    return reasons[code as keyof typeof reasons][locale];
-  }
-  return formatPublicCode(code ?? 'candidate_outcome_unavailable', locale);
-}
-
-function CandidateOutcomeView({
-  outcome,
-  locale,
-}: {
-  outcome: CandidateOutcome | undefined;
-  locale: 'zh' | 'en';
-}) {
-  if (!outcome) return null;
-  const zh = locale === 'zh';
-  return (
-    <div className="mt-1 space-y-0.5 pl-2 text-xs">
-      <div>
-        {zh ? '假设价格变化' : 'Hypothetical price move'} ·{' '}
-        {outcome.anchor_status === 'verified'
-          ? zh
-            ? '收据已核验；精确信息可用时间未核验'
-            : 'Receipt verified; exact availability time unverified'
-          : `${zh ? '不可评估' : 'Unavailable'} · ${outcomeReason(outcome.reason_code, locale)}`}
-      </div>
-      {outcome.anchor?.receipt_fingerprint ? (
-        <div className="break-all font-mono text-xs">
-          {zh ? '锚点收据' : 'Anchor receipt'}:{' '}
-          {outcome.anchor.receipt_fingerprint}
-        </div>
-      ) : null}
-      <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono tabular-nums">
-        {OUTCOME_HORIZONS.map((horizon) => {
-          const value = outcome.horizons[horizon];
-          return (
-            <span key={horizon}>
-              {horizon}:{' '}
-              {value.status === 'observed' &&
-              typeof value.price_move_pct === 'number'
-                ? `${value.price_move_pct > 0 ? '+' : ''}${value.price_move_pct.toFixed(2)}%`
-                : value.status === 'pending'
-                  ? zh
-                    ? '待到期'
-                    : 'Pending'
-                  : `${zh ? '不可评估' : 'Unavailable'} (${outcomeReason(value.reason_code, locale)})`}
-            </span>
-          );
-        })}
-      </div>
-    </div>
-  );
 }
 
 const statusLabels = {
@@ -346,11 +265,11 @@ function reportLabels(locale: 'zh' | 'en') {
         previous: '较新日期',
         next: '更早日期',
         source: '来源',
-        frozen: '信号冻结价',
+        frozen: '信号日收盘价',
         detailLoading: '正在核验当日复盘…',
         detailError: '当日复盘详情读取失败。',
         outcomeMethod:
-          '复盘按次一交易日开盘至目标日收盘计算，未计费用、分红或实际成交。',
+          'T+1、5、20 从次一交易日开盘算至目标日收盘，未计费用和分红。冻结报价单独对照，均为模拟观察。受阻信号不计入正式命中率。',
         formalHits: '正式信号方向命中',
         formalCoverage: '正式候选',
         observed: '已评估',
@@ -385,15 +304,66 @@ function reportLabels(locale: 'zh' | 'en') {
         previous: 'Newer dates',
         next: 'Older dates',
         source: 'Source',
-        frozen: 'Frozen signal price',
+        frozen: 'Signal session close',
         detailLoading: 'Verifying this daily report…',
         detailError: 'Daily report detail could not be read.',
         outcomeMethod:
-          'Price moves run from the next session open to the target close; fees, dividends and actual fills are excluded.',
+          'T+ moves use the next open through the target close before fees and dividends. Frozen quotes are separate hypothetical marks. Blocked signals do not count as formal hits.',
         formalHits: 'Formal signal directional hits',
         formalCoverage: 'Formal candidates',
         observed: 'Observed',
       };
+}
+
+function DecisionRunEvidence({
+  report,
+  locale,
+}: {
+  report: DailyDecisionReport;
+  locale: 'zh' | 'en';
+}) {
+  const labels = reportLabels(locale);
+  return (
+    <details className="min-w-0">
+      <summary className="cursor-pointer">
+        {locale === 'zh' ? '运行记录与核验依据' : 'Runs and evidence'}
+      </summary>
+      {report.attempts.map((attempt) => (
+        <div key={attempt.run_id}>
+          <div>
+            {labels.attempt}: {attempt.status}
+          </div>
+          {attempt.failure_code ? (
+            <div>
+              {labels.failure}: {attempt.failure_stage ?? '--'} ·{' '}
+              {formatPublicCode(attempt.failure_code, locale)}
+            </div>
+          ) : null}
+          <div className="break-all font-mono">{attempt.run_id}</div>
+        </div>
+      ))}
+      {(report.morning_supplements ?? []).map((supplement) => (
+        <MorningSupplementView
+          key={supplement.run_id}
+          supplement={supplement}
+          label={labels.morningSupplement}
+          locale={locale}
+        />
+      ))}
+      {report.daily_evidence_runs.map((run) => (
+        <div key={run.run_id}>
+          {labels.final}: {run.status} · {run.decision_outcome ?? '--'}
+          <div className="break-all font-mono">{run.run_id}</div>
+        </div>
+      ))}
+      {report.scans.map((scan) => (
+        <div key={scan.run_id}>
+          {labels.scan}: {scan.status} · {scan.selected_signal_count}
+          <div className="break-all font-mono">{scan.run_id}</div>
+        </div>
+      ))}
+    </details>
+  );
 }
 
 export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
@@ -488,88 +458,95 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                   ) : null}
                   {visible ? (
                     <div className="mt-3 space-y-3 text-xs leading-5 text-[var(--app-text-secondary)]">
-                      <p>{labels.outcomeMethod}</p>
-                      {visible.reason_codes
-                        .filter(
-                          (code) => !code.startsWith('account_buy_blocked:'),
-                        )
+                      {Array.from(
+                        new Set(
+                          visible.reason_codes
+                            .filter(
+                              (code) =>
+                                !code.startsWith('account_buy_blocked:'),
+                            )
+                            .map((code) =>
+                              outcomeReason(
+                                code.replace(
+                                  /^promoted_strategy_universe_scan:/,
+                                  '',
+                                ),
+                                locale,
+                              ),
+                            ),
+                        ),
+                      )
                         .slice(0, 5)
                         .map((reason) => (
-                          <div key={reason}>
-                            {labels.reason}: {formatPublicCode(reason, locale)}
+                          <div
+                            key={reason}
+                            className="text-[var(--app-warning-text)]"
+                          >
+                            {labels.reason} · {reason}
                           </div>
                         ))}
-                      {visible.attempts.map((attempt) => (
-                        <div key={attempt.run_id}>
-                          <div>
-                            {labels.attempt}: {attempt.status}
-                          </div>
-                          {attempt.failure_code ? (
-                            <div>
-                              {labels.failure}: {attempt.failure_stage ?? '--'}{' '}
-                              · {formatPublicCode(attempt.failure_code, locale)}
-                            </div>
-                          ) : null}
-                          <div className="break-all font-mono">
-                            {attempt.run_id}
-                          </div>
-                        </div>
-                      ))}
-                      {(visible.morning_supplements ?? []).map((supplement) => (
-                        <MorningSupplementView
-                          key={supplement.run_id}
-                          supplement={supplement}
-                          label={labels.morningSupplement}
-                          locale={locale}
-                        />
-                      ))}
-                      {visible.daily_evidence_runs.map((run) => (
-                        <div key={run.run_id}>
-                          {labels.final}: {run.status} ·{' '}
-                          {run.decision_outcome ?? '--'}
-                          <div className="break-all font-mono">
-                            {run.run_id}
-                          </div>
-                        </div>
-                      ))}
-                      {visible.scans.map((scan) => (
-                        <div key={scan.run_id}>
-                          {labels.scan}: {scan.status} ·{' '}
-                          {scan.selected_signal_count}
-                          <div className="break-all font-mono">
-                            {scan.run_id}
-                          </div>
-                        </div>
-                      ))}
+                      <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                        {visible.candidates.length > 0 ? (
+                          <RankingComparison
+                            day={visible.report_date}
+                            locale={locale}
+                          />
+                        ) : null}
+                        <details className="min-w-0 max-w-xl">
+                          <summary className="cursor-pointer">
+                            {locale === 'zh'
+                              ? '观察口径'
+                              : 'Observation method'}
+                          </summary>
+                          <p>{labels.outcomeMethod}</p>
+                        </details>
+                      </div>
+                      <DecisionRunEvidence report={visible} locale={locale} />
                       {visible.candidates.length === 0 ? (
                         <p>{labels.noCandidate}</p>
                       ) : (
-                        visible.candidates.map((candidate) => (
-                          <div key={candidate.source_ref}>
-                            <span className="font-semibold text-[var(--app-text)]">
-                              {formatInstrumentDisplayLabel(candidate)} ·{' '}
-                              {candidate.direction}
-                            </span>{' '}
-                            ·{' '}
-                            {candidate.report_authoritative
-                              ? labels.formal
-                              : labels.orphan}
-                            {typeof candidate.frozen_price === 'number' ? (
-                              <div>
-                                {labels.frozen} (
-                                {candidate.frozen_market_date ?? '--'}):{' '}
-                                {candidate.frozen_price.toFixed(2)}
-                              </div>
-                            ) : null}
-                            <div className="break-all font-mono">
-                              {labels.source}: {candidate.source_ref}
+                        <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+                          {visible.candidates.map((candidate) => (
+                            <div
+                              key={candidate.source_ref}
+                              className="min-w-0 border-t border-[var(--app-divider)] pt-2"
+                            >
+                              <span className="font-semibold text-[var(--app-text)]">
+                                {formatInstrumentDisplayLabel(candidate)} ·{' '}
+                                {locale === 'zh' &&
+                                candidate.direction === 'buy'
+                                  ? '买入'
+                                  : locale === 'zh' &&
+                                      candidate.direction === 'sell'
+                                    ? '卖出'
+                                    : candidate.direction}
+                              </span>{' '}
+                              ·{' '}
+                              {candidate.report_authoritative
+                                ? labels.formal
+                                : labels.orphan}
+                              {typeof candidate.frozen_price === 'number' ? (
+                                <div>
+                                  {labels.frozen} (
+                                  {candidate.frozen_market_date ?? '--'}):{' '}
+                                  {candidate.frozen_price.toFixed(2)}
+                                </div>
+                              ) : null}
+                              <details className="break-all">
+                                <summary className="cursor-pointer">
+                                  {labels.source}
+                                </summary>
+                                <span className="font-mono">
+                                  {candidate.source_ref}
+                                </span>
+                              </details>
+                              <CandidateOutcomeView
+                                outcome={outcomes.get(candidate.source_ref)}
+                                locale={locale}
+                              />
                             </div>
-                            <CandidateOutcomeView
-                              outcome={outcomes.get(candidate.source_ref)}
-                              locale={locale}
-                            />
-                          </div>
-                        ))
+                          ))}
+                        </div>
                       )}
                       {visible.research_previews.flatMap((research) =>
                         research.operations.map((operation) => (
@@ -620,7 +597,7 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                               visible.blocked_reason_counts ?? {},
                             ).map(([reason, count]) => (
                               <span key={reason}>
-                                {formatPublicCode(reason, locale)} · {count}
+                                {outcomeReason(reason, locale)} · {count}
                               </span>
                             ))}
                           </div>
@@ -671,7 +648,7 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                                 {formatInstrumentDisplayLabel(item)}
                               </span>{' '}
                               · {labels.accountBlocked} · {item.board} ·{' '}
-                              {formatPublicCode(item.reason, locale)}
+                              {outcomeReason(item.reason, locale)}
                               {typeof item.frozen_price === 'number' ? (
                                 <div>
                                   {labels.frozen} (

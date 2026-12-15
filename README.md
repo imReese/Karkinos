@@ -176,6 +176,25 @@ capped by the actual reviewed fee notional envelope. Infeasible checkpoints,
 insufficient bootstrap resolution and samples beyond the supported observation
 budget block authorization; these defaults are not guarantees of profitability.
 
+### Account selection and daily review
+
+Manual sources share cash and holding slots with other candidates. Pending exits
+still occupy slots and supply no cash. Manual buys reserve whole lots and costs.
+An unchanged-price round trip above 2% of notional skips the entry. This screen
+uses configured fees and assumes 5 bps of slippage each way. Grant-bound sources
+retain their reviewed execution assumptions.
+
+Open **Decision → Daily decision history and review** for frozen quotes and
+separate next-open observations at 1, 5 and 20 sessions. The matched reference
+averages stocks trading at both endpoints on the same feed. Close drawdown
+requires a complete path. Cost scenarios use current fees and, where no reserved
+quantity was recorded, one lot. Blocked observations never enter formal hit rates.
+**Compare rankings** compares liquidity with 20-session risk-adjusted momentum
+under identical book constraints. This measures hypothetical new entries against
+available cash, excluding dividends and actual fill constraints. Historical
+backtests keep their recorded clocks. Independent final admission requires a
+positive net return in addition to the existing benchmark and risk checks.
+
 ## Development
 
 Changes integrate on `dev`. Start the source runtime with

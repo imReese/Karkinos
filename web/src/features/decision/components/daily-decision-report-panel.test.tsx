@@ -106,17 +106,60 @@ test('shows failed and orphan days without promoting research previews', async (
           String(input).split('?')[0].endsWith('/2026-09-23')
             ? {
                 ...missing,
+                reason_codes: [
+                  'signal_selection_changed_after_quote_freeze',
+                  'promoted_strategy_universe_scan:signal_selection_changed_after_quote_freeze',
+                ],
                 candidate_outcomes: {
                   schema_version: 'karkinos.decision.candidate_outcomes.v1',
+                  ranking_review: {
+                    market_date: '2026-09-22',
+                    entry: '2026-09-24',
+                    comparable: 18,
+                    permitted: 19,
+                    liquidity: {
+                      entry_count: 2,
+                      'T+5': { status: 'observed', net_pct: -1.18 },
+                      'T+20': { status: 'pending' },
+                    },
+                    risk_adjusted_momentum: {
+                      entry_count: 1,
+                      'T+5': { status: 'observed', net_pct: 0.28 },
+                      'T+20': { status: 'pending' },
+                    },
+                  },
                   items: [
                     {
                       source_ref: 'scan:orphan:signal:41',
                       anchor_status: 'verified',
+                      observation_group: 'diagnostic',
+                      decision_quote: {
+                        price: '22.15',
+                        timestamp: '2026-09-23T09:36:10+08:00',
+                        provider: 'fixture',
+                        run_id: 'test',
+                        close_move_pct: 0.32,
+                      },
                       anchor: {
                         receipt_fingerprint: `sha256:${'a'.repeat(64)}`,
                       },
                       horizons: {
-                        'T+1': { status: 'observed', price_move_pct: -4.57 },
+                        'T+1': {
+                          status: 'observed',
+                          price_move_pct: -4.57,
+                          matched_market: {
+                            matched_count: 8,
+                            entry_count: 10,
+                            mean_move_pct: 1.25,
+                          },
+                          excess_pct_points: -5.82,
+                          quote_cost_scenario: {
+                            quantity: 100,
+                            quantity_basis: 'one_lot',
+                            net_move_pct: -4.99,
+                            slippage_bps_per_side: 5,
+                          },
+                        },
                         'T+5': { status: 'pending' },
                         'T+20': { status: 'pending' },
                       },
@@ -178,15 +221,27 @@ test('shows failed and orphan days without promoting research previews', async (
   expect(await within(panel).findByText('生成失败')).toBeTruthy();
   expect(within(panel).getByText('未形成当日报告')).toBeTruthy();
   fireEvent.click(within(panel).getByText('2026-09-24'));
+  fireEvent.click(await within(panel).findByText('运行记录与核验依据'));
   expect(await within(panel).findByText(/portfolio_snapshot/)).toBeTruthy();
   fireEvent.click(within(panel).getByText('2026-09-23'));
-  expect(await within(panel).findByText(/600869 · buy/)).toBeTruthy();
+  expect(await within(panel).findByText(/600869 · 买入/)).toBeTruthy();
   expect(within(panel).getByText(/信号未绑定当日最终报告/)).toBeTruthy();
   expect(within(panel).getByText(/301251 · buy_candidate/)).toBeTruthy();
   expect(within(panel).getByText(/研究预览 · 不构成账户买入建议/)).toBeTruthy();
   expect(await within(panel).findByText(/-4.57%/)).toBeTruthy();
   expect(within(panel).getByText(/收据已核验/)).toBeTruthy();
+  expect(within(panel).getByText(/冻结报价 09:36:10/)).toBeTruthy();
+  expect(within(panel).getByText(/超额 -5.82 个百分点/)).toBeTruthy();
+  expect(within(panel).getByText(/报价起算扣费后 -4.99%/)).toBeTruthy();
   expect(within(panel).queryByText(/正式信号方向命中/)).toBeNull();
+  expect(
+    within(panel).getAllByText(/冻结报价前后扫描结果未通过一致性校验/),
+  ).toHaveLength(1);
+  expect(within(panel).queryByText('风险调整动量')).toBeNull();
+  fireEvent.click(within(panel).getByRole('button', { name: /比较选股排序/ }));
+  expect(await within(panel).findByText('风险调整动量')).toBeTruthy();
+  expect(within(panel).getByText('+0.28%')).toBeTruthy();
+  expect(within(panel).getByText('-1.18%')).toBeTruthy();
   expect(
     within(
       within(panel).getByText(/301251 · buy_candidate/).parentElement!,

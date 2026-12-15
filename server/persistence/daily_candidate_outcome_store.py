@@ -6,15 +6,16 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from analytics.dataset_snapshot import verify_backtest_dataset_snapshot_replay
 from data.market_daily_store import (
+    read_verified_market_daily_receipt_records_on_connection,
     stock_receipt_uses_provider_units,
-    verify_market_daily_receipt_on_connection,
 )
 from data.meta_store_connection import connect_meta_sqlite
 from server.persistence.connection import connect_sqlite
@@ -66,15 +67,151 @@ def replay_research_dataset_snapshot(
         raise CandidateOutcomeStoreUnavailable from exc
 
 
+def read_frozen_stock_quotes(
+    app_path: Path, day: date, valuation_id: str
+) -> dict[str, dict]:
+    """Bind observations to one completed decision refresh, never the latest tick."""
+    from server.persistence.financial_facts_quote_ingestion_uow import (
+        quote_completion_fingerprint,
+    )
+
+    try:
+        with closing(connect_sqlite(app_path, readonly=True)) as conn:
+            conn.execute("BEGIN")
+            runs = conn.execute(
+                """SELECT run_id,metadata_json,finished_at,success_count,cache_hit_count,error_message FROM quote_fetch_runs
+                   WHERE trigger='daily_candidate_signal_quote_freeze'
+                     AND status='success' AND failure_count=0
+                     AND started_at >= ? AND started_at < ?""",
+                (day.isoformat(), (day + timedelta(days=1)).isoformat()),
+            ).fetchall()
+            matches = []
+            for run_id, raw, finished, count, cached, error in runs:
+                meta = json.loads(raw)
+                # The writer adds publication and request scope after hashing
+                # the fetch completion. Recompute its exact original payload.
+                digest = quote_completion_fingerprint(
+                    finished_at=finished,
+                    status="success",
+                    success_count=count,
+                    failure_count=0,
+                    cache_hit_count=cached,
+                    error_message=error,
+                    metadata={
+                        k: v
+                        for k, v in meta.items()
+                        if k
+                        not in {
+                            "quote_publication_completion_fingerprint",
+                            "valuation_snapshot_id",
+                            "valuation_snapshot_status",
+                            "requested_symbols",
+                            "instrument_types",
+                            "asset_types",
+                            "quote_ingestion_contract",
+                        }
+                    },
+                )
+                if (
+                    meta.get("valuation_snapshot_id") == valuation_id
+                    and meta.get("decision_date") == day.isoformat()
+                    and meta.get("run_id") == run_id
+                    and meta.get("quote_publication_completion_fingerprint") == digest
+                    and count == len(meta["symbols"]) == len(meta["raw_results"])
+                    and not meta.get("prepublication_blockers")
+                    and not meta.get("capture_scope")
+                ):
+                    matches.append((run_id, meta, finished))
+            if len(matches) != 1:
+                return {}
+            run_id, meta, finished = matches[0]
+            stamps = {
+                r["symbol"]: r["quote_timestamp"]
+                for r in meta["raw_results"]
+                if r["status"] == "refreshed" and r["asset_class"] == "stock"
+            }
+            rows = conn.execute(
+                """SELECT symbol,price,timestamp,provider_name FROM quote_snapshots
+                   WHERE fetch_run_id=? AND asset_class='stock'
+                   AND quote_status IN ('live','confirmed')""",
+                (run_id,),
+            ).fetchall()
+            if len(rows) != len(stamps) or sorted(stamps) != sorted(meta["symbols"]):
+                return {}
+            result = {}
+            end = datetime.fromisoformat(finished)
+            if end.utcoffset() is None:
+                return {}
+            end = end.astimezone(ZoneInfo("Asia/Shanghai"))
+            if end.date() != day or not time(9, 35) <= end.time() < time(9, 45):
+                return {}
+            for symbol, price, stamp, provider in rows:
+                instant = datetime.fromisoformat(stamp)
+                if (
+                    instant.utcoffset() is None
+                    or instant != datetime.fromisoformat(stamps[symbol])
+                    or not 0 <= (end - instant).total_seconds() <= 300
+                    or _positive_decimal(price) is None
+                    or not provider
+                ):
+                    return {}
+                local = instant.astimezone(ZoneInfo("Asia/Shanghai"))
+                if local.date() != day:
+                    return {}
+                result[symbol] = {
+                    "price": str(price),
+                    "timestamp": local.isoformat(),
+                    "provider": provider,
+                    "run_id": run_id,
+                }
+            return result if len(result) == len(rows) else {}
+    except (
+        OSError,
+        sqlite3.Error,
+        KeyError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+    ):
+        return {}
+
+
 class CandidateOutcomeReceiptReader:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._conn = connection
         self._receipts: dict[
             tuple[str, str], tuple[dict[str, Any] | None, str | None]
         ] = {}
-        self._bars: dict[
-            tuple[str, str, str], tuple[dict[str, Any] | None, str | None]
-        ] = {}
+        self._anchors: dict[date, dict[str, list[str]]] = {}
+        self._records: dict[tuple[str, str], dict[str, tuple]] = {}
+        self._comparisons: dict[tuple[date, date, str], dict[str, Any]] = {}
+
+    def market_comparison(
+        self, first: date, last: date, provider: str
+    ) -> dict[str, Any]:
+        """Descriptive matched-stock mean, not a tradable index or net benchmark."""
+        key = (first, last, provider)
+        if key not in self._comparisons:
+            entry = self._records.get((first.isoformat(), provider), {})
+            end = self._records.get((last.isoformat(), provider), {})
+            moves = [
+                end[s][5] / row[2] - 1
+                for s, row in entry.items()
+                if s in end
+                and row[2] > 0
+                and end[s][5] > 0
+                and row[6] > 0
+                and end[s][6] > 0
+            ]
+            self._comparisons[key] = {
+                "matched_count": len(moves),
+                "entry_count": len(entry),
+                "mean_move_pct": 100 * sum(moves) / len(moves)
+                if len(moves) > 1
+                else None,
+            }
+        return self._comparisons[key]
 
     def anchor(
         self,
@@ -83,22 +220,27 @@ class CandidateOutcomeReceiptReader:
         symbol: str,
         allowed_fingerprints: set[str],
     ) -> tuple[dict[str, Any] | None, str | None]:
-        rows = self._conn.execute(
-            """SELECT provider_name, receipt_json FROM market_daily_ingestion_receipts
-               WHERE trade_date = ?""",
-            (day.isoformat(),),
-        ).fetchall()
-        matches = []
-        for row in rows:
-            try:
-                receipt = json.loads(str(row["receipt_json"]))
-            except (TypeError, ValueError):
-                continue
-            if (
-                isinstance(receipt, dict)
-                and receipt.get("receipt_fingerprint") in allowed_fingerprints
+        if day not in self._anchors:
+            sources: dict[str, list[str]] = {}
+            for row in self._conn.execute(
+                "SELECT provider_name,receipt_json FROM market_daily_ingestion_receipts WHERE trade_date=?",
+                (day.isoformat(),),
             ):
-                matches.append(str(row["provider_name"]))
+                try:
+                    key = json.loads(str(row["receipt_json"])).get(
+                        "receipt_fingerprint"
+                    )
+                except (AttributeError, TypeError, ValueError):
+                    continue
+                if isinstance(key, str):
+                    sources.setdefault(key, []).append(str(row["provider_name"]))
+            self._anchors[day] = sources
+        matches = [
+            provider
+            for key, providers in self._anchors[day].items()
+            if key in allowed_fingerprints
+            for provider in providers
+        ]
         if len(matches) != 1:
             return None, "anchor_receipt_missing_or_ambiguous"
         return self.bar(day, symbol=symbol, provider=matches[0])
@@ -106,48 +248,25 @@ class CandidateOutcomeReceiptReader:
     def bar(
         self, day: date, *, symbol: str, provider: str
     ) -> tuple[dict[str, Any] | None, str | None]:
-        key = (day.isoformat(), provider, symbol)
-        if key in self._bars:
-            return self._bars[key]
         receipt, reason = self._receipt(day, provider)
         if receipt is None:
-            result = (None, reason)
-        elif symbol not in receipt["symbols"]:
-            result = (None, "symbol_absent_from_verified_receipt")
-        else:
-            cols = {
-                row[1] for row in self._conn.execute("PRAGMA table_info(market_bars)")
-            }
-            has_typed_bars = "instrument_type" in cols
-            table = "market_bars"
-            stock_filter = "instrument_type='stock' AND" if has_typed_bars else ""
-            rows = self._conn.execute(
-                f"""SELECT open, close, volume FROM {table}
-                   WHERE {stock_filter} symbol=? AND frequency='1d'
-                   AND substr(timestamp,1,10)=?""",
-                (symbol, day.isoformat()),
-            ).fetchall()
-            if len(rows) != 1:
-                result = (None, "symbol_bar_missing_or_ambiguous")
-            elif _positive_decimal(rows[0]["volume"]) is None:
-                result = (None, "symbol_session_not_traded")
-            else:
-                result = (
-                    {
-                        "session_date": day.isoformat(),
-                        "symbol": symbol,
-                        "provider": provider,
-                        "open": str(rows[0]["open"]),
-                        "close": str(rows[0]["close"]),
-                        "receipt_fingerprint": receipt["receipt_fingerprint"],
-                        "ingested_at_local": receipt["ingested_at_local"],
-                        "available_at": None,
-                        "available_at_verified": False,
-                    },
-                    None,
-                )
-        self._bars[key] = result
-        return result
+            return None, reason
+        row = self._records[(day.isoformat(), provider)].get(symbol)
+        if row is None:
+            return None, "symbol_absent_from_verified_receipt"
+        if _positive_decimal(row[6]) is None:
+            return None, "symbol_session_not_traded"
+        return {
+            "session_date": day.isoformat(),
+            "symbol": symbol,
+            "provider": provider,
+            "open": str(row[2]),
+            "close": str(row[5]),
+            "receipt_fingerprint": receipt["receipt_fingerprint"],
+            "ingested_at_local": receipt["ingested_at_local"],
+            "available_at": None,
+            "available_at_verified": False,
+        }, None
 
     def _receipt(
         self, day: date, provider: str
@@ -170,7 +289,14 @@ class CandidateOutcomeReceiptReader:
                     isinstance(receipt, dict)
                     and receipt.get("provider_name") == provider
                     and receipt.get("trade_date") == day.isoformat()
-                    and verify_market_daily_receipt_on_connection(self._conn, receipt)
+                    and (
+                        records
+                        := read_verified_market_daily_receipt_records_on_connection(
+                            self._conn, receipt
+                        )
+                    )
+                    is not None
+                    and len({row[0] for row in records}) == len(records)
                 )
             except (KeyError, TypeError, ValueError, sqlite3.Error):
                 valid = False
@@ -179,6 +305,7 @@ class CandidateOutcomeReceiptReader:
             elif stock_receipt_uses_provider_units(receipt):
                 result = (None, "historical_price_basis_unverified")
             else:
+                self._records[key] = {bar[0]: bar for bar in records}
                 result = (
                     {
                         **receipt,
