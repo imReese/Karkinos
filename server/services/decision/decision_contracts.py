@@ -36,7 +36,7 @@ class DecisionProjectionPorts:
         list[dict[str, Any]],
     ]
     journal_by_signal_id: Callable[[Any], dict[int, dict[str, Any]]]
-    validation_by_strategy_id: Callable[[Any], Any]
+    validation_by_strategy_id: Callable[[Any, list[dict[str, Any]]], Any]
     account_truth_evidence: Callable[[Any], dict[str, Any]]
     strategy_attribution_evidence: Callable[
         [Any, Any, list[dict[str, Any]]],

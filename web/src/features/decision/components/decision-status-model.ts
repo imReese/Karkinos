@@ -54,6 +54,26 @@ export function evidenceStatus(candidate: DecisionCandidate) {
   return candidate.evidence.after_cost_oos_validation.status;
 }
 
+export function validationLabel(candidate: DecisionCandidate, locale: Locale) {
+  const item = candidate.evidence.after_cost_oos_validation;
+  const ref = item.backtest_result_id ? `#${item.backtest_result_id} · ` : '';
+  if (item.reason === 'outside_backtest_universe') {
+    return (
+      ref +
+      (locale === 'zh'
+        ? `该标的不在原回测的 ${item.source_universe_count} 只股票中`
+        : `Outside the original ${item.source_universe_count}-stock universe`)
+    );
+  }
+  if (item.reason === 'backtest_universe_missing') {
+    return ref + (locale === 'zh' ? '缺少回测范围' : 'Universe unavailable');
+  }
+  return (
+    (item.source_universe_count ? ref : '') +
+    formatPublicStatus(item.status, locale)
+  );
+}
+
 export function manualStatus(candidate: DecisionCandidate, locale: Locale) {
   if (
     candidate.manual_confirmation_status === 'ready_for_manual_confirmation'

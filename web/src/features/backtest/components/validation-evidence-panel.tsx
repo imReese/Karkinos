@@ -104,6 +104,8 @@ export function ValidationEvidencePanel({
   const pageLabels = copy.backtest.page;
   const afterCost = afterCostFromReport(report);
   const oos = oosFromReport(report);
+  const rolling = report.rolling_oos;
+  const zh = locale === 'zh';
   const oosStrategyAuditId = strategyAuditId(
     oos?.strategy_id,
     pageLabels.strategyNames,
@@ -204,42 +206,55 @@ export function ValidationEvidencePanel({
                   value={oosStrategyAuditId}
                 />
               ) : null}
-              <EvidenceStat
-                label={labels.benchmarkRole}
-                value={translatedBenchmarkRole(
-                  oos.benchmark_role,
-                  pageLabels,
-                  labels.unknown,
-                )}
-              />
-              <EvidenceStat
-                label={labels.split}
-                value={compactTimestamp(oos.split_timestamp)}
-              />
-              <EvidenceStat
-                label={labels.status}
-                value={labels.statusValue(
-                  oos.validation_status,
-                  oos.passed_benchmark,
-                )}
-                valueClassName={validationTone(oos.validation_status)}
-              />
-              <EvidenceStat
-                label={labels.oosReturn}
-                value={formatPercent(oos.out_of_sample?.net_return)}
-              />
-              <EvidenceStat
-                label={labels.excessReturn}
-                value={formatPercent(oos.excess_return)}
-              />
-              <EvidenceStat
-                label={labels.benchmarkReturn}
-                value={formatPercent(oos.benchmark_return)}
-              />
-              <EvidenceStat
-                label={labels.oosFills}
-                value={labels.fillCount(oos.out_of_sample?.fill_count ?? 0)}
-              />
+              {rolling ? (
+                <RollingEvidence rolling={rolling} zh={zh} />
+              ) : oos.validation_mode === 'rolling' ? (
+                <EvidenceStat
+                  label={labels.status}
+                  value={
+                    zh ? '滚动验证证据不完整' : 'Incomplete rolling evidence'
+                  }
+                />
+              ) : (
+                <>
+                  <EvidenceStat
+                    label={labels.benchmarkRole}
+                    value={translatedBenchmarkRole(
+                      oos.benchmark_role,
+                      pageLabels,
+                      labels.unknown,
+                    )}
+                  />
+                  <EvidenceStat
+                    label={labels.split}
+                    value={compactTimestamp(oos.split_timestamp)}
+                  />
+                  <EvidenceStat
+                    label={labels.status}
+                    value={labels.statusValue(
+                      oos.validation_status,
+                      oos.passed_benchmark,
+                    )}
+                    valueClassName={validationTone(oos.validation_status)}
+                  />
+                  <EvidenceStat
+                    label={labels.oosReturn}
+                    value={formatPercent(oos.out_of_sample?.net_return)}
+                  />
+                  <EvidenceStat
+                    label={labels.excessReturn}
+                    value={formatPercent(oos.excess_return)}
+                  />
+                  <EvidenceStat
+                    label={labels.benchmarkReturn}
+                    value={formatPercent(oos.benchmark_return)}
+                  />
+                  <EvidenceStat
+                    label={labels.oosFills}
+                    value={labels.fillCount(oos.out_of_sample?.fill_count ?? 0)}
+                  />
+                </>
+              )}
             </div>
           </EvidenceBlock>
         ) : null}
@@ -274,6 +289,57 @@ export function ValidationEvidencePanel({
         />
       ) : null}
     </section>
+  );
+}
+
+function RollingEvidence({
+  rolling,
+  zh,
+}: {
+  rolling: NonNullable<BacktestReport['rolling_oos']>;
+  zh: boolean;
+}) {
+  return (
+    <>
+      <EvidenceStat
+        label={zh ? '样本外窗口' : 'Test windows'}
+        value={String(rolling.fold_count)}
+      />
+      <EvidenceStat
+        label={zh ? '窗口平均收益' : 'Mean window return'}
+        value={formatPercent(rolling.mean_return)}
+      />
+      <EvidenceStat
+        label={zh ? '连续区间复合收益' : 'Compounded return'}
+        value={
+          rolling.compound_return == null
+            ? zh
+              ? '窗口不连续或重叠'
+              : 'Gaps or overlap'
+            : formatPercent(rolling.compound_return)
+        }
+      />
+      <EvidenceStat
+        label={zh ? '最差窗口' : 'Worst window'}
+        value={formatPercent(rolling.worst_return)}
+      />
+      <EvidenceStat
+        label={zh ? '每窗基准' : 'Per-window benchmark'}
+        value={
+          rolling.benchmark_return == null
+            ? zh
+              ? '未提供'
+              : 'Not supplied'
+            : formatPercent(rolling.benchmark_return)
+        }
+      />
+      {rolling.pass_rate != null && (
+        <EvidenceStat
+          label={zh ? '跑赢基准的窗口占比' : 'Windows beating benchmark'}
+          value={formatPercent(rolling.pass_rate)}
+        />
+      )}
+    </>
   );
 }
 

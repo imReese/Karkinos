@@ -690,7 +690,9 @@ async def build_intraday_decision_payload(
         ports,
         None,
     )
-    validation_by_strategy = await ports.validation_by_strategy_id(prepared["db"])
+    validation_by_strategy = await ports.validation_by_strategy_id(
+        prepared["db"], prepared["actions"]
+    )
     return await asyncio.to_thread(
         _finish_intraday_decision_projection,
         state,
@@ -712,7 +714,9 @@ async def build_today_decision_payload(
         ports,
         portfolio_context,
     )
-    validation_by_strategy = await ports.validation_by_strategy_id(prepared["db"])
+    validation_by_strategy = await ports.validation_by_strategy_id(
+        prepared["db"], prepared["actions"]
+    )
     return await asyncio.to_thread(
         _finish_today_decision_projection,
         state,

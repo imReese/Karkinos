@@ -28,8 +28,15 @@ export type {
   CorporateActionMode,
 } from './corporate-action-contracts';
 
-import type { BacktestMetrics } from './metric-contracts';
-export type { BacktestMetrics } from './metric-contracts';
+import type {
+  BacktestMetrics,
+  OutOfSampleValidation,
+} from './metric-contracts';
+export type {
+  BacktestMetrics,
+  OutOfSampleValidation,
+  ValidationSegmentEvidence,
+} from './metric-contracts';
 
 export type DatasetQualityIssue = {
   code: string;
@@ -122,33 +129,6 @@ export type AfterCostEvidence = {
   gross_turnover?: number;
   cost_assumptions?: string[];
   slippage_assumptions?: string[];
-  assumptions?: string[];
-  limitations?: string[];
-};
-
-export type ValidationSegmentEvidence = {
-  start_timestamp?: string;
-  end_timestamp?: string;
-  initial_equity?: number;
-  final_equity?: number;
-  net_pnl?: number;
-  net_return?: number;
-  total_cost?: number;
-  gross_pnl_before_costs?: number;
-  gross_return_before_costs?: number;
-  fill_count?: number;
-};
-
-export type OutOfSampleValidation = {
-  strategy_id?: string;
-  benchmark_role?: string;
-  split_timestamp?: string;
-  in_sample?: ValidationSegmentEvidence;
-  out_of_sample?: ValidationSegmentEvidence;
-  benchmark_return?: number | null;
-  excess_return?: number | null;
-  passed_benchmark?: boolean | null;
-  validation_status?: string;
   assumptions?: string[];
   limitations?: string[];
 };
@@ -488,6 +468,14 @@ export type BacktestCompareResponse = {
 };
 
 export type BacktestReport = {
+  rolling_oos?: {
+    fold_count: number;
+    mean_return: number;
+    worst_return: number;
+    compound_return: number | null;
+    benchmark_return: number | null;
+    pass_rate: number | null;
+  } | null;
   evidence_invalidation?: Record<string, unknown> | null;
   id: number;
   created_at: string;

@@ -21,6 +21,7 @@ import {
   accountTruthTone,
   decisionTone,
   evidenceStatus,
+  validationLabel,
   formatPaperShadowCountMap,
   formatPaperShadowRefs,
   formatPaperShadowStatusCountMap,
@@ -358,7 +359,7 @@ export function candidateEvidenceChainItems(
     },
     {
       label: labels.researchEvidence,
-      value: formatPublicStatus(evidenceStatus(candidate), locale),
+      value: validationLabel(candidate, locale),
       tone: decisionTone(evidenceStatus(candidate)),
     },
     {

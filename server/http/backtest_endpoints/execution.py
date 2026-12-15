@@ -109,7 +109,10 @@ def create_router(dependencies: ExecutionEndpointDependencies) -> APIRouter:
             raise_strategy_input_error(exc)
         result_id, metrics_json = await save_result(state.db, request, bt_result)
 
+        from analytics.oos_validation import rolling_oos_summary
+
         return BacktestResponse(
+            rolling_oos=rolling_oos_summary(metrics_json.get("oos_validation")),
             id=result_id,
             created_at="",
             config=request,

@@ -151,6 +151,7 @@ export type DecisionCandidate = {
       reasons: string[];
     };
     after_cost_oos_validation: {
+      source_universe_count?: number;
       status: string;
       strategy_id?: string | null;
       backtest_result_id?: number | null;

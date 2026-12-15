@@ -150,3 +150,24 @@ test('does not label an unsupported saved policy as next-bar execution', () => {
   expect(screen.getByText(/Execution timing not evaluated/)).toBeTruthy();
   expect(screen.queryByText(/Signal after a completed bar/)).toBeNull();
 });
+
+test('rolling windows separate mean and compounded returns without implying benchmark support', () => {
+  const report = reportWithOosStrategy('dual_ma');
+  report.rolling_oos = {
+    fold_count: 2,
+    mean_return: 0.005,
+    worst_return: -0.1,
+    compound_return: -0.001,
+    benchmark_return: null,
+    pass_rate: null,
+  };
+  render(
+    <PreferencesProvider>
+      <ValidationEvidencePanel report={report} />
+    </PreferencesProvider>,
+  );
+  expect(screen.getByText(/Mean window return|窗口平均收益/)).toBeTruthy();
+  expect(screen.getByText(/Compounded return|连续区间复合收益/)).toBeTruthy();
+  expect(screen.getByText(/Not supplied|未提供/)).toBeTruthy();
+  expect(screen.getByText('-0.1%')).toBeTruthy();
+});

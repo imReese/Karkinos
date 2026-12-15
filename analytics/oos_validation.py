@@ -381,6 +381,42 @@ def is_valid_rolling_out_of_sample_validation_evidence(
     )
 
 
+def rolling_oos_summary(value: Any) -> dict[str, Any] | None:
+    """Derive a read-only summary without changing signed historical evidence."""
+    try:
+        if not is_valid_rolling_out_of_sample_validation_evidence(
+            value, minimum_fold_count=1
+        ):
+            return None
+        folds = value["folds"]
+        segments = [fold["out_of_sample"] for fold in folds]
+        # Overlapping or gapped windows cannot form a single portfolio path.
+        contiguous = value["step_points"] == value["test_window_points"] and all(
+            prev["end_timestamp"] == fold["train_segment"]["end_timestamp"]
+            and _close_decimal(
+                Decimal(str(prev["final_equity"])),
+                Decimal(str(fold["out_of_sample"]["initial_equity"])),
+            )
+            for prev, fold in zip(segments, folds[1:])
+        )
+        initial = Decimal(str(segments[0]["initial_equity"]))
+        return {
+            "fold_count": len(folds),
+            "mean_return": value["aggregate"]["mean_out_of_sample_return"],
+            "worst_return": value["aggregate"]["worst_out_of_sample_return"],
+            "compound_return": float(
+                Decimal(str(segments[-1]["final_equity"])) / initial - 1
+            )
+            if contiguous and initial > 0
+            else None,
+            # The persisted rolling contract validates one fixed hurdle for all folds.
+            "benchmark_return": folds[0]["benchmark_return"],
+            "pass_rate": value["aggregate"]["pass_rate"],
+        }
+    except (ValueError, TypeError, KeyError, ArithmeticError):
+        return None
+
+
 def build_out_of_sample_validation(
     *,
     strategy_id: str,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import sqlite3
@@ -210,6 +211,9 @@ class BacktestResultsRepository:
             return [with_backtest_invalidation(conn, dict(row)) for row in rows]
 
     async def get_result(self, result_id: int) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self._get_result, result_id)
+
+    def _get_result(self, result_id: int) -> dict[str, Any] | None:
         with connect_sqlite(self._database_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(

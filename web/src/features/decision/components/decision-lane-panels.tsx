@@ -22,6 +22,7 @@ import {
   accountTruthValue,
   decisionTone,
   evidenceStatus,
+  validationLabel,
   manualStatus,
   normalizeStatus,
   strategyAttributionAuditId,
@@ -358,7 +359,7 @@ function DecisionCandidateCard({
         />
         <EvidenceLine
           label={labels.afterCostOos}
-          value={formatPublicStatus(evidenceStatus(candidate), locale)}
+          value={validationLabel(candidate, locale)}
           tone={decisionTone(evidenceStatus(candidate))}
         />
         <EvidenceLine

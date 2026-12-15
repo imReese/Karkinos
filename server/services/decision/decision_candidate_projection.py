@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from copy import deepcopy
 from typing import Any, Callable
@@ -17,23 +18,82 @@ from server.services.decision.decision_contracts import (
     float_or_none,
     json_object,
     normalize_decision_action,
+    parse_action_timestamp,
 )
 from server.services.market.asset_metadata import resolve_asset_metadata
 
 
-async def validation_by_strategy_id(db: Any) -> dict[str, dict[str, Any]]:
-    reader = getattr(db, "get_backtest_results", None)
-    if not callable(reader):
-        return {}
-    rows = reader()
-    if inspect.isawaitable(rows):
-        rows = await rows
+async def validation_by_strategy_id(
+    db: Any, actions: list[dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    """Read only the promoted result for each shadow strategy in this projection."""
+    from server.services.research.strategy_promotion_support import (
+        AI_SHADOW_STRATEGY_PREFIX,
+    )
+
+    requested = {str(a.get("strategy_id") or "") for a in actions} - {
+        "",
+        "ai_formula_research",
+    }
+    shadow = {k for k in requested if k.startswith(AI_SHADOW_STRATEGY_PREFIX)}
     indexed: dict[str, dict[str, Any]] = {}
-    for row in rows or []:
-        strategy_id = backtest_strategy_id(row)
-        if not strategy_id or strategy_id in indexed:
-            continue
-        indexed[str(strategy_id)] = backtest_validation_row(row)
+    state_reader = getattr(db, "get_strategy_promotion_state_sync", None)
+    result_reader = getattr(db, "get_backtest_result", None)
+    if callable(state_reader) and callable(result_reader):
+        for key in sorted(shadow):
+            state = await asyncio.to_thread(state_reader, key)
+            if (
+                not state
+                or state.get("strategy_id") != key
+                or state.get("stage") != "paper_shadow"
+            ):
+                continue
+            result_id = state.get("backtest_result_id")
+            if type(result_id) is not int or result_id <= 0:
+                continue
+            row = result_reader(result_id)
+            if inspect.isawaitable(row):
+                row = await row
+            if (
+                not row
+                or row.get("id") != result_id
+                or row.get("evidence_invalidation") is not None
+                or backtest_strategy_id(row) != "ai_formula_research"
+            ):
+                continue
+            assets = json_object(row.get("config_json")).get("assets")
+            indexed[key] = {
+                **backtest_validation_row(row),
+                "source_universe": frozenset(
+                    a["symbol"]
+                    for a in assets
+                    if isinstance(a, dict)
+                    and a.get("asset_class") == "stock"
+                    and isinstance(a.get("symbol"), str)
+                )
+                if isinstance(assets, list)
+                else frozenset(),
+            }
+
+    # Built-ins retain name-based historical reference reports. A generic
+    # formula identifier never identifies an individual formula or its parameters.
+    ordinary = requested - shadow
+    reader = getattr(db, "get_backtest_results", None)
+    if ordinary and callable(reader):
+        rows = reader()
+        if inspect.isawaitable(rows):
+            rows = await rows
+        for row in rows or []:
+            strategy_id = backtest_strategy_id(row)
+            if (
+                strategy_id not in ordinary
+                or row.get("evidence_invalidation") is not None
+            ):
+                continue
+            indexed[strategy_id] = backtest_validation_row(row)
+            ordinary.remove(strategy_id)
+            if not ordinary:
+                break
     return indexed
 
 
@@ -119,7 +179,11 @@ def decision_candidate(
     ):
         manual_confirmation_status = "strategy_advancement_review_required"
     risk_gate = risk_gate_evidence(action)
-    validation = after_cost_oos_validation_evidence(action, validation_by_strategy)
+    validation = after_cost_oos_validation_evidence(
+        action,
+        validation_by_strategy,
+        promotion=strategy_order_generation.get("promotion"),
+    )
     paper_shadow = paper_shadow_resolver(
         action,
         manual_confirmation_status,
@@ -233,6 +297,8 @@ def risk_gate_evidence(action: dict[str, Any]) -> dict[str, Any]:
 def after_cost_oos_validation_evidence(
     action: dict[str, Any],
     validation_by_strategy: dict[str, dict[str, Any]],
+    *,
+    promotion: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     strategy_id = action.get("strategy_id")
     if not strategy_id:
@@ -243,6 +309,40 @@ def after_cost_oos_validation_evidence(
             "status": "not_attached",
             "strategy_id": strategy_id,
             "reason": "no_matching_backtest_validation_evidence",
+        }
+    universe = validation.get("source_universe")
+    # The gate independently verifies the strategy artifact, parameters and
+    # promotion. Reject changes between the two reads.
+    if universe is not None and (
+        not promotion
+        or promotion.get("status") != "pass"
+        or promotion.get("strategy_id") != strategy_id
+        or promotion.get("backtest_result_id") != validation.get("backtest_result_id")
+    ):
+        return {
+            "status": "not_attached",
+            "strategy_id": strategy_id,
+            "reason": "promotion_binding_mismatch",
+        }
+    created = parse_action_timestamp(validation.get("backtest_created_at"))
+    action_at = parse_action_timestamp(action.get("timestamp"))
+    if (universe is not None and (not created or not action_at)) or (
+        created and action_at and created > action_at
+    ):
+        return {
+            "status": "not_attached",
+            "strategy_id": strategy_id,
+            "reason": "backtest_unavailable_at_action",
+        }
+    if universe is not None and str(action.get("symbol")) not in universe:
+        return {
+            "status": "not_attached",
+            "reason": "outside_backtest_universe"
+            if universe
+            else "backtest_universe_missing",
+            "strategy_id": strategy_id,
+            "backtest_result_id": validation["backtest_result_id"],
+            "source_universe_count": len(universe),
         }
     after_cost = dict(validation.get("after_cost") or {})
     oos_validation = dict(validation.get("oos_validation") or {})
@@ -255,6 +355,7 @@ def after_cost_oos_validation_evidence(
         missing.append("out_of_sample_validation")
     return {
         "status": "attached" if not missing else "incomplete",
+        **({"source_universe_count": len(universe)} if universe is not None else {}),
         "strategy_id": strategy_id,
         "backtest_result_id": validation.get("backtest_result_id"),
         "backtest_created_at": validation.get("backtest_created_at"),

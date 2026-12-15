@@ -9,6 +9,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from analytics.oos_validation import (
+    ROLLING_OOS_EVIDENCE_SCHEMA_VERSION,
+    rolling_oos_summary,
+)
 from data.market_data import is_fund_estimate_quote_source
 from server.contracts.content_identity import canonical_json, content_fingerprint
 from server.contracts.decision_quality import (
@@ -365,12 +369,23 @@ def _benchmark_aware_dimension(
             _mapping(candidate.get("evidence")).get("after_cost_oos_validation")
         )
         oos = _mapping(validation.get("oos_validation"))
+        rolling = (
+            oos.get("validation_mode") == "rolling"
+            or oos.get("schema_version") == ROLLING_OOS_EVIDENCE_SCHEMA_VERSION
+            or "folds" in oos
+        )
+        summary = rolling_oos_summary(oos) if rolling else None
+        benchmark = (
+            (summary or {}).get("benchmark_return")
+            if rolling
+            else oos.get("benchmark_return")
+        )
         supplied = (
             validation.get("status") == "attached"
             and validation.get("backtest_result_id") is not None
             and bool(str(oos.get("benchmark_role") or "").strip())
-            and oos.get("benchmark_return") is not None
-            and oos.get("validation_status") != "benchmark_not_supplied"
+            and benchmark is not None
+            and oos.get("validation_status") in {"benchmark_passed", "benchmark_failed"}
         )
         reference = _candidate_ref(candidate)
         if supplied:
@@ -382,8 +397,11 @@ def _benchmark_aware_dimension(
                 "candidate": reference,
                 "backtest_result_id": validation.get("backtest_result_id"),
                 "benchmark_role": oos.get("benchmark_role"),
-                "benchmark_return": oos.get("benchmark_return"),
-                "passed_benchmark": oos.get("passed_benchmark"),
+                "benchmark_return": benchmark,
+                "passed_benchmark": oos.get("validation_status") == "benchmark_passed"
+                if rolling and supplied
+                else oos.get("passed_benchmark"),
+                **({"rolling": summary} if summary else {}),
                 "validation_status": oos.get("validation_status"),
             }
         )
@@ -502,6 +520,11 @@ def _candidate_identity(candidate: dict[str, Any]) -> dict[str, Any]:
         "benchmark_role": oos.get("benchmark_role"),
         "benchmark_return": oos.get("benchmark_return"),
         "benchmark_validation_status": oos.get("validation_status"),
+        **(
+            {"rolling_evidence_fingerprint": oos.get("evidence_fingerprint")}
+            if oos.get("validation_mode") == "rolling"
+            else {}
+        ),
         "data_status": data.get("status"),
         "journaled": journal.get("has_journal_entry") is True,
     }

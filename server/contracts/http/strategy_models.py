@@ -115,6 +115,7 @@ class BacktestFill(BaseModel):
 
 
 class BacktestResponse(BaseModel):
+    rolling_oos: dict[str, Any] | None = None
     id: int
     created_at: str
     config: BacktestRequest

@@ -100,7 +100,10 @@ def create_router(dependencies: ResultEndpointDependencies) -> APIRouter:
         )
         evidence_json = _json_object(metrics_json.get("evidence_bundle"))
 
+        from analytics.oos_validation import rolling_oos_summary
+
         return BacktestResponse(
+            rolling_oos=rolling_oos_summary(metrics_json.get("oos_validation")),
             id=row["id"],
             created_at=row["created_at"],
             config=BacktestRequest(**config_data),

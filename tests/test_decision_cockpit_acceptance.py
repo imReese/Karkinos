@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -148,7 +149,8 @@ def test_fixture_cache_to_decision_api_dashboard_contract(
 
     db = AppDatabase(tmp_path / "app.db")
     db.init_sync()
-    signal = signal_events[0]
+    # Replay this signal as a fresh task after the training data and report.
+    signal = replace(signal_events[0], timestamp=pd.Timestamp("2026-02-06T10:00:00"))
     db.save_signal_sync(
         timestamp=signal.timestamp.isoformat(),
         strategy_id=signal.strategy_id,
@@ -249,6 +251,10 @@ def test_fixture_cache_to_decision_api_dashboard_contract(
     metrics_json = result.metrics.to_json_dict()
     metrics_json["evidence_bundle"] = result.evidence_bundle.to_json_dict()
     metrics_json["oos_validation"] = oos_validation.to_json_dict()
+    monkeypatch.setattr(
+        "server.persistence.backtest_results.datetime",
+        SimpleNamespace(now=lambda: datetime(2026, 2, 5, 17)),
+    )
     backtest_result_id = asyncio.run(
         db.save_backtest_result(
             config_json=json.dumps(
@@ -300,7 +306,7 @@ def test_fixture_cache_to_decision_api_dashboard_contract(
     )
     risk_bus.publish_and_process(
         OrderIntentEvent(
-            timestamp=datetime(2026, 1, 30, 14, 50),
+            timestamp=signal.timestamp.to_pydatetime(),
             intent_id="INTENT-DECISION-1",
             strategy_id=signal.strategy_id,
             symbol=symbol,
