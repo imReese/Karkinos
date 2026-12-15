@@ -280,6 +280,44 @@ def test_delayed_history_counts_one_job_even_if_two_sources_hit_their_caps(db):
     )
     assert reset["delayed"]["history_jobs_at_provider_limit"] == 0
 
+    queue.set_queue_paused(
+        "older_batch",
+        paused=True,
+        expected_revision=0,
+        now=NOW,
+        actor="operator",
+        reason="Overlapping inputs",
+        job_ids=[job.job_id],
+    )
+    paused = market_daily_provider_call_budget_status(db.path, now=NOW)
+    assert paused["delayed"]["count"] == 0
+    assert paused["delayed"]["next_at"] is None
+    assert paused["delayed"]["history_jobs_at_provider_limit"] == 0
+    assert paused["groups"] == status["groups"]
+
+    queue.set_queue_paused(
+        "older_batch",
+        paused=False,
+        expected_revision=1,
+        now=NOW,
+        actor="operator",
+        reason="Resume",
+    )
+    assert (
+        market_daily_provider_call_budget_status(db.path, now=NOW)["delayed"]
+        == status["delayed"]
+    )
+    queue.enqueue_successor(
+        queue.get(job.job_id),
+        {**job.payload, "observation_round": "replacement"},
+        now=NOW,
+        actor="operator",
+        reason="Replace original",
+    )
+    after = market_daily_provider_call_budget_status(db.path, now=NOW)
+    assert after["delayed"] == paused["delayed"]
+    assert after["groups"] == status["groups"]
+
 
 def test_transport_suppression_is_shared_temporary_and_not_a_quota(db):
     from data.market.provider_requests import deprioritized_endpoints

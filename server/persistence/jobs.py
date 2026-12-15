@@ -32,7 +32,7 @@ _JOB_SELECT = """
 """
 # A missing or malformed control blocks only its assigned jobs. Ordinary jobs
 # retain their existing scheduling. Apply this inside the claim transaction.
-_ACTIVE_QUEUE_FILTER = """
+SCHEDULABLE_JOB_FILTER = """
  AND NOT EXISTS (
     SELECT 1 FROM runtime_controls AS member
     WHERE member.key = 'job_queue_member:' || job_runs.job_id
@@ -47,8 +47,6 @@ _ACTIVE_QUEUE_FILTER = """
           ELSE 0 END
       )
  )
-"""
-_UNREPLACED_JOB_FILTER = """
  AND NOT EXISTS (
     SELECT 1 FROM runtime_controls AS successor
     WHERE successor.key = 'job_successor:' || job_runs.job_id
@@ -69,8 +67,7 @@ def pending_market_inputs(conn: sqlite3.Connection, *, before: datetime):
     return conn.execute(
         "SELECT kind,payload_json FROM job_runs WHERE kind in ('market_daily_verified','research_corporate_action_day') "
         "AND status IN ('queued','running') AND available_at<?"
-        + _ACTIVE_QUEUE_FILTER
-        + _UNREPLACED_JOB_FILTER,
+        + SCHEDULABLE_JOB_FILTER,
         (job_time(before),),
     )
 
@@ -667,16 +664,14 @@ class SQLiteJobStore:
                 "lease_owner=NULL, lease_expires_at=NULL, updated_at=? "
                 "WHERE kind=? AND status='running' AND lease_expires_at<=? AND attempt>=max_attempts"
                 + identity_filter
-                + _ACTIVE_QUEUE_FILTER
-                + _UNREPLACED_JOB_FILTER,
+                + SCHEDULABLE_JOB_FILTER,
                 (at, kind, at, *identity_values),
             )
             row = conn.execute(
                 _JOB_SELECT + " WHERE kind=? AND attempt<max_attempts AND "
                 "((status='queued' AND available_at<=?) OR (status='running' AND lease_expires_at<=?)) "
                 + identity_filter
-                + _ACTIVE_QUEUE_FILTER
-                + _UNREPLACED_JOB_FILTER
+                + SCHEDULABLE_JOB_FILTER
                 + " ORDER BY created_at, job_id LIMIT 1",
                 (kind, at, at, *identity_values),
             ).fetchone()

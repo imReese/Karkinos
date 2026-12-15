@@ -12,7 +12,11 @@ from zoneinfo import ZoneInfo
 from data.market.contracts import MarketDataProviderDescriptor
 from server.contracts.jobs import JobLease, job_time
 from server.persistence.connection import connect_sqlite
-from server.persistence.jobs import pending_market_inputs, require_job_lease
+from server.persistence.jobs import (
+    SCHEDULABLE_JOB_FILTER,
+    pending_market_inputs,
+    require_job_lease,
+)
 from server.persistence.market_request_budget import MarketRequestBudget
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -215,7 +219,8 @@ def _delayed_jobs(conn: sqlite3.Connection, now: datetime) -> dict[str, object]:
         FROM job_runs WHERE status='queued' AND available_at>?
         AND kind IN ('market_daily_verified','market_daily_collection','research_corporate_action_day')
         AND error IN (?, 'tushare_dividend_rate_limited','VerifiedDailyMarketDataUnavailable')
-        """,
+        """
+        + SCHEDULABLE_JOB_FILTER,
         (
             now.astimezone(_SHANGHAI).date().isoformat(),
             _HISTORY_JOB_PROVIDER_LIMIT,
