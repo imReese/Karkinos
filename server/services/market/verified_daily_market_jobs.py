@@ -63,6 +63,22 @@ class VerifiedDailyMarketJobPlan:
         return len(self.jobs)
 
 
+def expired_warmup_without_evidence(job: JobRun) -> bool:
+    """Only an abandoned historical input with no result or diagnostic can restart."""
+    return (
+        job.kind == VERIFIED_DAILY_MARKET_JOB
+        and job.status == "failed"
+        and job.error == "lease_expired_attempts_exhausted"
+        and job.payload.get("observation_round") == "historical_warmup_range.v1"
+        and job.payload.get("range_start_date") is not None
+        and "observation_automation" not in job.payload
+        and job.failure_evidence_ref is None
+        and job.result_ref is None
+        and job.lease_owner is None
+        and job.lease_expires_at is None
+    )
+
+
 def can_recover_verified_daily_market_job(job: JobRun) -> bool:
     """Fresh recovery is for missing/unavailable inputs, never known conflicts."""
     return (
@@ -73,7 +89,8 @@ def can_recover_verified_daily_market_job(job: JobRun) -> bool:
         )
         and not (job.failure_evidence_ref or "").startswith("verification:")
         and (
-            job.error
+            expired_warmup_without_evidence(job)
+            or job.error
             in {"verified_daily_market_quality_blocked", "WorkerExecutionAborted"}
             or (
                 job.status == "queued"

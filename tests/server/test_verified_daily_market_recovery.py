@@ -242,3 +242,82 @@ def test_recovery_rejects_active_completed_or_conflicting_originals(tmp_path, st
         recover(jobs, original)
     assert jobs.get_successor(original.job_id) is None
     assert raw(jobs, original.job_id) == before
+
+
+@pytest.mark.parametrize(
+    "outcome", ["deferred_then_verified", "lost_again", "conflict"]
+)
+def test_current_range_can_recover_one_expired_lease_without_erasing_its_history(
+    tmp_path, monkeypatch, outcome
+):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    store = SQLiteJobStore(db.path)
+    monkeypatch.setattr(
+        "server.services.market.verified_daily_market_jobs.resolve_verified_closed_trading_dates_in_range",
+        lambda *_args, **_kwargs: (
+            SimpleNamespace(
+                trade_date=DAY.isoformat(), calendar_evidence_refs=("calendar:fixture",)
+            ),
+        ),
+    )
+
+    def prepare(now):
+        return _forward_seed_jobs(
+            db,
+            _config(),
+            expected={DAY: STOCKS},
+            prefix=None,
+            through=DAY,
+            now=now,
+            replacements={},
+        )
+
+    kind = "market_daily_verified"
+    start = CHECKED - timedelta(minutes=5)
+    original_id = prepare(start)["job_ids"][0]
+    for i in range(3):
+        job = store.claim(
+            kind, "old", now=start + timedelta(minutes=i), lease_seconds=30
+        )
+        assert job.job_id == original_id
+    assert store.claim(kind, "current", now=CHECKED) is None
+    before = raw(store, original_id)
+    successor_id = prepare(CHECKED)["job_ids"][0]
+    assert successor_id != original_id
+    assert prepare(CHECKED)["job_ids"] == [successor_id]
+    current = store.claim(kind, "fresh", now=CHECKED + timedelta(seconds=1))
+    assert current.job_id == successor_id
+    assert current.payload == provider_fallback_recovery_payload(
+        store.get(original_id).payload
+    )
+    if outcome == "deferred_then_verified":
+        result = publication(tmp_path, monkeypatch, current.payload)
+        store.fail(
+            current.lease,
+            now=CHECKED + timedelta(seconds=6),
+            error=BUDGET_DEFERRED_CODE,
+            retry_seconds=1,
+            preserve_retry_allowance=True,
+        )
+        retry = store.claim(kind, "retry", now=CHECKED + timedelta(seconds=8))
+        store.finish(
+            retry.lease,
+            now=CHECKED + timedelta(seconds=9),
+            result_ref="dataset:" + result.dataset_ref.dataset_id,
+        )
+        assert prepare(CHECKED + timedelta(seconds=10))[0].job_id == successor_id
+    else:
+        store.fail(
+            current.lease,
+            now=CHECKED + timedelta(seconds=5),
+            retryable=False,
+            error="lease_expired_attempts_exhausted"
+            if outcome == "lost_again"
+            else "verified_daily_market_cross_source_conflict",
+        )
+        state = prepare(CHECKED + timedelta(seconds=6))
+        assert state["status"] == "blocked"
+        assert state["job_ids"] == [successor_id]
+        assert store.get_successor(successor_id) is None
+    assert raw(store, original_id) == before

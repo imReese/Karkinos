@@ -49,6 +49,7 @@ _FATAL_NON_RETRYABLE_FAILURE_CODES = frozenset(
         "research_worker_provider_window_blocked",
         "deepseek_peak_pricing_window",
         "deepseek_off_peak_runway_insufficient",
+        "forward_seed_verified_job_failed",
     }
 )
 
@@ -126,18 +127,21 @@ class AiShadowResearchWorker:
         payload = dict(job["payload"])
         lease_generation = int(payload["lease_generation"])
         try:
-            self._require_current_admission(payload)
-            execution_fence = _WorkerProviderExecutionFence(
-                worker=self,
-                job_id=job_id,
-                lease_generation=lease_generation,
-            )
-            runner = self._service_builder(execution_fence)
-            result = await self._run_with_lease(
-                job_id=job_id,
-                lease_generation=lease_generation,
-                runner=runner,
-            )
+            delay = self._admission_delay(payload)
+            if delay is not None:
+                result = delay
+            else:
+                execution_fence = _WorkerProviderExecutionFence(
+                    worker=self,
+                    job_id=job_id,
+                    lease_generation=lease_generation,
+                )
+                runner = self._service_builder(execution_fence)
+                result = await self._run_with_lease(
+                    job_id=job_id,
+                    lease_generation=lease_generation,
+                    runner=runner,
+                )
         except asyncio.CancelledError:
             # Do not release an uncertain attempt.  The durable lease expires and
             # a fresh worker generation may take it over without old-owner commit.
@@ -159,6 +163,18 @@ class AiShadowResearchWorker:
         latest_start = deadline - timedelta(
             seconds=SHADOW_RESEARCH_MINIMUM_OFF_PEAK_RUNWAY_SECONDS
         )
+        if (
+            run_status == "awaiting_verified_research_inputs"
+            and _dependency_blocker(result).get("code")
+            == "forward_seed_verified_job_failed"
+        ):
+            # A terminal capture failure needs evidence repair. Reclaiming the
+            # same model job cannot turn the same failed input into a success.
+            run_status = "failed"
+            result = {
+                "run_status": run_status,
+                "failure_code": "forward_seed_verified_job_failed",
+            }
         if run_status == "completed":
             committed = await asyncio.to_thread(
                 self._store.complete,
@@ -274,7 +290,7 @@ class AiShadowResearchWorker:
             if outcome is None:
                 await asyncio.sleep(max(0.1, poll_seconds))
 
-    def _require_current_admission(self, payload: Mapping[str, Any]) -> None:
+    def _admission_delay(self, payload: Mapping[str, Any]) -> dict[str, Any] | None:
         self._require_current_authority(payload)
         now = self._now()
         decision = DEEPSEEK_PROVIDER_CALL_WINDOW_POLICY.evaluate(
@@ -283,10 +299,14 @@ class AiShadowResearchWorker:
                 seconds=SHADOW_RESEARCH_MINIMUM_OFF_PEAK_RUNWAY_SECONDS
             ),
         )
-        if not decision.allowed:
-            raise PermissionError(
-                decision.failure_code or "research_worker_provider_window_blocked"
-            )
+        if decision.allowed:
+            return None
+        return {
+            "run_status": "deferred_for_provider_off_peak",
+            "failure_code": decision.failure_code
+            or "research_worker_provider_window_blocked",
+            "next_eligible_at": decision.next_eligible_at,
+        }
 
     def _require_current_authority(self, payload: Mapping[str, Any]) -> None:
         now = self._now()

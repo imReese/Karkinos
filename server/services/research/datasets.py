@@ -1387,6 +1387,8 @@ def _forward_seed_jobs(
 ):
     from server.services.market.verified_daily_market_jobs import (
         enqueue_verified_daily_market_jobs_for_range,
+        enqueue_verified_daily_market_recovery,
+        expired_warmup_without_evidence,
         verified_daily_instrument_batches,
     )
 
@@ -1444,20 +1446,42 @@ def _forward_seed_jobs(
         )
     )
     job_store = SQLiteJobStore(db.path)
+    # Re-plan from the current dated membership first. Never sweep unrelated
+    # historical jobs or restart a failed successor. The store atomically
+    # fences the parent, retains its history and reuses the same recovery ID.
+    for job in jobs:
+        if (
+            job.job_id not in replacements
+            and job.queue_name is None
+            and expired_warmup_without_evidence(job)
+            and job_store.get_successor(job.job_id) is None
+        ):
+            enqueue_verified_daily_market_recovery(
+                job_store,
+                job.job_id,
+                now=now,
+                actor="forward_seed_preparation",
+                reason="Current historical warmup lost its lease without publishing evidence",
+            )
     jobs = _forward_seed_replacement_jobs(job_store, jobs, replacements)
     jobs = tuple(verified_daily_job_successor(job_store, job) for job in jobs)
     if any(job.status != "succeeded" for job in jobs):
         from server.persistence.market_daily_call_budget import BUDGET_DEFERRED_CODE
 
+        failed = [job for job in jobs if job.status == "failed"]
+        if failed:
+            return {
+                "status": "blocked",
+                "job_ids": [job.job_id for job in jobs],
+                "last_blocker": {"code": "forward_seed_verified_job_failed"},
+            }
         deferred = [job for job in jobs if job.error == BUDGET_DEFERRED_CODE]
         retry_at = min(
             (job.available_at for job in deferred if job.available_at is not None),
             default=None,
         )
         return {
-            "status": "blocked"
-            if any(job.status == "failed" for job in jobs)
-            else "waiting",
+            "status": "waiting",
             "job_ids": [job.job_id for job in jobs],
             "last_blocker": {"code": BUDGET_DEFERRED_CODE, "available_at": retry_at}
             if deferred
@@ -1566,6 +1590,17 @@ def verified_daily_job_successor(store, original_job):
         request.range_start_date or request.trade_date,
         request.range_end_date or request.trade_date,
     ).to_capture_request()
+    # A range can resume from its own validated partial responses. available_at
+    # advances on budget deferral, while creation is the fixed freshness floor.
+    fresh_from = (
+        replacement.created_at
+        if request.is_range and linked is not None
+        else replacement.available_at
+    )
+    if fresh_from is None:
+        raise ResearchDatasetError(
+            "forward_seed_replacement_capture_scope_or_time_mismatch"
+        )
     for evidence in verification.values():
         if any(
             name not in route.candidates
@@ -1586,7 +1621,7 @@ def verified_daily_job_successor(store, original_job):
             if json.loads(
                 capture.request_json
             ) != capture_request or capture.started_at < datetime.fromisoformat(
-                replacement.available_at
+                fresh_from
             ):
                 raise ResearchDatasetError(
                     "forward_seed_replacement_capture_scope_or_time_mismatch"

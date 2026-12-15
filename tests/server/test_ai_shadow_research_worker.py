@@ -918,3 +918,65 @@ async def test_research_wait_respects_dependency_and_latest_provider_start(
         assert datetime.fromisoformat(
             row["payload"]["available_at"]
         ) == now + timedelta(minutes=5)
+
+
+@pytest.mark.asyncio
+async def test_late_wakeup_expires_without_running_or_claiming_a_model_failure(
+    tmp_path,
+):
+    state, policy = _state(tmp_path)
+    store = AiShadowResearchWorkerJobStore(state.require_database().path)
+    now = datetime(2026, 9, 7, 6, 55, tzinfo=SHANGHAI)
+    job = _enqueue_direct(
+        state=state, policy=policy, store=store, enqueued_at=now - timedelta(hours=2)
+    )
+    worker = AiShadowResearchWorker(
+        state=state,
+        store=store,
+        now=lambda: now,
+        service_builder=lambda _: pytest.fail("provider constructed after cutoff"),
+    )
+    result = await worker.run_one()
+    assert result["disposition"] == "expired"
+    saved = store.get(job["run_id"])
+    assert saved["status"] == "expired"
+    assert (
+        saved["payload"]["first_blocker"]["code"]
+        == "deepseek_off_peak_runway_insufficient"
+    )
+    assert await worker.run_one() is None
+
+
+@pytest.mark.asyncio
+async def test_exhausted_verified_input_does_not_poll_until_model_cutoff(tmp_path):
+    state, policy = _state(tmp_path)
+    store = AiShadowResearchWorkerJobStore(state.require_database().path)
+    now = datetime(2026, 9, 7, 1, tzinfo=SHANGHAI)
+    job = _enqueue_direct(state=state, policy=policy, store=store, enqueued_at=now)
+
+    class FailedInput:
+        async def run_once(self):
+            return {
+                "run_status": "awaiting_verified_research_inputs",
+                "forward_validation": {
+                    "status": "blocked",
+                    "last_blocker": {"code": "forward_seed_verified_job_failed"},
+                },
+            }
+
+    worker = AiShadowResearchWorker(
+        state=state,
+        store=store,
+        now=lambda: now,
+        service_builder=lambda _: FailedInput(),
+    )
+    result = await worker.run_one()
+    assert result["disposition"] == "failed"
+    row = store.get(job["run_id"])
+    assert (
+        row["payload"]["last_result"]["failure_code"]
+        == "forward_seed_verified_job_failed"
+    )
+    assert not AiShadowResearchJobScheduler(
+        state=state, store=store
+    )._should_recover_failed_job(job=row, observed_at=now + timedelta(hours=1))

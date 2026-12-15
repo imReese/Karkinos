@@ -160,6 +160,12 @@ class AiShadowResearchJobScheduler:
         payload = job.get("payload")
         if not isinstance(payload, Mapping):
             return False
+        last = payload.get("last_result")
+        if (
+            isinstance(last, Mapping)
+            and last.get("failure_code") == "forward_seed_verified_job_failed"
+        ):
+            return False
         deadline_text = payload.get("deadline_at")
         if not deadline_text:
             return False

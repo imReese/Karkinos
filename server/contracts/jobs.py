@@ -37,6 +37,7 @@ class JobRun:
     failure_evidence_ref: str | None
     available_at: str | None = None
     queue_name: str | None = None
+    created_at: str | None = None
 
     @property
     def lease(self) -> JobLease:
