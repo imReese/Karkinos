@@ -4442,6 +4442,93 @@ def test_empty_status_roster_triggers_refetch_and_subsequent_reuse(
     assert fetch_count == 1
 
 
+def test_pending_halts_refresh_without_fetching_exchange_lists(tmp_path, monkeypatch):
+    from data.market.capture import read_provider_capture
+    from data.providers import eastmoney
+    from data.providers.akshare import AKShareSource
+    from data.store import (
+        require_stock_master_capture_evidence,
+        stock_master_nontrading_instruments,
+    )
+    from tests.data.providers import test_official_stock_master as master
+    from tests.server.test_deployment_scope_datasets import _composed
+
+    objects, _ = _composed(tmp_path)
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    store = DataStore(tmp_path)
+    day = master.DAYS[-1].isoformat()
+    rows, refs, started, completed = master._capture(objects, status_rows=[])
+    original = store.save_market_universe_snapshot(
+        trade_date=day,
+        provider_name="akshare",
+        members=normalize_a_share_members([row["symbol"] for row in rows]),
+        capture_started_at=started,
+        capture_completed_at=completed,
+        source_metadata=rows,
+        source_capture_ids=refs,
+    )
+    source = AKShareSource()
+    service = MarketUniverseAutomationService(
+        db=db,
+        config=SimpleNamespace(data_source="akshare"),
+        data_store=store,
+        source=source,
+    )
+    monkeypatch.setattr(
+        source,
+        "capture_symbol_metadata",
+        lambda *_args, **_kwargs: pytest.fail("exchange lists are already verified"),
+    )
+    # Collect a later response without changing the original capture timestamps.
+    monkeypatch.setattr(master, "NOW", completed + timedelta(minutes=20))
+    _, later, _, available = master._capture(objects)
+
+    def status_ref(ids):
+        return next(
+            cid
+            for cid in ids
+            if read_provider_capture(objects, objects.resolve_ref(cid)).provider
+            == "baostock"
+        )
+
+    pending, ready = status_ref(refs), status_ref(later)
+    responses = iter([pending, ready])
+
+    def retry(store, *, trade_date):
+        assert trade_date == day
+        return next(responses)
+
+    monkeypatch.setattr(eastmoney, "capture_baostock_stock_status", retry)
+
+    def ensure():
+        return service._ensure_market_universe_snapshot(
+            trade_date=day, master_provider_name="akshare"
+        )
+
+    assert ensure() == (original, True, False, 0, 0)
+    refreshed, contacted, fetched, names, writes = ensure()
+    assert (contacted, fetched, names, writes) == (True, False, 0, 0)
+    assert refreshed["source_capture_ids"] == sorted((set(refs) - {pending}) | {ready})
+    assert refreshed["members"] == original["members"]
+    assert refreshed["capture_started_at"] == original["capture_started_at"]
+    assert (
+        store.get_market_universe_snapshot(
+            trade_date=day, as_of=available - timedelta(seconds=1)
+        )
+        == original
+    )
+    assert (
+        store.get_market_universe_snapshot(trade_date=day, as_of=available) == refreshed
+    )
+    require_stock_master_capture_evidence(objects, refreshed)
+    assert [
+        key.symbol
+        for key in stock_master_nontrading_instruments(refreshed, session_date=day)
+    ] == ["000001"]
+    assert ensure() == (refreshed, False, False, 0, 0)
+
+
 def test_partial_receipt_with_verified_halts_skips_provider_and_has_no_blockers(
     tmp_path,
 ):

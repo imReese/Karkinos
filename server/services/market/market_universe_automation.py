@@ -974,31 +974,22 @@ def validate_market_universe_automation_payload(
     return dict(payload)
 
 
-def _snapshot_has_empty_status_roster(
+def _empty_status_capture(
     objects: ContentAddressedObjectStore,
     snapshot: Mapping[str, Any],
     trade_date: str,
-) -> bool:
-    source_capture_ids = snapshot.get("source_capture_ids")
-    if not source_capture_ids:
-        return False
+) -> str | None:
     from data.market.capture import read_provider_capture
 
-    for cid in source_capture_ids:
-        try:
-            ref = objects.resolve_ref(cid)
-            cap = read_provider_capture(objects, ref)
-            if cap.provider == "baostock" and cap.operation in {
-                "query_all_stock",
-                "daily_stock_status",
-            }:
-                req = json.loads(cap.request_json)
-                day = str(req.get("day") or req.get("trade_date") or "")
-                if day == str(trade_date):
-                    return (cap.record_count or 0) <= 0
-        except Exception:
-            continue
-    return False
+    for cid in snapshot["source_capture_ids"]:
+        cap = read_provider_capture(objects, objects.resolve_ref(cid))
+        if cap.provider == "baostock" and cap.operation == "query_all_stock":
+            if (
+                json.loads(cap.request_json).get("day") == trade_date
+                and cap.record_count == 0
+            ):
+                return cid
+    return None
 
 
 class MarketUniverseAutomationService:
@@ -1680,21 +1671,42 @@ class MarketUniverseAutomationService:
         capture_lister = getattr(
             self._security_master_source, "capture_symbol_metadata", None
         )
-        has_empty_status = False
-        if (
-            snapshot is not None
-            and callable(capture_lister)
-            and snapshot.get("source_capture_ids")
-        ):
-            try:
-                objects = ContentAddressedObjectStore(
-                    self._data_store._root / "research" / "objects"
+        empty_status = None
+        if snapshot and callable(capture_lister) and snapshot.get("source_capture_ids"):
+            objects = ContentAddressedObjectStore(
+                self._data_store._root / "research" / "objects"
+            )
+            empty_status = _empty_status_capture(objects, snapshot, trade_date)
+            refresh_status = getattr(
+                self._security_master_source, "refresh_symbol_status", None
+            )
+            if empty_status and callable(refresh_status):
+                from data.store import require_stock_master_capture_evidence
+
+                # The exchange lists were already captured. Only the dated status
+                # was pending. Keep the original roster and its observation time.
+                require_stock_master_capture_evidence(objects, snapshot)
+                refreshed = refresh_status(
+                    objects,
+                    trade_date=trade_date,
+                    roster_capture_ids=[
+                        cid
+                        for cid in snapshot["source_capture_ids"]
+                        if cid != empty_status
+                    ],
                 )
-                has_empty_status = _snapshot_has_empty_status_roster(
-                    objects, snapshot, trade_date
-                )
-            except Exception:
-                has_empty_status = False
+                if refreshed is not None:
+                    rows, refs, started, completed = refreshed
+                    snapshot = self._data_store.save_market_universe_snapshot(
+                        trade_date=trade_date,
+                        provider_name=master_provider_name,
+                        members=snapshot["members"],
+                        capture_started_at=started,
+                        capture_completed_at=completed,
+                        source_metadata=rows,
+                        source_capture_ids=refs,
+                    )
+                return snapshot, True, False, 0, 0
 
         if (
             snapshot is None
@@ -1708,7 +1720,7 @@ class MarketUniverseAutomationService:
                 and callable(metadata_lister)
             )
             or (callable(capture_lister) and not snapshot.get("source_capture_ids"))
-            or has_empty_status
+            or empty_status is not None
         ):
             capture_started_at = self._capture_clock()
             metadata_lister = getattr(
