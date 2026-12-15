@@ -292,6 +292,13 @@ export function ValidationEvidencePanel({
   );
 }
 
+function windowReturn(value: number) {
+  return formatPercent(value, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: Math.abs(value) < 0.00005 ? 4 : 2,
+  });
+}
+
 function RollingEvidence({
   rolling,
   zh,
@@ -307,7 +314,7 @@ function RollingEvidence({
       />
       <EvidenceStat
         label={zh ? '窗口平均收益' : 'Mean window return'}
-        value={formatPercent(rolling.mean_return)}
+        value={windowReturn(rolling.mean_return)}
       />
       <EvidenceStat
         label={zh ? '连续区间复合收益' : 'Compounded return'}
@@ -316,12 +323,12 @@ function RollingEvidence({
             ? zh
               ? '窗口不连续或重叠'
               : 'Gaps or overlap'
-            : formatPercent(rolling.compound_return)
+            : windowReturn(rolling.compound_return)
         }
       />
       <EvidenceStat
         label={zh ? '最差窗口' : 'Worst window'}
-        value={formatPercent(rolling.worst_return)}
+        value={windowReturn(rolling.worst_return)}
       />
       <EvidenceStat
         label={zh ? '每窗基准' : 'Per-window benchmark'}
@@ -330,7 +337,7 @@ function RollingEvidence({
             ? zh
               ? '未提供'
               : 'Not supplied'
-            : formatPercent(rolling.benchmark_return)
+            : windowReturn(rolling.benchmark_return)
         }
       />
       {rolling.pass_rate != null && (

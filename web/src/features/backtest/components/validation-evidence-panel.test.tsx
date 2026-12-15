@@ -157,7 +157,7 @@ test('rolling windows separate mean and compounded returns without implying benc
     fold_count: 2,
     mean_return: 0.005,
     worst_return: -0.1,
-    compound_return: -0.001,
+    compound_return: -0.00039,
     benchmark_return: null,
     pass_rate: null,
   };
@@ -169,5 +169,5 @@ test('rolling windows separate mean and compounded returns without implying benc
   expect(screen.getByText(/Mean window return|窗口平均收益/)).toBeTruthy();
   expect(screen.getByText(/Compounded return|连续区间复合收益/)).toBeTruthy();
   expect(screen.getByText(/Not supplied|未提供/)).toBeTruthy();
-  expect(screen.getByText('-0.1%')).toBeTruthy();
+  expect(screen.getByText('-0.04%')).toBeTruthy();
 });

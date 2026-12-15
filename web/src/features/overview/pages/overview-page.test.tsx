@@ -2055,6 +2055,12 @@ test('daily diagnostics loads on demand and separates service status from blocke
           budget: {
             groups: { example: { used: 100, remaining: 0, limit: 100 } },
           },
+          new_forward_window: {
+            status: 'insufficient_weekdays',
+            checkpoint: '2027-02-13',
+            minimum_observations: 60,
+            remaining_weekdays: 43,
+          },
           research: {
             status: 'failed',
             reason: 'deepseek_off_peak_runway_insufficient',
@@ -2088,6 +2094,9 @@ test('daily diagnostics loads on demand and separates service status from blocke
     within(panel).getAllByText('冻结行情后选集发生变化').length,
   ).toBeGreaterThan(0);
   expect(within(panel).getByText('剩余低峰时段不足')).toBeVisible();
+  expect(
+    within(panel).getByText(/剩 43 个工作日，至少需 60 个交易日/),
+  ).toBeVisible();
   expect(within(panel).getByText(/example · 100 \/ 100/)).not.toBeVisible();
   await user.click(within(panel).getByText('数据源额度'));
   expect(within(panel).getByText(/example · 100 \/ 100/)).toBeTruthy();

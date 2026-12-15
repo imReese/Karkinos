@@ -55,6 +55,12 @@ type DailyDiagnostics = {
     first_blocker?: string;
     start_before?: string;
   };
+  new_forward_window?: {
+    status: string;
+    checkpoint?: string;
+    minimum_observations?: number;
+    remaining_weekdays?: number;
+  };
   decision: Section & { candidates?: number; supplement?: string };
   window: Section & {
     window_start?: string;
@@ -91,6 +97,10 @@ const reasons: Record<string, [string, string]> = {
   signal_selection_changed_after_quote_freeze: [
     '冻结行情后选集发生变化',
     'Signal selection changed after quote capture',
+  ],
+  forward_seed_verified_job_failed: [
+    '历史行情核验失败，需检查失败批次',
+    'Historical verification failed. Inspect the failed batch.',
   ],
   deepseek_off_peak_runway_insufficient: [
     '剩余低峰时段不足',
@@ -206,6 +216,7 @@ function diagnosticsRows(
     history,
     budget,
     research,
+    new_forward_window: forward,
     decision,
     window,
   } = data;
@@ -300,6 +311,27 @@ function diagnosticsRows(
               : 'Await the scheduled attempt'
             : null,
         },
+        ...(forward?.status === 'insufficient_weekdays'
+          ? [
+              {
+                title: zh
+                  ? '新前向验证期限不足'
+                  : 'New forward test window too short',
+                state: { status: 'blocked' },
+                summary: zh
+                  ? `截至 ${forward.checkpoint} 剩 ${forward.remaining_weekdays} 个工作日，至少需 ${forward.minimum_observations} 个交易日`
+                  : `${forward.remaining_weekdays} weekdays left through ${forward.checkpoint}, ${forward.minimum_observations} sessions required`,
+                details: [
+                  zh
+                    ? '按明天起的周一至周五估算，未扣除休市日。已开始的观察按原计划评估。'
+                    : 'Counts weekdays from tomorrow before holidays. Existing observations retain their own schedules.',
+                ],
+                action: zh
+                  ? '复核新模拟授权的检查点，保留原有验证记录。'
+                  : 'Review the checkpoint for a new simulation without modifying earlier evaluations.',
+              },
+            ]
+          : []),
       ],
     },
     {

@@ -880,3 +880,34 @@ def test_daily_diagnostics_partial_failure_preserves_other_read_only_evidence(
     assert result["read_only"] is True and result["authorizes_execution"] is False
     assert db.list_automation_runs_sync() == []
     assert not (tmp_path / "meta.db").exists()
+
+
+@pytest.mark.parametrize(
+    "minimum, expected", [(44, "insufficient_weekdays"), (43, "calendar_required")]
+)
+def test_new_forward_window_counts_only_future_weekdays_without_granting_eligibility(
+    monkeypatch, minimum, expected
+):
+    from server.services.decision.daily_diagnostics import _new_forward_window
+
+    policy = {
+        "enabled": True,
+        "statistical_policy": {
+            "decision_checkpoint": "2027-02-13",
+            "minimum_observations": minimum,
+        },
+    }
+    db = SimpleNamespace(
+        get_automation_policy_sync=lambda _: {"simulation_validation": policy}
+    )
+    monkeypatch.setattr(
+        "server.contracts.research_observation_automation.read_simulation_validation_policy",
+        lambda db, now: policy,
+    )
+    now = datetime(2026, 12, 14, 16, 1, tzinfo=timezone.utc)
+    assert _new_forward_window(db, now) == {
+        "status": expected,
+        "checkpoint": "2027-02-13",
+        "remaining_weekdays": 43,
+        "minimum_observations": minimum,
+    }

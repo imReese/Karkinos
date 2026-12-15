@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
 
 from data.market_daily_store import latest_stock_receipt_status
@@ -74,6 +74,33 @@ def _coverage(db, expected):
         "uncovered": data.get("full_market_uncovered_symbol_session_count"),
         "exchanges": data.get("uncovered_symbol_sessions_by_exchange") or {},
         "halted": data.get("verified_halt_session_count"),
+    }
+
+
+def _new_forward_window(db, now: datetime) -> dict[str, Any]:
+    """Capacity warning for a new run only. Never certify sessions or change a grant."""
+    from server.contracts.research_observation_automation import (
+        read_simulation_validation_policy,
+    )
+
+    saved = db.get_automation_policy_sync("ai_shadow_research") or {}
+    if not (saved.get("simulation_validation") or {}).get("enabled"):
+        return {"status": "disabled"}
+    policy = read_simulation_validation_policy(db, now=now)["statistical_policy"]
+    today = now.astimezone(SHANGHAI_TZ).date()
+    end = date.fromisoformat(policy["decision_checkpoint"])
+    weeks, remainder = divmod(max(0, (end - today).days), 7)
+    weekdays = weeks * 5 + sum(
+        (today.weekday() + offset) % 7 < 5 for offset in range(1, remainder + 1)
+    )
+    minimum = policy["minimum_observations"]
+    return {
+        "status": "insufficient_weekdays"
+        if weekdays < minimum
+        else "calendar_required",
+        "checkpoint": end.isoformat(),
+        "minimum_observations": minimum,
+        "remaining_weekdays": weekdays,
     }
 
 
@@ -215,6 +242,9 @@ def build_daily_diagnostics(
             ),
         ),
         "research": _read("research", lambda: _research(db, today)),
+        "new_forward_window": _read(
+            "new_forward_window", lambda: _new_forward_window(db, observed)
+        ),
         "decision": _read("decision", lambda: _decision(db, observed, schedule)),
         "window": {
             k: window.get(k)
