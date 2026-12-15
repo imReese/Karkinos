@@ -111,6 +111,7 @@ def sealed_execution_code_binding() -> dict[str, Any]:
         "server/services/strategy_scan/universe/service.py",
         "server/services/strategy_scan/universe/validation.py",
         "server/services/strategy_scan/universe/evaluation.py",
+        "server/services/portfolio/entry_costs.py",
         "server/services/account/account_board_permissions.py",
         "backtest/costs.py",
         "backtest/engine.py",

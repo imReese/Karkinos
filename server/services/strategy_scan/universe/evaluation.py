@@ -38,6 +38,12 @@ from server.services.market.market_universe_truth import (
     build_full_market_universe_truth,
     normalize_a_share_members,
 )
+from server.services.portfolio.entry_costs import (
+    MAX_ROUND_TRIP_COST_RATE,
+    SLIPPAGE,
+    entry_cost_blocker,
+    modeled_stock_amount,
+)
 
 if TYPE_CHECKING:
     from server.ai_runtime.formula_portfolio import FormulaCrossSectionInputs
@@ -50,7 +56,7 @@ PROMOTED_STRATEGY_SCAN_EVALUATION_POLICY_VERSION = (
 )
 SIGNAL_SELECTION_POLICY = (
     "exits_first_fail_closed_on_multi_strategy_sell_symbol_conflict_"
-    "then_account_eligible_20d_median_amount_desc_then_symbol_asc"
+    "then_shared_cash_full_lots_20d_median_amount_desc_then_symbol_asc"
 )
 _RESTRICTED_BOARDS = frozenset({"chinext", "star", "beijing"})
 _DEFAULT_CASH_BUFFER_RATIO = Decimal("0.03")
@@ -77,6 +83,8 @@ def promoted_scan_evaluation_policy_fingerprint(
             ),
             "formula_ast_contract": FORMULA_AST_CONTRACT,
             "signal_selection_policy": SIGNAL_SELECTION_POLICY,
+            "manual_round_trip_cost_limit": str(MAX_ROUND_TRIP_COST_RATE),
+            "manual_slippage": str(SLIPPAGE),
         }
     )
 
@@ -219,7 +227,14 @@ def quote_selection_fingerprint(
         row for row in raw_signals if row["direction"] != "buy" or not excluded(row)
     ]
     scope["account_blocked_buys"] = [row for row in blocked_buys if not excluded(row)]
-    scope["selected_signals"] = selected
+    # The raw source weights above stay bound. With a concrete reservation,
+    # mark-to-market drift can change its effective weight but not its lots.
+    scope["selected_signals"] = [
+        {k: v for k, v in row.items() if k != "target_weight"}
+        if row.get("allocation_quantity") and not row.get("portfolio_policy_id")
+        else row
+        for row in selected
+    ]
     return "sha256:" + content_fingerprint(scope)
 
 
@@ -234,11 +249,7 @@ def select_ranked_signals(
     )
     buys = sorted(
         (item for item in signals if item["direction"] == "buy"),
-        key=lambda item: (
-            -float(item["ranking_liquidity"]),
-            str(item["symbol"]),
-            str(item["strategy_id"]),
-        ),
+        key=liquidity_rank,
     )
     selected_buys: list[dict[str, Any]] = []
     seen_symbols: set[str] = set()
@@ -395,45 +406,28 @@ def account_eligible_signals(
     signals, profile_blocked = policy_entry_signals(
         signals, portfolio=portfolio, decision_date=decision_date, db=db
     )
-    if any(signal.get("portfolio_policy_id") for signal in signals):
-        policy_buys = [
-            row
-            for row in signals
-            if row.get("direction") == "buy" and row.get("portfolio_policy_id")
-        ]
-        legacy_buys = [
-            row
-            for row in signals
-            if row.get("direction") == "buy" and not row.get("portfolio_policy_id")
-        ]
-        if policy_buys and legacy_buys:
-            selected, blocked = _mixed_account_signals(
-                signals,
-                config=config,
-                decision_date=decision_date,
-                portfolio=portfolio,
-                policy=policy,
-                cash_buffer_ratio=cash_buffer_ratio,
-                db=db,
-            )
-            return selected, [*profile_blocked, *blocked]
-        if policy_buys:
-            selected, blocked, _ = _portfolio_account_signals(
-                signals,
-                portfolio=portfolio,
-                cash_buffer_ratio=cash_buffer_ratio,
-                decision_date=decision_date,
-                db=db,
-            )
-            return selected, [*profile_blocked, *blocked]
-    selected, blocked = _legacy_account_signals(
-        signals,
-        config=config,
-        decision_date=decision_date,
-        portfolio=portfolio,
-        policy=policy,
-        cash_buffer_ratio=cash_buffer_ratio,
-    )
+    # Sealed portfolios keep their reviewed cost model and grant. A manual
+    # source, alone or mixed, always uses the same account budget and slots.
+    buys = [row for row in signals if row.get("direction") == "buy"]
+    if buys and all(row.get("portfolio_policy_id") for row in buys):
+        selected, blocked, _ = _portfolio_account_signals(
+            signals,
+            portfolio=portfolio,
+            cash_buffer_ratio=cash_buffer_ratio,
+            decision_date=decision_date,
+            db=db,
+        )
+    else:
+        selected, blocked = allocate_ranked_account_signals(
+            signals,
+            ranked_buys=sorted(buys, key=liquidity_rank),
+            config=config,
+            decision_date=decision_date,
+            portfolio=portfolio,
+            policy=policy,
+            cash_buffer_ratio=cash_buffer_ratio,
+            db=db,
+        )
     return selected, [*profile_blocked, *blocked]
 
 
@@ -494,89 +488,26 @@ def policy_entry_signals(signals, *, portfolio, decision_date, db):
     return selected, blocked
 
 
-def _legacy_account_signals(
-    signals, *, config, decision_date, portfolio, policy, cash_buffer_ratio
-):
-    """Preserve the existing human-source permission and minimum-lot checks."""
-    exits = [signal for signal in signals if signal.get("direction") == "sell"]
-    buys = sorted(
-        (signal for signal in signals if signal.get("direction") == "buy"),
-        key=lambda item: (
-            -float(item["ranking_liquidity"]),
-            str(item["symbol"]),
-            str(item["strategy_id"]),
-        ),
+def liquidity_rank(row):
+    return (
+        -float(row["ranking_liquidity"]),
+        str(row["symbol"]),
+        str(row["strategy_id"]),
     )
-    permission_evidence = portfolio.get("board_buy_permissions")
-    cash = (
-        _nonnegative_decimal(portfolio.get("cash"))
-        if portfolio.get("fact_authority") == "persisted_valuation_snapshot"
-        else None
-    )
-    equity = _nonnegative_decimal(
-        portfolio.get("total_equity") or portfolio.get("stock_equity")
-    )
-    remaining = (
-        max(cash - equity * cash_buffer_ratio, Decimal("0"))
-        if cash is not None and equity is not None
-        else None
-    )
-    selected_buys: list[dict[str, Any]] = []
-    blocked: list[dict[str, str]] = []
-    seen_symbols: set[str] = set()
-    for signal in buys:
-        symbol = str(signal["symbol"])
-        identity = normalize_a_share_members([symbol])
-        board = identity[0]["board"] if identity else "unknown"
-        reason = board_buy_blocker(symbol, permission_evidence, decision_date)
-        price = _nonnegative_decimal(signal.get("frozen_close"))
-        minimum_cost: Decimal | None = None
-        if reason is None and (price is None or price == 0):
-            reason = "frozen_price_invalid"
-        if reason is None and remaining is None:
-            reason = "cash_evidence_missing"
-        if reason is None and remaining is not None and price is not None:
-            gross = price * policy.lot_size
-            fee = resolve_manual_trade_fee_breakdown(
-                config,
-                asset_class="stock",
-                direction="buy",
-                quantity=float(policy.lot_size),
-                price=float(price),
-                symbol=symbol,
-            )
-            configured_fee = (
-                _nonnegative_decimal(fee.total_fee) if fee is not None else None
-            )
-            minimum_cost = gross + max(
-                gross * policy.fee_buffer_rate,
-                configured_fee or Decimal("0"),
-            )
-            if minimum_cost > remaining:
-                reason = "insufficient_cash_for_one_lot"
-        if reason is not None:
-            blocked.append(
-                {
-                    "strategy_id": str(signal["strategy_id"]),
-                    "symbol": symbol,
-                    "board": board,
-                    "reason": reason,
-                }
-            )
-            continue
-        if symbol in seen_symbols or len(selected_buys) >= policy.allocation_slots:
-            continue
-        seen_symbols.add(symbol)
-        selected_buys.append(signal)
-        if remaining is not None and minimum_cost is not None:
-            remaining -= minimum_cost
-    return [*exits, *selected_buys], blocked
 
 
-def _mixed_account_signals(
-    signals, *, config, decision_date, portfolio, policy, cash_buffer_ratio, db
+def allocate_ranked_account_signals(
+    signals,
+    *,
+    ranked_buys,
+    config,
+    decision_date,
+    portfolio,
+    policy,
+    cash_buffer_ratio,
+    db,
 ):
-    """Rank once and reserve one account budget across independent sources."""
+    """Reserve one shared account budget in the caller's explicit priority order."""
     from domain.instrument import make_research_stock
     from domain.research_targets import allocate_formula_targets
 
@@ -584,7 +515,10 @@ def _mixed_account_signals(
     exit_symbols = {str(row["symbol"]) for row in exits}
     cash = _nonnegative_decimal(portfolio.get("cash"))
     equity = _nonnegative_decimal(portfolio.get("total_equity"))
+    held = portfolio.get("stock_symbols") or []
     values = portfolio.get("stock_position_market_values")
+    if values is None and not held:
+        values = {}
     reason = None
     if (
         portfolio.get("fact_authority") != "persisted_valuation_snapshot"
@@ -594,9 +528,9 @@ def _mixed_account_signals(
     ):
         reason = "cash_evidence_missing"
     if not isinstance(values, Mapping) or any(
-        symbol not in values for symbol in portfolio.get("stock_symbols", [])
+        not _nonnegative_decimal(values.get(symbol)) for symbol in held
     ):
-        reason = "position_value_evidence_missing"
+        reason = reason or "position_value_evidence_missing"
     position_values = {}
     if isinstance(values, Mapping):
         for symbol, value in values.items():
@@ -611,15 +545,12 @@ def _mixed_account_signals(
         if cash is not None and equity is not None
         else Decimal(0)
     )
+    if len(position_values) >= policy.allocation_slots:
+        # No sale has filled. Keep an explicit reason even when there are
+        # no exits or accepted entries to show on the decision report.
+        reason = reason or "position_limit"
     selected, blocked, seen = [], [], set()
-    for row in sorted(
-        (row for row in signals if row.get("direction") == "buy"),
-        key=lambda row: (
-            -float(row["ranking_liquidity"]),
-            str(row["symbol"]),
-            str(row["strategy_id"]),
-        ),
-    ):
+    for row in ranked_buys:
         symbol = str(row["symbol"])
         if symbol in seen:
             continue
@@ -653,19 +584,26 @@ def _mixed_account_signals(
             selected.extend(accepted)
             blocked.extend(rejected)
         else:
-            accepted, rejected = _legacy_account_signals(
-                [row],
-                config=config,
-                decision_date=decision_date,
-                portfolio=current_portfolio,
-                policy=policy,
-                cash_buffer_ratio=Decimal(0),
+            board_reason = board_buy_blocker(
+                symbol, portfolio.get("board_buy_permissions"), decision_date
             )
-            blocked.extend(rejected)
-            if not accepted:
+            if board_reason:
+                identity = normalize_a_share_members([symbol])
+                blocked.append(
+                    {
+                        "strategy_id": row["strategy_id"],
+                        "symbol": symbol,
+                        "board": identity[0]["board"] if identity else "unknown",
+                        "reason": board_reason,
+                    }
+                )
+                continue
+            if len(position_values) >= policy.allocation_slots:
                 continue
             price = _nonnegative_decimal(row.get("frozen_close"))
-            weight = _nonnegative_decimal(row.get("target_weight"))
+            weight = _nonnegative_decimal(
+                row.get("target_weight", Decimal(1) / policy.allocation_slots)
+            )
             if (
                 price is None
                 or price <= 0
@@ -682,30 +620,25 @@ def _mixed_account_signals(
                 )
                 continue
 
-            def cost(_symbol, quote_price, quantity):
-                fee = resolve_manual_trade_fee_breakdown(
-                    config,
-                    asset_class="stock",
-                    direction="buy",
-                    quantity=float(quantity),
-                    price=float(quote_price),
-                    symbol=symbol,
+            def cost(instrument, quote_price, quantity):
+                paid = modeled_stock_amount(
+                    config, instrument, quote_price, quantity, direction="buy"
                 )
-                gross = quote_price * quantity
-                configured_fee = (
-                    _nonnegative_decimal(fee.total_fee) if fee is not None else None
-                )
-                return gross + max(
-                    gross * policy.fee_buffer_rate, configured_fee or Decimal(0)
-                )
+                if paid is None:
+                    return None
+                return max(paid, quote_price * quantity * (1 + policy.fee_buffer_rate))
 
+            lot = max(
+                make_research_stock(symbol, symbol).lot_size, Decimal(policy.lot_size)
+            )
+            weight = min(weight, Decimal(1) / policy.allocation_slots)
             allocation = allocate_formula_targets(
                 entries=[symbol],
                 exits=sorted(exit_symbols),
                 position_values=position_values,
                 prices={symbol: price},
                 liquidity={symbol: Decimal(str(row["ranking_liquidity"]))},
-                lot_sizes={symbol: make_research_stock(symbol, symbol).lot_size},
+                lot_sizes={symbol: lot},
                 cash=available,
                 equity=equity,
                 buy_cost=cost,
@@ -713,23 +646,33 @@ def _mixed_account_signals(
                 max_symbol_weight=weight,
                 cash_buffer_ratio=Decimal(0),
             )
-            if symbol in allocation["selected_entries"]:
-                selected.append(
-                    {
-                        **row,
-                        "target_weight": float(allocation["target_weights"][symbol]),
-                    }
-                )
+            quantity = allocation["entry_quantities"].get(symbol)
+            if quantity is None:
+                why = allocation["rejected_entries"].get(symbol, "already_held")
+                if why == "cash_or_lot_constraint":
+                    minimum = cost(symbol, price, lot)
+                    if minimum is None:
+                        why = "cost_quote_unavailable"
+                    elif available < minimum:
+                        why = "insufficient_cash_for_one_lot"
             else:
+                why = entry_cost_blocker(config, symbol, price, quantity)
+            if why:
                 blocked.append(
-                    {
-                        "strategy_id": str(row["strategy_id"]),
-                        "symbol": symbol,
-                        "reason": allocation["rejected_entries"].get(
-                            symbol, "already_held"
-                        ),
-                    }
+                    {"strategy_id": row["strategy_id"], "symbol": symbol, "reason": why}
                 )
+                continue
+            # Keep the source cap if all lots fit. A partial allocation must
+            # never request the original full target from the planner.
+            if (quantity + lot) * price <= weight * equity:
+                weight = allocation["target_weights"][symbol]
+            selected.append(
+                {
+                    **row,
+                    "target_weight": float(weight),
+                    "allocation_quantity": int(quantity),
+                }
+            )
         if allocation is not None and symbol in allocation["entry_quantities"]:
             # A policy-selected but account-blocked top name keeps its slot;
             # replacing it with another name would change the validated ranking.
@@ -754,7 +697,8 @@ def buy_candidates_cash_requirement(
     config: Any,
     policy: Any,
     live_quotes_by_symbol: Mapping[str, Decimal],
-) -> Decimal:
+    live_equity: Decimal,
+) -> Decimal | None:
     """Compute fee-inclusive cash required by candidate buys without netting sells."""
     from domain.instrument import make_research_stock
 
@@ -769,7 +713,7 @@ def buy_candidates_cash_requirement(
             or Decimal("0")
         )
         if price <= 0:
-            continue
+            return None
         lot_size = make_research_stock(symbol, symbol).lot_size
         if (
             isinstance(config_lot_size, int)
@@ -786,6 +730,21 @@ def buy_candidates_cash_requirement(
             if planned_qty is not None and planned_qty > 0
             else Decimal(lot_size)
         )
+        if "allocation_quantity" in row and not row.get("portfolio_policy_id"):
+            if (
+                not planned_qty
+                or planned_qty % lot_size
+                or price * lot_size > live_equity / policy.allocation_slots
+                or entry_cost_blocker(config, symbol, price, planned_qty)
+            ):
+                return None
+            paid = modeled_stock_amount(
+                config, symbol, price, planned_qty, direction="buy"
+            )
+            if paid is None:
+                return None
+            total_required += paid
+            continue
         gross = price * quantity
         asset_class = str(row.get("asset_class") or "stock").strip().lower() or "stock"
         fee = resolve_manual_trade_fee_breakdown(

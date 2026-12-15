@@ -1311,6 +1311,7 @@ def _setup_quote_drift_environment(
     buy_date: str = "2026-08-24",
     buy_timestamp: str | None = None,
     seed_holding: bool = True,
+    held_shares: int = 100,
 ):
     db = AppDatabase(tmp_path / "app.db")
     db.init_sync()
@@ -1319,7 +1320,7 @@ def _setup_quote_drift_environment(
     symbols = _freeze_market(store, market_dates)
     run_date = "2026-08-24"
 
-    # Seed ledger with initial cash and optional held position (100 shares of 600001)
+    # Seed ledger with initial cash and optional held position (600001)
     deposit_time = (
         f"{buy_date}T08:30:00+08:00"
         if buy_date != run_date
@@ -1341,10 +1342,10 @@ def _setup_quote_drift_environment(
         db.insert_ledger_entry_sync(
             entry_type="trade_buy",
             timestamp=buy_time,
-            amount=1000.0,
+            amount=10.0 * held_shares,
             symbol="600001",
             direction="buy",
-            quantity=100,
+            quantity=held_shares,
             price=10.0,
             fee_breakdown_json=json.dumps(
                 {
@@ -1710,7 +1711,7 @@ def test_daily_publication_recovers_across_intraday_quote_drift(
     assert gen["failure_code"] is None
 
     risk_decisions = db.get_risk_decisions_sync()
-    assert len(risk_decisions) == 5
+    assert len(risk_decisions) == 4
     assert all(r.get("passed") in (1, True) for r in risk_decisions)
     risk_by_decision_id = {r["decision_id"]: r for r in risk_decisions}
 
@@ -1718,8 +1719,8 @@ def test_daily_publication_recovers_across_intraday_quote_drift(
     assert dec_read["summary"]["account_truth"]["import_run_id"] == import_run_id
     assert dec_read["summary"]["account_truth"]["gate_status"] == "pass"
     assert dec_read["summary"]["portfolio"]["total_equity"] == 200_080.0
-    assert len(dec_read["candidates"]) == 5
-    assert len(plan_read["order_intents"]) == 5
+    assert len(dec_read["candidates"]) == 4
+    assert len(plan_read["order_intents"]) == 4
     for cand in dec_read["candidates"]:
         assert cand.get("action_id") is not None
         assert cand.get("risk_gate_status") == "passed"
@@ -1729,7 +1730,8 @@ def test_daily_publication_recovers_across_intraday_quote_drift(
 
     report = get_daily_decision_report(db, run_date)
     assert report["status"] == "formal_candidate"
-    assert report["authoritative_candidate_count"] == 5
+    assert report["authoritative_candidate_count"] == 4
+    assert sum(item["direction"] == "buy" for item in report["candidates"]) == 3
     assert report["reason_codes"] == []
     assert len(report["attempts"]) == 1
     assert report["attempts"][0]["run_id"] == gen["attempt_run_id"]
@@ -1762,7 +1764,7 @@ def test_daily_publication_recovers_across_intraday_quote_drift(
         "no_action_reasons": [],
     }
     projected = suppress_unverified_daily_scan_candidates(payload)
-    assert len(projected["candidates"]) == 5
+    assert len(projected["candidates"]) == 4
     assert projected["decision"] == "review_required"
 
 
@@ -1839,7 +1841,7 @@ def test_daily_publication_blocks_on_material_price_drift_lot_constraint(
     scanner = env["scanner"]
 
     # Held 600001 (100 shares @ 10 = 1000), cash = 9000, equity = 10000, available = 8700
-    # 4 buys at 20.0 -> min 1-lot cost = 8000 <= 8700
+    # One existing position leaves room for three buys at 20.0
     val = db.publish_current_valuation_snapshot_sync(
         now=datetime(2026, 8, 24, 9, 36, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
     )
@@ -1870,7 +1872,7 @@ def test_daily_publication_blocks_on_material_price_drift_lot_constraint(
         == []
     )
 
-    # Material live price spike on buy candidate 600050 (20.0 -> 45.0) pushes min 1-lot cost to 10500 > 8700
+    # Material live price spike on buy candidate 600050 (20.0 -> 45.0) pushes one lot above 25% of account equity
     db.upsert_latest_quote_sync(
         symbol="600050",
         asset_type="stock",
@@ -2218,7 +2220,10 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
 
     def _run_case(name: str, *, initial_cash: float, hike_when: str) -> dict[str, Any]:
         env = _setup_quote_drift_environment(
-            tmp_path / name, initial_cash=initial_cash, buy_date="2026-08-21"
+            tmp_path / name,
+            initial_cash=initial_cash,
+            buy_date="2026-08-21",
+            held_shares=300,
         )
         db = env["db"]
         run_date = env["run_date"]
@@ -2232,13 +2237,10 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
         summary = decision_portfolio_projection.portfolio_state_summary(env["state"])
 
         def _hike_quotes(ts: str) -> None:
-            # 4 * 100 shares at [21.74, 21.74, 21.75, 21.75] = 8,698 gross, 8,718.08698 with fees
-            for sym, px in (
-                ("600050", 21.74),
-                ("600049", 21.74),
-                ("600048", 21.75),
-                ("600047", 21.75),
-            ):
+            # Three lots fit before fees. With commissions and slippage they
+            # exceed 6700, but fit the 6719.40 control.
+            for sym in ("600050", "600049", "600048"):
+                px = 22.30
                 db.upsert_latest_quote_sync(
                     symbol=sym,
                     asset_type="stock",
@@ -2286,8 +2288,7 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
             "summary": summary,
         }
 
-    # 8,700 available (cash=9,000, equity=10,000, reserve=300; sell 600001 not netted):
-    # gross=8,698 <= 8,700, but fee-inclusive=8,718.08698 > 8,700
+    # Cash 7,000 less 300 reserve. Sale proceeds cannot fund the buys.
     pre_blocked = _run_case(
         "pre_hike", initial_cash=10_000.0, hike_when="before_persist"
     )
@@ -2307,7 +2308,7 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
         in post_blocked["blockers_after"]
     )
 
-    # Sufficient-budget control (cash=9,020, equity=10,020, reserve=300.6 -> available=8,719.40 >= 8,718.08698)
+    # Sufficient-budget control with 20 more cash.
     sufficient = _run_case(
         "sufficient", initial_cash=10_020.0, hike_when="after_persist"
     )
@@ -2323,7 +2324,7 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
     # Re-allocation control when T-1 closes / allocation already require configured fees
     from server.services.portfolio.allocation import allocate_action_tasks
     from server.services.strategy_scan.universe.evaluation import (
-        _legacy_account_signals,
+        account_eligible_signals,
     )
 
     raw_buys = [
@@ -2340,7 +2341,7 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
             [("600050", 21.74), ("600049", 21.74), ("600048", 21.75), ("600047", 21.75)]
         )
     ]
-    admitted, blocked_buys = _legacy_account_signals(
+    admitted, blocked_buys = account_eligible_signals(
         raw_buys,
         config=SimpleNamespace(data_source="akshare", start_date="2026-04-01"),
         decision_date="2026-08-24",
@@ -2361,7 +2362,6 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
         {
             "strategy_id": sufficient["scan"]["strategy_bindings"][0]["strategy_id"],
             "symbol": "600047",
-            "board": "sse_main",
             "reason": "insufficient_cash_for_one_lot",
         }
     ]
@@ -2569,6 +2569,7 @@ def test_daily_publication_blocks_on_real_ledger_mutation(
         ]
         dec["summary"]["portfolio"]["symbols"] = ["600001"]
         dec["summary"]["portfolio"]["stock_symbols"] = ["600001"]
+        dec["summary"]["portfolio"]["stock_position_market_values"] = {"600001": 1000.0}
         dec["summary"]["portfolio"]["instrument_types"] = {"600001": "stock"}
         dec["summary"]["account_truth"]["captured_at"] = f"{run_date}T09:30:00+08:00"
         dec["summary"]["market_data"]["latest_quote_timestamp"] = (
@@ -2700,6 +2701,7 @@ def test_daily_publication_blocks_on_revoked_strategy(tmp_path, monkeypatch) -> 
         ]
         dec["summary"]["portfolio"]["symbols"] = ["600001"]
         dec["summary"]["portfolio"]["stock_symbols"] = ["600001"]
+        dec["summary"]["portfolio"]["stock_position_market_values"] = {"600001": 1000.0}
         dec["summary"]["portfolio"]["instrument_types"] = {"600001": "stock"}
         dec["summary"]["account_truth"]["captured_at"] = f"{run_date}T09:30:00+08:00"
         dec["summary"]["market_data"]["latest_quote_timestamp"] = (
@@ -2833,6 +2835,7 @@ def test_daily_publication_blocks_on_unhealthy_valuation(tmp_path, monkeypatch) 
         ]
         dec["summary"]["portfolio"]["symbols"] = ["600001"]
         dec["summary"]["portfolio"]["stock_symbols"] = ["600001"]
+        dec["summary"]["portfolio"]["stock_position_market_values"] = {"600001": 1000.0}
         dec["summary"]["portfolio"]["instrument_types"] = {"600001": "stock"}
         dec["summary"]["account_truth"]["captured_at"] = f"{run_date}T09:30:00+08:00"
         dec["summary"]["market_data"]["latest_quote_timestamp"] = (
@@ -2963,6 +2966,7 @@ def test_daily_publication_duplicate_attempt_is_idempotent(tmp_path) -> None:
         ]
         dec["summary"]["portfolio"]["symbols"] = ["600001"]
         dec["summary"]["portfolio"]["stock_symbols"] = ["600001"]
+        dec["summary"]["portfolio"]["stock_position_market_values"] = {"600001": 1000.0}
         dec["summary"]["portfolio"]["instrument_types"] = {"600001": "stock"}
         dec["summary"]["account_truth"]["captured_at"] = f"{run_date}T09:30:00+08:00"
         dec["summary"]["market_data"]["latest_quote_timestamp"] = (

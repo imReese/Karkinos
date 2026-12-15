@@ -553,6 +553,7 @@ def test_promoted_strategy_scans_full_stock_pool_and_persists_ranked_tasks(
         "fact_authority": "persisted_valuation_snapshot",
         "valuation_status": "complete",
         "symbols": [symbols[0], "019999"],
+        "stock_position_market_values": {symbols[0]: 1000},
         "instrument_types": {symbols[0]: "stock", "019999": "open_end_fund"},
         "valuation_snapshot_id": _valuation_id(db),
     }
@@ -562,7 +563,7 @@ def test_promoted_strategy_scans_full_stock_pool_and_persists_ranked_tasks(
 
     assert first["status"] == "completed"
     assert first["blockers"] == []
-    assert first["selected_signal_count"] == 5
+    assert first["selected_signal_count"] == 4
     assert first["selected_signals"][0]["symbol"] == symbols[0]
     assert first["selected_signals"][0]["direction"] == "sell"
     assert [
@@ -576,14 +577,14 @@ def test_promoted_strategy_scans_full_stock_pool_and_persists_ranked_tasks(
         if item["direction"] == "buy"
     } == {0.25}
     assert [item["symbol"] for item in first["selected_signals"][1:]] == list(
-        reversed(symbols[-4:])
+        reversed(symbols[-3:])
     )
     assert first["full_market_truths"][0]["active_stock_member_count"] == 50
     assert first["full_market_truths"][0]["maintenance_symbols"] == [symbols[0]]
     assert second["reused"] is True
-    assert len(db.get_action_tasks_sync(statuses=["pending"], limit=20)) == 5
+    assert len(db.get_action_tasks_sync(statuses=["pending"], limit=20)) == 4
     assert all(int(item["action_id"]) > 0 for item in first["action_tasks"])
-    assert len(db.list_signal_journal_sync(limit=20)) == 5
+    assert len(db.list_signal_journal_sync(limit=20)) == 4
     assert all(
         str(item["timestamp"]).startswith("2026-08-24T09:35:00")
         for item in first["action_tasks"]
@@ -593,7 +594,7 @@ def test_promoted_strategy_scans_full_stock_pool_and_persists_ranked_tasks(
         decision_date="2026-08-24",
     )
     assert reopened["verified"] is True
-    assert len(reopened["action_task_ids"]) == 5
+    assert len(reopened["action_task_ids"]) == 4
 
 
 def test_chinext_research_signal_needs_current_account_permission_before_ranking(
@@ -670,6 +671,7 @@ def test_cash_capacity_blocks_buys_without_erasing_held_stock_exit(tmp_path) -> 
     portfolio = {
         "total_equity": 100_000,
         "cash": 4_000,
+        "stock_position_market_values": {symbols[0]: 1_000},
         "fact_authority": "persisted_valuation_snapshot",
         "valuation_status": "complete",
         "symbols": [symbols[0]],
@@ -818,10 +820,19 @@ def test_minimum_commission_is_included_in_one_lot_cash_gate() -> None:
     assert selected == []
     assert blocked[0]["reason"] == "insufficient_cash_for_one_lot"
 
-    affordable, unblocked = account_eligible_signals(
+    # Affordable in cash, but the round trip loses over 10% at an unchanged mark.
+    selected, blocked = account_eligible_signals(
         [signal], portfolio={**portfolio, "cash": 136}, **inputs
     )
-    assert affordable == [signal]
+    assert not selected
+    assert blocked[0]["reason"] == "round_trip_cost_exceeds_limit"
+
+    affordable, unblocked = account_eligible_signals(
+        [signal],
+        portfolio={**portfolio, "cash": 1_000, "total_equity": 4_000},
+        **inputs,
+    )
+    assert affordable == [{**signal, "target_weight": 0.2, "allocation_quantity": 800}]
     assert unblocked == []
 
 
@@ -1381,7 +1392,11 @@ def test_quote_freeze_ignores_only_board_denied_buys_at_the_lot_cutoff(tmp_path)
         committed["signal_selection_fingerprint"]
         == final["signal_selection_fingerprint"]
     )
-    assert len(committed["action_tasks"]) == 4
+    assert len(committed["action_tasks"]) == 2
+    assert [r["allocation_quantity"] for r in committed["selected_signals"]] == [
+        200,
+        200,
+    ]
     assert not scanner.current_input_blockers(scan=committed, portfolio_summary=updated)
 
 
@@ -1528,6 +1543,7 @@ def test_scan_outside_decision_window_evaluates_signals_without_persisting_actio
         "fact_authority": "persisted_valuation_snapshot",
         "valuation_status": "complete",
         "symbols": [symbols[0], "019999"],
+        "stock_position_market_values": {symbols[0]: 1000},
         "instrument_types": {symbols[0]: "stock", "019999": "open_end_fund"},
         "valuation_snapshot_id": _valuation_id(db),
     }
@@ -1536,8 +1552,8 @@ def test_scan_outside_decision_window_evaluates_signals_without_persisting_actio
 
     assert result["status"] == "blocked"
     assert "strategy_scan_outside_reviewed_decision_window" in result["blockers"]
-    assert result["selected_signal_count"] == 5
-    assert len(result["selected_signals"]) == 5
+    assert result["selected_signal_count"] == 4
+    assert len(result["selected_signals"]) == 4
     assert result["selected_signals"][0]["symbol"] == symbols[0]
     assert result["selected_signals"][0]["direction"] == "sell"
     assert result["action_tasks"] == []
@@ -1609,6 +1625,7 @@ def test_scan_succeeds_when_fund_valuation_lane_is_missing_but_stock_lane_is_com
             },
         ],
         "symbols": [symbols[0], "019999"],
+        "stock_position_market_values": {symbols[0]: 1000},
         "instrument_types": {symbols[0]: "stock", "019999": "open_end_fund"},
         "valuation_snapshot_id": _valuation_id(db),
     }
@@ -1618,8 +1635,8 @@ def test_scan_succeeds_when_fund_valuation_lane_is_missing_but_stock_lane_is_com
     assert result["status"] == "completed"
     assert "valuation_snapshot_not_complete" not in result["blockers"]
     assert "portfolio_total_equity_invalid" not in result["blockers"]
-    assert result["selected_signal_count"] == 5
-    assert len(result["action_tasks"]) == 5
+    assert result["selected_signal_count"] == 4
+    assert len(result["action_tasks"]) == 4
 
 
 def test_promoted_strategy_scan_succeeds_with_heterogeneous_providers(
@@ -1637,6 +1654,7 @@ def test_promoted_strategy_scan_succeeds_with_heterogeneous_providers(
         "fact_authority": "persisted_valuation_snapshot",
         "valuation_status": "complete",
         "symbols": [symbols[0], "019999"],
+        "stock_position_market_values": {symbols[0]: 1000},
         "instrument_types": {symbols[0]: "stock", "019999": "open_end_fund"},
         "valuation_snapshot_id": _valuation_id(db),
     }
@@ -1646,7 +1664,7 @@ def test_promoted_strategy_scan_succeeds_with_heterogeneous_providers(
 
     assert first["status"] == "completed"
     assert first["blockers"] == []
-    assert first["selected_signal_count"] == 5
+    assert first["selected_signal_count"] == 4
     assert second["reused"] is True
     assert second["blockers"] == []
 
@@ -1887,6 +1905,7 @@ def test_promoted_strategy_scan_succeeds_with_multi_source_daily_receipts(
         "fact_authority": "persisted_valuation_snapshot",
         "valuation_status": "complete",
         "symbols": [symbols[0], "019999"],
+        "stock_position_market_values": {symbols[0]: 1000},
         "instrument_types": {symbols[0]: "stock", "019999": "open_end_fund"},
         "valuation_snapshot_id": _valuation_id(db),
     }
@@ -1896,7 +1915,7 @@ def test_promoted_strategy_scan_succeeds_with_multi_source_daily_receipts(
 
     assert first["status"] == "completed"
     assert first["blockers"] == []
-    assert first["selected_signal_count"] == 5
+    assert first["selected_signal_count"] == 4
     assert second["reused"] is True
     assert second["blockers"] == []
 

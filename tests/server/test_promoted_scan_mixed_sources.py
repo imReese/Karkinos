@@ -99,7 +99,7 @@ def mixed(tmp_path, monkeypatch):
     monkeypatch.setattr(targets, "allocate_formula_targets", tracked)
     inputs = {
         "db": db,
-        "config": SimpleNamespace(account_commission_rate="0.02"),
+        "config": SimpleNamespace(account_commission_rate="0.002"),
         "decision_date": "2026-08-24",
         "policy": MarketUniversePolicy(fee_buffer_rate=Decimal(0)),
         "cash_buffer_ratio": Decimal("0.03"),
@@ -157,7 +157,7 @@ def test_mixed_buys_share_cash_once_and_keep_source_capital_and_fees(mixed):
     human_quantity = human_order[1]["entry_quantities"]["600001"]
     assert human_order[1]["purchase_costs"]["600001"] >= human_quantity * Decimal(
         10
-    ) * Decimal("1.02")
+    ) * Decimal("1.0025")
 
 
 def test_small_policy_grant_does_not_shrink_higher_ranked_human_target(mixed):
@@ -167,7 +167,13 @@ def test_small_policy_grant_does_not_shrink_higher_ranked_human_target(mixed):
         portfolio=_portfolio(cash=50000),
         **inputs,
     )
-    assert selected == [{**_signal(HUMAN, "600001", rank=100), "target_weight": 0.25}]
+    assert selected == [
+        {
+            **_signal(HUMAN, "600001", rank=100),
+            "target_weight": 0.25,
+            "allocation_quantity": 2500,
+        }
+    ]
     assert blocked == [
         {
             "strategy_id": POLICY,
@@ -314,4 +320,62 @@ def test_missing_current_frozen_board_access_blocks_only_policy_entries(
             "symbol": "600000",
             "reason": "deployment_entry_board_permissions_not_current",
         }
+    ]
+
+
+def test_uneconomic_manual_candidate_never_spends_policy_cash(mixed):
+    inputs, _ = mixed
+    inputs["config"].account_commission_rate = "0.02"
+    selected, rejected = account_eligible_signals(
+        [_signal(HUMAN, "600001", rank=110), _signal(POLICY, "600000")],
+        portfolio=_portfolio(),
+        **inputs,
+    )
+    assert [r["symbol"] for r in selected] == ["600000"]
+    assert selected[0]["target_weight"] == 0.1
+    assert rejected == [
+        {
+            "symbol": "600001",
+            "strategy_id": HUMAN,
+            "reason": "round_trip_cost_exceeds_limit",
+        }
+    ]
+
+
+def test_manual_scan_reserves_entire_lots_keeps_unfilled_exits_and_leaves_cash(mixed):
+    inputs, _ = mixed
+    signals = [
+        _signal(HUMAN, "600010", direction="sell"),
+        _signal(HUMAN, "600000", rank=120),
+        _signal(HUMAN, "600001", rank=110),
+        {**_signal(HUMAN, "600002"), "frozen_close": 1.4},
+    ]
+    book = _portfolio(cash=5200, held={"600010": 1000})
+    chosen, rejected = account_eligible_signals(signals, portfolio=book, **inputs)
+    assert [r["symbol"] for r in chosen] == ["600010", "600000"]
+    assert chosen[1]["allocation_quantity"] == 200
+    assert chosen[1]["target_weight"] == 0.02
+    assert [r["reason"] for r in rejected] == [
+        "insufficient_cash_for_one_lot",
+        "round_trip_cost_exceeds_limit",
+    ]
+    assert account_eligible_signals(
+        list(reversed(signals)), portfolio=book, **inputs
+    ) == (chosen, rejected)
+    book["stock_position_market_values"] = {}
+    chosen, rejected = account_eligible_signals(signals, portfolio=book, **inputs)
+    assert chosen == [signals[0]]
+    assert {r["reason"] for r in rejected} == {"position_value_evidence_missing"}
+
+
+def test_full_manual_book_reports_the_slot_limit_without_spending_exit_cash(mixed):
+    inputs, _ = mixed
+    held = {str(600000 + i): 2000 for i in range(4)}
+    exit_row = _signal(HUMAN, "600001", direction="sell")
+    chosen, blocked = account_eligible_signals(
+        [exit_row, _signal(HUMAN, "600099")], portfolio=_portfolio(held=held), **inputs
+    )
+    assert chosen == [exit_row]
+    assert blocked == [
+        {"symbol": "600099", "strategy_id": HUMAN, "reason": "position_limit"}
     ]

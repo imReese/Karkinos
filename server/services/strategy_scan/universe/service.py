@@ -163,8 +163,9 @@ def _validate_current_market_and_portfolio_authority(
                 config=config,
                 policy=policy,
                 live_quotes_by_symbol=live_quotes_by_symbol,
+                live_equity=live_equity,
             )
-            if min_required_buy_cash > live_available:
+            if min_required_buy_cash is None or min_required_buy_cash > live_available:
                 changed.append("current_portfolio_cash_insufficient")
         elif valuation.get("snapshot_id") != portfolio["valuation_snapshot_id"]:
             changed.append("current_portfolio_valuation_changed")

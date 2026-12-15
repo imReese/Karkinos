@@ -558,8 +558,9 @@ def current_scan_input_blockers(
                 config=config,
                 policy=policy,
                 live_quotes_by_symbol=live_quotes_by_symbol,
+                live_equity=live_equity or Decimal(0),
             )
-            if min_required_buy_cash > live_available:
+            if min_required_buy_cash is None or min_required_buy_cash > live_available:
                 blockers.append("promoted_strategy_scan_current_cash_insufficient")
     return list(dict.fromkeys(blockers))
 
