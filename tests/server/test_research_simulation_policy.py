@@ -358,9 +358,9 @@ def test_full_scope_simulation_reserves_without_account_or_reviewed_fees(
 
     pending_reader = SimpleNamespace(_db=h.db)
     assert (
-        AiShadowResearchAutomationService._open_deployment_reservation(
+        AiShadowResearchAutomationService._current_deployment_reservations(
             pending_reader, sim
-        )["sealed_test_id"]
+        )[0]["sealed_test_id"]
         == reserved["sealed_test_id"]
     )
     saved = Commands(h.db).update_policy(
@@ -373,9 +373,9 @@ def test_full_scope_simulation_reserves_without_account_or_reviewed_fees(
     )["simulation_validation"]
     assert saved["generation"] == sim["generation"]
     assert (
-        AiShadowResearchAutomationService._open_deployment_reservation(
+        AiShadowResearchAutomationService._current_deployment_reservations(
             pending_reader, saved
-        )["sealed_test_id"]
+        )[0]["sealed_test_id"]
         == reserved["sealed_test_id"]
     )
     assert h.db.get_automation_policy_sync("ai_recommendation_publication") is None
@@ -630,3 +630,100 @@ def test_sim_notional_survives_immutable_daily_backup_without_account_authority(
                 simulation_validation_binding={**binding, "initial_cash": "123457"},
             ),
         )
+
+
+def test_changed_simulation_checkpoint_rejected_before_writing_policy(tmp_path):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    commands = Commands(db)
+    original = commands.get_policy().to_dict()
+    with pytest.raises(ValueError, match="simulation_checkpoint_insufficient_sessions"):
+        commands.update_policy(
+            {
+                "enabled": True,
+                "confirmation": SHADOW_RESEARCH_POLICY_CONFIRMATION,
+                "simulation_validation": minimal_simulation(
+                    statistical_policy={"decision_checkpoint": "2026-02-01"}
+                ),
+            }
+        )
+    assert commands.get_policy().to_dict() == original
+
+
+@pytest.mark.parametrize(
+    "patch,code",
+    [
+        ({"parallel_candidate_result_ids": [1, 2]}, "parallel_sources_invalid"),
+        (
+            {"max_concurrent_candidates": 2, "parallel_candidate_result_ids": [11, 11]},
+            "parallel_sources_invalid",
+        ),
+        (
+            {"max_concurrent_candidates": 2, "parallel_candidate_result_ids": [1, 2]},
+            "test_budget_invalid",
+        ),
+        ({"drawdown_after_sessions": 2}, "drawdown_review_invalid"),
+    ],
+)
+def test_parallel_observation_never_borrows_unassigned_budget(patch, code):
+    from uuid import uuid4
+
+    policy = {
+        **simulation_validation_defaults(NOW),
+        **minimal_simulation(),
+        **patch,
+        "generation": str(uuid4()),
+        "grant_id": str(uuid4()),
+    }
+    with pytest.raises(ValueError, match=code):
+        validate_simulation_validation_policy(policy)
+
+
+@pytest.mark.asyncio
+async def test_parallel_preflight_waits_for_all_reservations_and_isolates_blockers():
+    from server.services.ai_shadow.ai_shadow_research_workflow import (
+        AiShadowResearchWorkflowMixin,
+    )
+
+    grant = {"parallel_candidate_result_ids": [1, 2]}
+
+    def frozen(i):
+        return {
+            "sealed_test_id": f"sealed-{i}",
+            "status": "reserved",
+            "evidence": {
+                "reservation": {"candidate_result_id": i, "simulation_policy": grant}
+            },
+        }
+
+    reservations = [frozen(1)]
+    processed = []
+
+    async def advance(policy, row):
+        processed.append(row["sealed_test_id"])
+        if row["sealed_test_id"] == "sealed-1":
+            raise ValueError("book unavailable")
+        return {"run_status": "completed"}
+
+    service = SimpleNamespace(
+        status=lambda: {},
+        _current_deployment_reservations=lambda _: reservations,
+        _advance_reserved_book=advance,
+    )
+    run = AiShadowResearchWorkflowMixin._forward_validation_preflight
+    partial = await run(service, grant)
+    assert partial["forward_validation"]["candidates"][1]["status"] == "not_reserved"
+    assert processed == []
+    reservations.append(frozen(2))
+    report = await run(service, grant)
+    assert processed == ["sealed-1", "sealed-2"]
+    assert [r["status"] for r in report["forward_validation"]["candidates"]] == [
+        "blocked",
+        "completed",
+    ]
+    assert not report["provider_call_performed"]
+    assert report["run_status"] == "awaiting_independent_validation"
+    for row in reservations:
+        row["status"] = "completed"
+    assert (await run(service, grant))["run_status"] == "completed"
+    assert len(processed) == 2

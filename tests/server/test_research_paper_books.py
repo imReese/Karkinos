@@ -778,6 +778,9 @@ def test_net_book_health_pauses_acceptance_but_retains_positions_and_replay(
         paper, tmp_path, health_policy=policy
     )
     assert created["health"]["status"] == "unavailable"
+    assert created["review_progress"]["next_review"] == 5
+    assert created["review_progress"]["sessions"] == 0
+    assert first["review_progress"]["reviews"] == []
     assert first["lifecycle"] == "paused"
     assert first["health"]["action"] == "pause_paper_target_acceptance"
     assert first["performance"]["net_pnl"] == "-5.25"
@@ -955,7 +958,7 @@ def test_paper_scheduling_disable_during_replay_fences_the_commit(
 
     monkeypatch.setattr(paper_service, "replay_paper_book", replay_and_disable)
     assert automation.run_research_observation_automation_once(books.observations) == []
-    assert books.get(observation["id"]) == first
+    assert client.get(path).json() == first
     assert (
         client.get(f"/api/research-observations/{observation['id']}").json()[
             "automation"

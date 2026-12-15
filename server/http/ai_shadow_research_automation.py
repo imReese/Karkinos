@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
@@ -264,6 +264,25 @@ def create_router(
             lambda: build_read_service(state).readiness_status()
         )
 
+    @router.get("/shadow-automation/forward-window")
+    def preview_forward_window(checkpoint: date, minimum: int = 60) -> dict[str, Any]:
+        """Provisional dates only. Saving or starting rechecks the frozen policy."""
+        from server.dependencies import get_app_state
+        from server.services.research.forward_window import forward_window, next_start
+
+        db = get_app_state().db
+        if db is None:
+            raise HTTPException(status_code=503, detail="Database is not initialized")
+        try:
+            return forward_window(
+                db,
+                start=next_start(datetime.now(timezone.utc)),
+                checkpoint=checkpoint,
+                minimum=minimum,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
     @router.get("/shadow-automation/worker-jobs")
     async def get_shadow_research_worker_jobs() -> dict[str, Any]:
         from server.composition.ai_shadow_research_automation import (
@@ -280,8 +299,9 @@ def create_router(
         from server.dependencies import get_app_state
 
         try:
-            return build_write_service(get_app_state()).update_policy(
-                payload.model_dump(mode="json")
+            service = build_write_service(get_app_state())
+            return await asyncio.to_thread(
+                service.update_policy, payload.model_dump(mode="json")
             )
         except Exception as exc:
             raise_http(exc)

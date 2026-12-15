@@ -219,6 +219,7 @@ async def test_calendar_revision_rejects_unknown_policy_and_checkpoint_tampering
 @pytest.mark.asyncio
 async def test_canonical_policy_upgrade_preserves_grant_and_omits_v1_rolling_defaults(
     final_policy,
+    monkeypatch,
 ):
     from server.contracts.ai_shadow_research_automation import (
         SHADOW_RESEARCH_PAUSE_CONFIRMATION,
@@ -228,6 +229,13 @@ async def test_canonical_policy_upgrade_preserves_grant_and_omits_v1_rolling_def
         minimal_simulation,
     )
 
+    # This fixture uses synthetic daily sessions, including weekends.
+    monkeypatch.setattr(
+        CALENDAR,
+        lambda _db, *, start_date, end_date: [
+            d for d in final_policy.days if start_date <= d <= end_date
+        ],
+    )
     commands = Commands(final_policy.h.db)
     patch = {"enabled": False, "confirmation": SHADOW_RESEARCH_PAUSE_CONFIRMATION}
     first = commands.update_policy(
@@ -264,3 +272,51 @@ async def test_canonical_policy_upgrade_preserves_grant_and_omits_v1_rolling_def
             }
         )
     assert commands.get_policy().simulation_validation == upgraded
+
+
+def test_calendar_preview_counts_block_floor_and_never_promises_unverified_sessions(
+    monkeypatch,
+):
+    from datetime import date
+
+    from server.services.research.forward_window import (
+        forward_window,
+        required_sessions,
+    )
+
+    days = ["2026-12-29", "2026-12-31"]
+
+    def verified(db, *, start_date, end_date):
+        if start_date.startswith("2027"):
+            raise ValueError(
+                "research_calendar_incomplete:2027:market_calendar_missing"
+            )
+        return [day for day in days if start_date <= day <= end_date]
+
+    monkeypatch.setattr(CALENDAR, verified)
+    assert (
+        required_sessions(
+            {
+                "minimum_observations": 60,
+                "block_length": 7,
+                "minimum_effective_blocks": 10,
+            }
+        )
+        == 70
+    )
+    full = forward_window(
+        None, start=date(2026, 12, 29), checkpoint=date(2026, 12, 31), minimum=2
+    )
+    assert full["calendar_verified"] and full["available_sessions"] == 2
+    assert full["earliest_verified_checkpoint"] == "2026-12-31"
+    short = forward_window(
+        None, start=date(2026, 12, 29), checkpoint=date(2026, 12, 31), minimum=3
+    )
+    assert short["status"] == "insufficient_sessions"
+    partial = forward_window(
+        None, start=date(2026, 12, 29), checkpoint=date(2027, 1, 3), minimum=3
+    )
+    assert partial["status"] == "calendar_required"
+    assert partial["available_sessions"] == 3
+    assert partial["earliest_verified_checkpoint"] is None
+    assert partial["calendar_verified"] is False

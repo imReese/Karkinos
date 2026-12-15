@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from threading import Event, Thread
 from typing import Any
@@ -60,6 +60,7 @@ def sealed_execution_code_binding() -> dict[str, Any]:
     root = Path(__file__).resolve().parents[3]
     paths = (
         "server/services/research/research_final_evaluation.py",
+        "server/services/research/forward_window.py",
         "server/services/decision/recommendation_publication.py",
         "server/services/research/strategy_promotion_support.py",
         "server/services/account/valuation_snapshot.py",
@@ -836,6 +837,12 @@ async def reserve_manual_research_evaluation(
         raise StrategyResearchRejected("simulation_frozen_scope_or_notional_mismatch")
     if prospective_end != policy["statistical_policy"]["decision_checkpoint"]:
         raise StrategyResearchRejected("deployment_frozen_checkpoint_mismatch")
+    if (
+        policy.get("max_concurrent_candidates", 1) > 1
+        and source.canonical_backtest_result_id
+        not in policy["parallel_candidate_result_ids"]
+    ):
+        raise StrategyResearchRejected("simulation_parallel_source_not_authorized")
     build_sealed_partition(
         research_start=resolved.source_selection.start_date,
         research_end=resolved.source_selection.end_date,
@@ -1020,6 +1027,12 @@ def _deployment_opening_sessions(
     )
     if not opening_days:
         raise StrategyResearchRejected("deployment_future_opening_unverified")
+    if _is_final_statistical_policy(statistical_policy):
+        from server.services.research.forward_window import require_forward_capacity
+
+        require_forward_capacity(
+            db, start=date.fromisoformat(opening_days[0]), profile=statistical_policy
+        )
     return opening_days
 
 

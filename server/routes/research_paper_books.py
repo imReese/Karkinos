@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 
+from analytics.paper_reviews import paper_review_progress
 from server.contracts.http.research_paper_books import (
     PauseResearchPaperBookRequest,
     SettleResearchPaperBookRequest,
@@ -32,6 +33,12 @@ def _error(exc):
     )
 
 
+def _with_reviews(book):
+    if book is None:
+        return None
+    return {**book, "review_progress": paper_review_progress(book)}
+
+
 def create_router():
     router = APIRouter(
         prefix="/api/research-observations/{observation_id}/paper-book",
@@ -41,20 +48,22 @@ def create_router():
     @router.get("")
     def get(observation_id: UUID):
         try:
-            return _service().get(str(observation_id))
+            return _with_reviews(_service().get(str(observation_id)))
         except ValueError as exc:
             raise _error(exc) from exc
 
     @router.post("")
     def start(observation_id: UUID, request: StartResearchPaperBookRequest):
         try:
-            return _service().start(
-                str(observation_id),
-                request_id=str(request.request_id),
-                initial_cash=request.initial_cash,
-                cost_assumptions=request.cost_assumptions,
-                corporate_action_mode=request.corporate_action_mode,
-                health_policy=request.health_policy,
+            return _with_reviews(
+                _service().start(
+                    str(observation_id),
+                    request_id=str(request.request_id),
+                    initial_cash=request.initial_cash,
+                    cost_assumptions=request.cost_assumptions,
+                    corporate_action_mode=request.corporate_action_mode,
+                    health_policy=request.health_policy,
+                )
             )
         except ValueError as exc:
             raise _error(exc) from exc
@@ -62,11 +71,13 @@ def create_router():
     @router.post("/settle")
     def settle(observation_id: UUID, request: SettleResearchPaperBookRequest):
         try:
-            return _service().settle(
-                str(observation_id),
-                request_id=str(request.request_id),
-                expected_version=request.expected_version,
-                dataset_id=request.dataset_id,
+            return _with_reviews(
+                _service().settle(
+                    str(observation_id),
+                    request_id=str(request.request_id),
+                    expected_version=request.expected_version,
+                    dataset_id=request.dataset_id,
+                )
             )
         except ValueError as exc:
             raise _error(exc) from exc
@@ -74,10 +85,12 @@ def create_router():
     @router.post("/pause")
     def pause(observation_id: UUID, request: PauseResearchPaperBookRequest):
         try:
-            return _service().pause(
-                str(observation_id),
-                request_id=str(request.request_id),
-                expected_version=request.expected_version,
+            return _with_reviews(
+                _service().pause(
+                    str(observation_id),
+                    request_id=str(request.request_id),
+                    expected_version=request.expected_version,
+                )
             )
         except ValueError as exc:
             raise _error(exc) from exc

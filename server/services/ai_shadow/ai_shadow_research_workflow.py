@@ -103,60 +103,119 @@ class AiShadowResearchWorkflowMixin:
         return None
 
     async def _forward_validation_preflight(self, grant) -> dict[str, Any] | None:
-        if grant:
-            pending = self._open_deployment_reservation(grant)
-            if pending:
-                from data.storage.objects import ContentAddressedObjectStore
-                from server.services.research.research_observation_automation import (
-                    start_reserved_champion_observation,
+        if not grant:
+            return None
+        reservations = await asyncio.to_thread(
+            self._current_deployment_reservations, grant
+        )
+        ids = grant.get("parallel_candidate_result_ids") or []
+        if not ids:
+            for row in reservations:
+                if row["status"] in {"reserved", "running"}:
+                    return await self._advance_reserved_book(grant, row)
+            return None
+        # Manual enrolment is frozen before a shared opening. Never start
+        # model research using these dates, including while enrolment is partial.
+        indexed = {
+            row["evidence"]["reservation"]["candidate_result_id"]: row
+            for row in reservations
+        }
+        if (
+            len(indexed) != len(reservations)
+            or set(indexed) - set(ids)
+            or any(
+                row["evidence"]["reservation"].get("simulation_policy") != grant
+                for row in reservations
+            )
+        ):
+            raise ValueError("simulation_parallel_reservation_conflict")
+        results = []
+        for identity in ids:
+            row = indexed.get(identity)
+            if not row:
+                results.append(
+                    {"candidate_result_id": identity, "status": "not_reserved"}
                 )
+                continue
+            item = {
+                "sealed_test_id": row["sealed_test_id"],
+                "candidate_result_id": identity,
+                "status": row["status"],
+            }
+            if row["status"] in {"reserved", "running"} and len(indexed) == len(ids):
+                try:
+                    outcome = await self._advance_reserved_book(grant, row)
+                except ValueError:
+                    item.update(
+                        status="blocked", blocker="parallel_observation_blocked"
+                    )
+                else:
+                    detail = outcome.get("forward_validation") or {}
+                    item.update(
+                        status=outcome["run_status"],
+                        blocker=outcome.get("failure_code")
+                        or detail.get("final_blocker")
+                        or (detail.get("last_blocker") or {}).get("code"),
+                    )
+            results.append(item)
+        completed = all(item["status"] == "completed" for item in results)
+        return {
+            **self.status(),
+            "run_status": "completed"
+            if completed
+            else "awaiting_independent_validation",
+            "provider_call_performed": False,
+            "forward_validation": {
+                "candidates": results,
+                "status": "completed" if completed else "waiting",
+            },
+        }
 
-                objects = ContentAddressedObjectStore(
-                    self._db.path.parent / "research" / "objects"
-                )
-                forward = await start_reserved_champion_observation(
-                    self._db,
-                    objects,
-                    source_result_id=pending["evidence"]["reservation"][
-                        "candidate_result_id"
-                    ],
-                    grant=grant,
-                    now=self._now(),
-                    config=self._state.require_config(),
-                    reservation_id=pending["sealed_test_id"],
-                )
-                if (
-                    pending.get("evidence", {})
-                    .get("reservation", {})
-                    .get("simulation_policy")
-                    and forward.get("status") == "ready"
-                ):
-                    try:
-                        evaluation = await self._evaluate_independent_simulation(
-                            pending
-                        )
-                    except ValueError as exc:
-                        forward = {
-                            **forward,
-                            "final_status": "waiting",
-                            "final_blocker": str(exc),
-                        }
-                    else:
-                        return {
-                            **self.status(),
-                            "run_status": "completed",
-                            "validation_status": "completed",
-                            "final_evaluation": evaluation,
-                            "provider_call_performed": False,
-                        }
+    async def _advance_reserved_book(self, grant, pending):
+        from data.storage.objects import ContentAddressedObjectStore
+        from server.services.research.research_observation_automation import (
+            start_reserved_champion_observation,
+        )
+
+        objects = ContentAddressedObjectStore(
+            self._db.path.parent / "research" / "objects"
+        )
+        forward = await start_reserved_champion_observation(
+            self._db,
+            objects,
+            source_result_id=pending["evidence"]["reservation"]["candidate_result_id"],
+            grant=grant,
+            now=self._now(),
+            config=self._state.require_config(),
+            reservation_id=pending["sealed_test_id"],
+        )
+        if (
+            pending.get("evidence", {}).get("reservation", {}).get("simulation_policy")
+            and forward.get("status") == "ready"
+        ):
+            try:
+                evaluation = await self._evaluate_independent_simulation(pending)
+            except ValueError as exc:
+                forward = {
+                    **forward,
+                    "final_status": "waiting",
+                    "final_blocker": str(exc),
+                }
+            else:
                 return {
                     **self.status(),
-                    "run_status": "awaiting_independent_validation",
+                    "run_status": "completed",
+                    "validation_status": "completed",
+                    "final_evaluation": evaluation,
                     "provider_call_performed": False,
-                    "forward_validation": forward,
-                    "sealed_test_id": pending["sealed_test_id"],
                 }
-        return None
+        return {
+            **self.status(),
+            "run_status": "awaiting_independent_validation",
+            "provider_call_performed": False,
+            "forward_validation": forward,
+            "sealed_test_id": pending["sealed_test_id"],
+        }
 
     async def _evaluate_independent_simulation(self, reserved):
         """Final inference uses the frozen research source, never account readiness."""

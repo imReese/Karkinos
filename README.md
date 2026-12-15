@@ -171,6 +171,26 @@ history. These are workspace ceilings. Upstream availability is independent.
 4. Enable data preparation, automatic advance and paper settlement separately in the observation panel. Keep the service and data worker running.
 5. Inspect modeled net performance, benchmark-relative return, drawdown and costs in the same panel. Missing data waits; targets missed before the next opening are never backfilled. Use outcomes to decide whether to continue, pause or start a new research experiment.
 
+The paper book shows cumulative reviews after 5, 10 and 20 settled sessions
+from the first accepted target. Waiting days do not count. Each review uses
+only the book through that date, with fees and slippage already included.
+A missing book reference leaves excess return unavailable. These reviews
+carry no qualification or account authority. An optional early drawdown
+rule can pause new targets while the book continues settling positions.
+
+Before confirming a simulation, check the available sessions. Unknown
+calendar years use weekdays only as an estimate. The reviewed opening is
+checked again before a final test is reserved. An existing reservation never
+moves. Final admission still requires at least 60 observations, the required
+blocks and the frozen comparator, uncertainty and risk checks.
+
+Independent simulation defaults to one candidate. A frozen comparator profile
+can specify up to five predeclared manual backtest IDs. Each source needs its
+own verified manual reservation before the shared opening. Use the same seed,
+scope, costs and checkpoint. Every reservation counts toward the existing
+family test and error budgets. Candidate books advance independently within
+that window. Configuring IDs alone does not start a book or publish a strategy.
+
 Legacy fixed-basket preparation preserves the frozen input prefix and appends subsequent verified sessions in batches of at most 366 calendar days, within the observation's frozen instrument and row budgets. New full-scope formula observations instead compose dated, complete market shards within explicit session and row budgets; provider batch size does not restrict their research universe. Completed batches remain available across restart; provider budgets and revocation checks still apply. A newly selected warmup Dataset is a new forward experiment, not verification or replacement of the old report's historical inputs. ETF paper results currently use price-only returns. Observation evidence does not grant account qualification or publication authority.
 
 Account recommendation publication has a separate, default-off standing grant in

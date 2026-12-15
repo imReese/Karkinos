@@ -52,6 +52,7 @@ export type PaperAttempt = {
 export type PaperHealthPolicy = {
   mode: 'report_only' | 'pause_on_breach';
   minimum_settled_sessions: number;
+  drawdown_after_sessions?: number;
   maximum_drawdown: string;
   minimum_net_excess_return: string;
 };
@@ -142,6 +143,28 @@ export type ResearchPaperBook = {
   fills: PaperFill[];
   attempts: PaperAttempt[];
   performance?: PaperPerformance;
+  review_progress?: {
+    sessions: number;
+    waiting_sessions: number;
+    next_review: number | null;
+    qualification_authority: false;
+    account_authority: false;
+    reviews: {
+      sessions: number;
+      through_session: string;
+      fill_count: number;
+      blocked_count: number;
+      fees_paid: string;
+      slippage_cost: string;
+      turnover: string;
+      net_return: string;
+      max_drawdown: string;
+      benchmark_net_return: string | null;
+      net_excess_return: string | null;
+      flags: string[];
+      health_breaches: string[];
+    }[];
+  };
   health?: PaperHealth;
   limitations: string[];
   account_authority: false;

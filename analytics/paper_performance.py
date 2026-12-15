@@ -234,7 +234,7 @@ def paper_book_performance(book: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def validate_paper_health_policy(value):
-    if not isinstance(value, Mapping) or set(value) != {
+    if not isinstance(value, Mapping) or set(value) - {"drawdown_after_sessions"} != {
         "mode",
         "minimum_settled_sessions",
         "maximum_drawdown",
@@ -242,12 +242,15 @@ def validate_paper_health_policy(value):
     }:
         raise ValueError("paper_health_policy_invalid")
     minimum = value["minimum_settled_sessions"]
+    early = value.get("drawdown_after_sessions", minimum)
     drawdown = _number(value["maximum_drawdown"])
     excess = _number(value["minimum_net_excess_return"])
     if (
         value["mode"] not in ("report_only", "pause_on_breach")
         or type(minimum) is not int
         or not 1 <= minimum <= 2000
+        or type(early) is not int
+        or not 1 <= early <= minimum
         or not 0 <= drawdown <= 1
         or not -1 <= excess <= 1
     ):
@@ -255,6 +258,11 @@ def validate_paper_health_policy(value):
     return {
         "mode": value["mode"],
         "minimum_settled_sessions": minimum,
+        **(
+            {"drawdown_after_sessions": early}
+            if "drawdown_after_sessions" in value
+            else {}
+        ),
         "maximum_drawdown": _text(drawdown),
         "minimum_net_excess_return": _text(excess),
     }
@@ -283,26 +291,32 @@ def evaluate_paper_health(performance, policy):
     result["policy"] = policy
     if performance["status"] != "measured":
         result["status"] = "unavailable"
-    elif (
-        performance.get("sessions_since_first_accepted_target", 0)
-        < policy["minimum_settled_sessions"]
-    ):
-        result["status"] = "insufficient_evidence"
-    elif performance["benchmark_status"] != "measured":
-        result["status"] = "unavailable"
-    else:
+        return result
+    days = performance.get("sessions_since_first_accepted_target", 0)
+    mature = days >= policy["minimum_settled_sessions"]
+    comparable = performance["benchmark_status"] == "measured"
+    # Only an explicit early drawdown rule may act before the ordinary
+    # comparison is ready. Existing policies still need a measured benchmark.
+    early = policy.get("drawdown_after_sessions")
+    if (mature and comparable) or (early is not None and days >= early):
         if _number(performance["max_drawdown"]) > _number(policy["maximum_drawdown"]):
             result["breaches"].append("maximum_drawdown")
+    if mature and comparable:
         if _number(performance["modeled_net_excess_return"]) < _number(
             policy["minimum_net_excess_return"]
         ):
             result["breaches"].append("minimum_net_excess_return")
-        result["status"] = "threshold_breached" if result["breaches"] else "within_rule"
+    if result["breaches"]:
+        result["status"] = "threshold_breached"
         result["action"] = (
             "pause_paper_target_acceptance"
-            if result["breaches"] and policy["mode"] == "pause_on_breach"
-            else "continue_observation"
-            if not result["breaches"]
+            if policy["mode"] == "pause_on_breach"
             else "review"
         )
+    elif not mature:
+        result["status"] = "insufficient_evidence"
+    elif not comparable:
+        result["status"] = "unavailable"
+    else:
+        result.update(status="within_rule", action="continue_observation")
     return result

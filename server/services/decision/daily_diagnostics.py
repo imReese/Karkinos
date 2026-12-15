@@ -87,21 +87,18 @@ def _new_forward_window(db, now: datetime) -> dict[str, Any]:
     if not (saved.get("simulation_validation") or {}).get("enabled"):
         return {"status": "disabled"}
     policy = read_simulation_validation_policy(db, now=now)["statistical_policy"]
-    today = now.astimezone(SHANGHAI_TZ).date()
-    end = date.fromisoformat(policy["decision_checkpoint"])
-    weeks, remainder = divmod(max(0, (end - today).days), 7)
-    weekdays = weeks * 5 + sum(
-        (today.weekday() + offset) % 7 < 5 for offset in range(1, remainder + 1)
+    from server.services.research.forward_window import (
+        forward_window,
+        next_start,
+        required_sessions,
     )
-    minimum = policy["minimum_observations"]
-    return {
-        "status": "insufficient_weekdays"
-        if weekdays < minimum
-        else "calendar_required",
-        "checkpoint": end.isoformat(),
-        "minimum_observations": minimum,
-        "remaining_weekdays": weekdays,
-    }
+
+    return forward_window(
+        db,
+        start=next_start(now),
+        checkpoint=date.fromisoformat(policy["decision_checkpoint"]),
+        minimum=required_sessions(policy),
+    )
 
 
 def _research(db, today):

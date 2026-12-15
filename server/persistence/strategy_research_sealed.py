@@ -196,6 +196,51 @@ def _related_final_allocations(
     return allocations
 
 
+def _parallel_simulation_sources(binding):
+    """Only explicitly predeclared manual simulations can share a future interval."""
+    policy = binding.get("simulation_policy") or {}
+    if policy.get("max_concurrent_candidates", 1) == 1:
+        return ()
+    from server.contracts.research_observation_automation import (
+        validate_simulation_validation_policy,
+    )
+
+    validate_simulation_validation_policy(policy)
+    sources = policy.get("parallel_candidate_result_ids", [])
+    if (
+        policy.get("enabled") is not True
+        or binding.get("source_kind") != "manual_research"
+        or binding.get("publication_grant") is not None
+        or binding.get("candidate_result_id") not in sources
+        or binding.get("manual_source_refs", {}).get("canonical_backtest_result_id")
+        != binding["candidate_result_id"]
+    ):
+        raise StrategyResearchRejected("simulation_parallel_source_not_authorized")
+    return sources
+
+
+def _same_forward_experiment(prior, current):
+    # Same date range alone cannot establish matching data, policies or code.
+    return all(
+        current.get(key) is not None and prior.get(key) == current[key]
+        for key in (
+            "simulation_policy",
+            "partition",
+            "first_evaluation_session",
+            "forward_seed_dataset_id",
+            "deployment_scope",
+            "research_snapshot",
+            "sealed_book_policy",
+            "entry_board_policy",
+            "initial_cash",
+            "simulation_cost_inputs",
+            "execution_cost_assumptions",
+            "code_binding",
+            "universe",
+        )
+    )
+
+
 class StrategyResearchSealedRepositoryMixin:
     if TYPE_CHECKING:
         # Supplied by the existing composed audit store and unit of work.
@@ -473,6 +518,8 @@ class StrategyResearchSealedRepositoryMixin:
                 raise StrategyResearchRejected(
                     "sealed_champion_not_frozen_before_holdout"
                 )
+            parallel = _parallel_simulation_sources(binding)
+            parallel_count = 1
             for raw in conn.execute(
                 "SELECT * FROM ai_strategy_sealed_tests"
             ).fetchall():
@@ -485,6 +532,28 @@ class StrategyResearchSealedRepositoryMixin:
                     if raw["partition_fingerprint"] == binding["partition_fingerprint"]:
                         raise StrategyResearchRejected(
                             "sealed_partition_already_consumed"
+                        )
+                    continue
+                if (
+                    parallel
+                    and prior_binding.get("simulation_policy")
+                    == binding["simulation_policy"]
+                ):
+                    # A sibling must already be frozen but not have entered
+                    # evaluation. The same pre-open cutoff applies to every member.
+                    parallel_count += 1
+                    if (
+                        raw["status"] != "reserved"
+                        or parallel_count > len(parallel)
+                        or prior_binding.get("candidate_result_id")
+                        == binding["candidate_result_id"]
+                        or prior_binding.get("champion_formula_fingerprint")
+                        == binding["champion_formula_fingerprint"]
+                        or not _same_forward_experiment(prior_binding, binding)
+                        or _parallel_simulation_sources(prior_binding) != parallel
+                    ):
+                        raise StrategyResearchRejected(
+                            "simulation_parallel_reservation_conflict"
                         )
                     continue
                 same_assets = not prior_binding or bool(
@@ -503,7 +572,12 @@ class StrategyResearchSealedRepositoryMixin:
                 allocations = _related_final_allocations(conn, binding)
                 alpha = Decimal(str(grant["statistical_policy"]["significance_level"]))
                 spent = sum(allocations, Decimal("0")) + alpha
-                if len(allocations) >= grant["max_final_tests"] or spent > Decimal(
+                # A declared slate must fit the remaining family budget before
+                # reserving its first member. Charge only actual reservations.
+                remaining = len(parallel) - parallel_count if parallel else 0
+                if len(allocations) + remaining >= grant[
+                    "max_final_tests"
+                ] or spent + remaining * alpha > Decimal(
                     str(grant["total_error_budget"])
                 ):
                     raise StrategyResearchRejected(

@@ -898,7 +898,8 @@ def test_new_forward_window_counts_only_future_weekdays_without_granting_eligibi
         },
     }
     db = SimpleNamespace(
-        get_automation_policy_sync=lambda _: {"simulation_validation": policy}
+        get_market_calendar_snapshot_sync=lambda **kw: None,
+        get_automation_policy_sync=lambda _: {"simulation_validation": policy},
     )
     monkeypatch.setattr(
         "server.contracts.research_observation_automation.read_simulation_validation_policy",
@@ -907,6 +908,10 @@ def test_new_forward_window_counts_only_future_weekdays_without_granting_eligibi
     now = datetime(2026, 12, 14, 16, 1, tzinfo=timezone.utc)
     assert _new_forward_window(db, now) == {
         "status": expected,
+        "available_sessions": 43,
+        "start_date": "2026-12-16",
+        "calendar_verified": False,
+        "earliest_verified_checkpoint": None,
         "checkpoint": "2027-02-13",
         "remaining_weekdays": 43,
         "minimum_observations": minimum,

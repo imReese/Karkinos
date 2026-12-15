@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     )
 
 
-def simulation_validation_defaults(now: datetime) -> dict[str, Any]:
+def simulation_validation_defaults(now: datetime, db=None) -> dict[str, Any]:
     """A non-authorizing proposal independent of accounts and private balances."""
     from datetime import timedelta
 
@@ -71,9 +71,15 @@ def simulation_validation_defaults(now: datetime) -> dict[str, Any]:
         MarketUniversePolicy,
         market_deployment_scope,
     )
+    from server.services.research.forward_window import (
+        forward_window,
+        next_start,
+        required_sessions,
+    )
 
+    today = now.astimezone(SHADOW_RESEARCH_TIMEZONE).date()
     scope = market_deployment_scope(MarketUniversePolicy())
-    board = freeze_entry_board_policy(None, now.date().isoformat())
+    board = freeze_entry_board_policy(None, today.isoformat())
     profile = {
         "method": "paired_moving_block_bootstrap.v1",
         "minimum_observations": 60,
@@ -82,9 +88,18 @@ def simulation_validation_defaults(now: datetime) -> dict[str, Any]:
         "bootstrap_samples": 100_000,
         "significance_level": "0.05",
         "minimum_net_excess": "0",
-        "decision_checkpoint": (now.date() + timedelta(days=120)).isoformat(),
+        "decision_checkpoint": (today + timedelta(days=120)).isoformat(),
         "checkpoint_interval_days": 120,
     }
+    if db is not None and hasattr(db, "get_market_calendar_snapshot_sync"):
+        plan = forward_window(
+            db,
+            start=next_start(now),
+            checkpoint=today + timedelta(days=120),
+            minimum=required_sessions(profile),
+        )
+        if plan["earliest_verified_checkpoint"]:
+            profile["decision_checkpoint"] = plan["earliest_verified_checkpoint"]
     return {
         "schema_version": SIMULATION_VALIDATION_SCHEMA,
         "enabled": False,
@@ -457,7 +472,7 @@ class AiShadowResearchCommandsMixin:
             expected_simulation_generation = proposed.pop(
                 "expected_generation", proposed.get("generation")
             )
-            defaults = simulation_validation_defaults(self._now())
+            defaults = simulation_validation_defaults(self._now(), self._db)
             simulation = {**defaults, **previous, **proposed}
             proposed_profile = proposed.get("statistical_policy", {})
             previous_profile = previous.get("statistical_policy", {})
@@ -511,6 +526,17 @@ class AiShadowResearchCommandsMixin:
                 semantic
             ) == _simulation_policy_semantics(prior_semantic):
                 simulation = {**prior_semantic, "generation": previous["generation"]}
+            elif simulation["enabled"]:
+                from server.services.research.forward_window import (
+                    next_start,
+                    require_forward_capacity,
+                )
+
+                require_forward_capacity(
+                    self._db,
+                    start=next_start(self._now()),
+                    profile=simulation["statistical_policy"],
+                )
             if simulation["enabled"] and simulation[
                 "deployment_scope"
             ] != market_deployment_scope(
@@ -674,7 +700,7 @@ class AiShadowResearchCommandsMixin:
         return {
             "schema_version": SHADOW_RESEARCH_API_SCHEMA,
             "simulation_validation_defaults": simulation_validation_defaults(
-                self._now()
+                self._now(), self._db
             ),
             "runtime_contract": SHADOW_RESEARCH_RUNTIME_CONTRACT,
             "policy": policy.to_dict(),
@@ -718,7 +744,7 @@ class AiShadowResearchCommandsMixin:
         return {
             "schema_version": SHADOW_RESEARCH_API_SCHEMA,
             "simulation_validation_defaults": simulation_validation_defaults(
-                self._now()
+                self._now(), self._db
             ),
             "runtime_contract": SHADOW_RESEARCH_RUNTIME_CONTRACT,
             "policy": self.get_policy().to_dict(),

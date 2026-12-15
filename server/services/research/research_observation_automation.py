@@ -233,6 +233,12 @@ async def start_reserved_champion_observation(
                     "minimum_settled_sessions": current["statistical_policy"][
                         "minimum_observations"
                     ],
+                    **(
+                        {"drawdown_after_sessions": current["drawdown_after_sessions"]}
+                        if simulation
+                        and current.get("drawdown_after_sessions") is not None
+                        else {}
+                    ),
                     "maximum_drawdown": current["risk_limits"]["max_drawdown"],
                     "minimum_net_excess_return": "0",
                 },

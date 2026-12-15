@@ -1,3 +1,4 @@
+import { PaperReviewProgress } from './paper-review-progress';
 import {
   CartesianGrid,
   Line,
@@ -125,6 +126,12 @@ export function ResearchPaperPerformance({
         {performance.through_session ?? '—'} · {labels.samples}:{' '}
         {performance.sessions_since_first_accepted_target}
       </p>
+      {book.review_progress && (
+        <PaperReviewProgress
+          progress={book.review_progress}
+          zh={locale === 'zh'}
+        />
+      )}
       {performance.status === 'waiting' ? (
         <p className="app-muted text-xs">{labels.waiting}</p>
       ) : (

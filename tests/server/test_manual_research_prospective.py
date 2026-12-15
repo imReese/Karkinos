@@ -516,3 +516,71 @@ async def test_manual_final_replays_every_comparator_with_gap_as_warmup_only(
     assert final_research_evaluation_blocker(evidence) is None
     assert evidence["deployment_assessment"]["membership_sessions"] == days
     assert h.store.get_sealed_test(row["sealed_test_id"])["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_parallel_simulation_requires_preregistered_distinct_sources_and_counts_each_test(
+    manual,
+):
+    from server.contracts.research_observation_automation import (
+        validate_simulation_validation_policy,
+    )
+
+    m = manual
+    first = m.refs.canonical_backtest_result_id
+    from server.contracts.research_observation_automation import (
+        SIMULATION_VALIDATION_AUTHORIZE,
+    )
+
+    m.sim.update(
+        enabled=True,
+        authorization=SIMULATION_VALIDATION_AUTHORIZE,
+        generation="00000000-0000-0000-0000-000000000003",
+        deployment_scope_fingerprint=m.sim["deployment_scope"][
+            "deployment_scope_fingerprint"
+        ],
+        max_concurrent_candidates=2,
+        parallel_candidate_result_ids=[first, first + 100],
+    )
+    validate_simulation_validation_policy(m.sim)
+    prior = await reserve(m)
+    original = prior["evidence"]["reservation"]
+    assert original["error_budget"]["attempt_count"] == 2
+    other = deepcopy(original)
+    other.pop("error_budget")
+    other["candidate_result_id"] = first + 100
+    other["manual_source_refs"]["canonical_backtest_result_id"] = first + 100
+    other["manual_source_refs"]["draft_id"] = "second-frozen-draft"
+
+    def submit(b):
+        return m.t.h.store.reserve_research_champion(
+            binding=b, created_at=m.now[0].isoformat(), clock=lambda: m.now[0]
+        )
+
+    with pytest.raises(ValueError, match="simulation_parallel_reservation_conflict"):
+        submit(other)
+    other["champion_formula_fingerprint"] = "sha256:" + "9" * 64
+    with pytest.raises(ValueError, match="simulation_parallel_reservation_conflict"):
+        submit({**other, "initial_cash": "2"})
+    with pytest.raises(ValueError, match="simulation_parallel_source_not_authorized"):
+        submit({**other, "candidate_result_id": first + 101})
+    sibling = submit(other)
+    assert sibling["sealed_test_id"] != prior["sealed_test_id"]
+    assert sibling["evidence"]["reservation"]["error_budget"]["attempt_count"] == 3
+    assert submit(other) == sibling
+    assert (await reserve(m))["sealed_test_id"] == prior["sealed_test_id"]
+
+
+@pytest.mark.asyncio
+async def test_late_verified_start_cannot_spend_test_on_an_impossible_window(
+    manual, monkeypatch
+):
+    m = manual
+    prior = len(m.t.h.store.deployment_reservations(m.sim["grant_id"]))
+    monkeypatch.setattr(
+        "server.services.market.market_universe_automation.verified_trading_dates",
+        lambda db, *, start_date, end_date: [m.start],
+    )
+    with pytest.raises(ValueError, match="simulation_checkpoint_insufficient_sessions"):
+        await reserve(m)
+    assert len(m.t.h.store.deployment_reservations(m.sim["grant_id"])) == prior

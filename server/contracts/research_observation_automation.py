@@ -21,6 +21,7 @@ def validate_simulation_validation_policy(value):
     """Validate explicit hypothetical scope without borrowing account evidence."""
     from server.contracts.normalized_strategy_research import (
         CANONICAL_COST_MODEL_REFERENCE,
+        STRATEGY_RESEARCH_MAX_CANDIDATES,
     )
     from server.contracts.recommendation_publication import (
         publication_number,
@@ -48,11 +49,22 @@ def validate_simulation_validation_policy(value):
         raise ValueError("simulation_cost_model_unsupported")
     if publication_number(policy.get("initial_cash")) <= 0:
         raise ValueError("simulation_notional_invalid")
+    concurrent = policy.get("max_concurrent_candidates")
     if (
-        type(policy.get("max_concurrent_candidates")) is not int
-        or policy["max_concurrent_candidates"] != 1
+        type(concurrent) is not int
+        or not 1 <= concurrent <= STRATEGY_RESEARCH_MAX_CANDIDATES
     ):
         raise ValueError("simulation_concurrency_unsupported")
+    ids = policy.get("parallel_candidate_result_ids", [])
+    if (
+        not isinstance(ids, list)
+        or any(type(i) is not int or i <= 0 for i in ids)
+        or (
+            len(set(ids)) != len(ids)
+            or len(ids) != (concurrent if concurrent > 1 else 0)
+        )
+    ):
+        raise ValueError("simulation_parallel_sources_invalid")
     scope = policy.get("deployment_scope")
     if (
         not isinstance(scope, Mapping)
@@ -90,6 +102,22 @@ def validate_simulation_validation_policy(value):
         raise ValueError("simulation_minimum_forward_observations_required")
     if type(policy.get("max_final_tests")) is not int or policy["max_final_tests"] < 1:
         raise ValueError("simulation_final_test_budget_invalid")
+    if (
+        "drawdown_after_sessions" in policy
+        and policy["drawdown_after_sessions"] is not None
+    ):
+        early = policy["drawdown_after_sessions"]
+        if type(early) is not int or early not in (5, 10, 20):
+            raise ValueError("simulation_drawdown_review_invalid")
+    if concurrent > policy["max_final_tests"]:
+        raise ValueError("simulation_final_test_budget_invalid")
+    if concurrent > 1:
+        from server.contracts.recommendation_publication import (
+            is_final_statistical_policy,
+        )
+
+        if not is_final_statistical_policy(profile):
+            raise ValueError("simulation_parallel_frozen_profile_required")
     alpha = publication_number(profile["significance_level"])
     budget = publication_number(policy.get("total_error_budget"))
     if not 0 < budget < 1 or alpha * policy["max_final_tests"] > budget:

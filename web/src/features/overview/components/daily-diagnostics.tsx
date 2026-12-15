@@ -60,6 +60,8 @@ type DailyDiagnostics = {
     checkpoint?: string;
     minimum_observations?: number;
     remaining_weekdays?: number;
+    available_sessions?: number;
+    calendar_verified?: boolean;
   };
   decision: Section & { candidates?: number; supplement?: string };
   window: Section & {
@@ -311,7 +313,8 @@ function diagnosticsRows(
               : 'Await the scheduled attempt'
             : null,
         },
-        ...(forward?.status === 'insufficient_weekdays'
+        ...(forward?.status === 'insufficient_weekdays' ||
+        forward?.status === 'insufficient_sessions'
           ? [
               {
                 title: zh
@@ -319,12 +322,12 @@ function diagnosticsRows(
                   : 'New forward test window too short',
                 state: { status: 'blocked' },
                 summary: zh
-                  ? `截至 ${forward.checkpoint} 剩 ${forward.remaining_weekdays} 个工作日，至少需 ${forward.minimum_observations} 个交易日`
-                  : `${forward.remaining_weekdays} weekdays left through ${forward.checkpoint}, ${forward.minimum_observations} sessions required`,
+                  ? `截至 ${forward.checkpoint} 剩 ${forward.available_sessions ?? forward.remaining_weekdays} 个${forward.calendar_verified ? '已核验交易日' : '工作日'}，至少需 ${forward.minimum_observations} 个交易日`
+                  : `${forward.available_sessions ?? forward.remaining_weekdays} ${forward.calendar_verified ? 'verified sessions' : 'possible weekdays'} left through ${forward.checkpoint}, ${forward.minimum_observations} sessions required`,
                 details: [
                   zh
-                    ? '按明天起的周一至周五估算，未扣除休市日。已开始的观察按原计划评估。'
-                    : 'Counts weekdays from tomorrow before holidays. Existing observations retain their own schedules.',
+                    ? '从明天起统计，未核验年份只计算周一至周五。已开始的观察按原计划评估。'
+                    : 'From tomorrow, unknown calendar years use weekdays only. Existing observations retain their own schedules.',
                 ],
                 action: zh
                   ? '复核新模拟授权的检查点，保留原有验证记录。'

@@ -160,31 +160,22 @@ class AiShadowResearchAutomationService(
         self._provider_call_runway_seconds = provider_call_runway_seconds
         self._execution_guard = execution_guard
 
-    def _open_deployment_reservation(
+    def _current_deployment_reservations(
         self, grant: Mapping[str, Any]
-    ) -> dict[str, Any] | None:
+    ) -> list[dict[str, Any]]:
         from server.persistence.strategy_research import StrategyResearchAuditStore
 
         research_store = StrategyResearchAuditStore(self._db.path)
         research_store.init()
-        return next(
-            (
-                row
-                for row in research_store.deployment_reservations(grant["grant_id"])
-                if row["status"] in {"reserved", "running"}
-                and row.get("evidence", {})
-                .get("reservation", {})
-                .get(
-                    "simulation_policy",
-                    row.get("evidence", {})
-                    .get("reservation", {})
-                    .get("publication_grant", {}),
-                )
-                .get("generation")
-                == grant["generation"]
-            ),
-            None,
-        )
+        result = []
+        for row in research_store.deployment_reservations(grant["grant_id"]):
+            binding = (row.get("evidence") or {}).get("reservation", {})
+            frozen = binding.get("simulation_policy") or binding.get(
+                "publication_grant", {}
+            )
+            if frozen.get("generation") == grant["generation"]:
+                result.append(row)
+        return result
 
     def _save_research_policy(self, policy, *, simulation_change, expected_generation):
         return self._store.configure_research_policy(

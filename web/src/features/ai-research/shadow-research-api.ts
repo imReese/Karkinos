@@ -375,6 +375,11 @@ export type ShadowResearchAutomationStatus = {
 };
 
 export type SimulationValidationPolicy = {
+  drawdown_after_sessions?: number | null;
+  max_concurrent_candidates?: number;
+  max_final_tests?: number;
+  total_error_budget?: string;
+  parallel_candidate_result_ids?: number[];
   enabled: boolean;
   authorization?: string;
   initial_cash?: string | number;
@@ -382,6 +387,8 @@ export type SimulationValidationPolicy = {
   statistical_policy?: {
     decision_checkpoint: string;
     minimum_observations?: number;
+    block_length?: number;
+    minimum_effective_blocks?: number;
     [key: string]: unknown;
   };
   [key: string]: unknown;
@@ -644,5 +651,24 @@ export function useReinstateShadowResearchCandidateMutation() {
         }),
       ]);
     },
+  });
+}
+
+export function useForwardWindow(checkpoint: string, minimum: number) {
+  return useQuery({
+    queryKey: ['research-forward-window', checkpoint, minimum],
+    queryFn: () =>
+      apiClient<{
+        status: string;
+        available_sessions: number;
+        calendar_verified: boolean;
+        earliest_verified_checkpoint: string | null;
+        start_date: string;
+        minimum_observations: number;
+      }>(
+        `/api/ai/strategy-research/shadow-automation/forward-window?checkpoint=${encodeURIComponent(checkpoint)}&minimum=${minimum}`,
+      ),
+    enabled: /^\d{4}-\d{2}-\d{2}$/.test(checkpoint),
+    retry: false,
   });
 }

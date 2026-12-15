@@ -21,6 +21,9 @@ from server.contracts.normalized_strategy_research import (
     NORMALIZED_RESEARCH_NOTIONAL_POLICY_ID,
     SIMULATION_RESEARCH_NOTIONAL_POLICY_ID,
 )
+from server.contracts.normalized_strategy_research import (
+    STRATEGY_RESEARCH_MAX_CANDIDATES as STRATEGY_RESEARCH_MAX_CANDIDATES,
+)
 
 STRATEGY_HYPOTHESIS_DRAFT_CONTRACT = "karkinos.ai.strategy_hypothesis_draft.v1"
 STRATEGY_BACKTEST_CRITIQUE_CONTRACT = "karkinos.ai.strategy_backtest_critique.v1"
@@ -91,7 +94,6 @@ STRATEGY_RESEARCH_PROVIDER_TOKEN_RESERVATION = (
     STRATEGY_RESEARCH_MAX_INPUT_BYTES + STRATEGY_RESEARCH_MAX_OUTPUT_TOKENS + 16_384
 )
 STRATEGY_RESEARCH_MAX_PROVIDER_CALLS = 10
-STRATEGY_RESEARCH_MAX_CANDIDATES = 5
 
 
 class StrategyResearchRejected(ValueError):
