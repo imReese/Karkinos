@@ -279,3 +279,45 @@ def test_delayed_history_counts_one_job_even_if_two_sources_hit_their_caps(db):
         db.path, now=NOW + timedelta(seconds=20)
     )
     assert reset["delayed"]["history_jobs_at_provider_limit"] == 0
+
+
+def test_transport_suppression_is_shared_temporary_and_not_a_quota(db):
+    from data.market.provider_requests import deprioritized_endpoints
+
+    index = "eastmoney.index_zh_a_hist"
+    endpoints = {index, "sina.stock_zh_index_daily", "eastmoney.stock_zh_a_hist"}
+    sdk = budget(db)
+
+    def failed():
+        raise ConnectionError("temporary network failure")
+
+    for _ in range(3):
+        with pytest.raises(ConnectionError):
+            sdk(index, failed)
+    other = budget(db, NOW + timedelta(minutes=1))
+    with bind_provider_requests(other):
+        assert deprioritized_endpoints(endpoints) == {index}
+        assert (
+            other.status(NOW + timedelta(minutes=1))["endpoints"][index][
+                "transport_failures"
+            ]
+            == 3
+        )
+        other.check(index)
+    with bind_provider_requests(budget(db, NOW + timedelta(minutes=5))):
+        assert not deprioritized_endpoints(endpoints)
+    assert other(index, lambda: "ok") == "ok"
+    assert not other.deprioritized(endpoints)
+
+
+def test_exchange_api_has_its_own_background_and_total_budgets(db):
+    endpoint = "bse_official.dayKline"
+    sdk = budget(db)
+    with request_job(background=True, guard=lambda *_: None):
+        for _ in range(20):
+            sdk(endpoint, lambda: True)
+        with pytest.raises(ProviderRequestDeferred):
+            sdk.check(endpoint)
+        sdk.check("eastmoney.stock_zh_a_hist")
+    sdk.check(endpoint)
+    assert sdk.status(NOW)["endpoints"][endpoint]["used"] == 20

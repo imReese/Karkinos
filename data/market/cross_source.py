@@ -42,6 +42,7 @@ from data.market.verification_evidence import (
     MarketVerificationStatus,
     publish_market_verification_evidence,
 )
+from data.providers.bse_sina_history import bse_native_read_scope
 from data.storage.objects import ContentAddressedObjectStore
 
 
@@ -405,6 +406,7 @@ def range_source_key(
     )
 
 
+@bse_native_read_scope(join_existing=True)
 def ingest_cross_source_daily_bars_range(
     primary_provider: DailyBarProvider,
     comparison_provider: DailyBarProvider,

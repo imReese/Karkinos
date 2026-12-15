@@ -12,9 +12,11 @@ ENDPOINTS = (
     "tushare.trade_cal",
     "tushare.stock_basic",
     "baostock.query_history_k_data_plus",
+    "bse_official.dayKline",
     "eastmoney.stock_zh_a_hist",
     "eastmoney.fund_etf_hist_em",
     "eastmoney.index_zh_a_hist",
+    "sina.stock_zh_index_daily",
     "eastmoney.dividend",
     "tencent.stock_zh_a_hist_tx",
 )
@@ -23,6 +25,18 @@ _DEFAULT_DAILY = {
     "minute": 40,
     "background_daily": 3200,
     "background_minute": 30,
+}
+
+
+BSE_HISTORY_REQUESTS_PER_MINUTE = 20
+_ENDPOINT_DEFAULTS = {
+    "tushare.daily": _DEFAULT_DAILY,
+    "bse_official.dayKline": {
+        "daily": 480,
+        "minute": 30,
+        "background_daily": 400,
+        "background_minute": BSE_HISTORY_REQUESTS_PER_MINUTE,
+    },
 }
 
 
@@ -46,7 +60,7 @@ def request_limits(config: object) -> tuple[str, dict[str, dict[str, int]]]:
             raise ValueError(f"invalid request limits for {key}")
         if any(type(n) is not int or not 1 <= n <= 1_000_000 for n in custom.values()):
             raise ValueError(f"request limits for {key} must be positive integers")
-        values = {**(_DEFAULT_DAILY if key == "tushare.daily" else {}), **custom}
+        values = {**_ENDPOINT_DEFAULTS.get(key, {}), **custom}
         for window in ("daily", "minute"):
             background = "background_" + window
             if background in custom and (

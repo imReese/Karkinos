@@ -19,6 +19,7 @@ _OUTCOMES = (
     "single_source_blocked",
     "single_source_unsupported",
     "unavailable",
+    "missing_data",
     "quality_blocked",
 )
 
@@ -55,6 +56,7 @@ def summarize_verified_source_resolution_events(
     unavailable_provider_counts: Counter[str] = Counter()
     source_policy_ids: set[str] = set()
     failover_count = 0
+    recovered = deferred = 0
     invalid_event_count = 0
     latest: dict[str, Any] | None = None
     sample_count = 0
@@ -86,6 +88,23 @@ def summarize_verified_source_resolution_events(
             or len(normalized["attempted_pairs"]) > 1
         ):
             failover_count += 1
+            if normalized["outcome"] == "matched" and selected_pair is not None:
+                recovered += 1
+        if (
+            normalized["outcome"] == "unavailable"
+            and normalized["unavailable_providers"]
+        ):
+            attempts = payload.get("provider_attempts") or []
+            if isinstance(attempts, list):
+                waiting = {
+                    a.get("provider")
+                    for a in attempts
+                    if isinstance(a, dict)
+                    and isinstance(a.get("provider"), str)
+                    and a.get("outcome") == "budget_exhausted"
+                }
+                if set(normalized["unavailable_providers"]) <= waiting:
+                    deferred += 1
 
         if latest is None:
             latest = {
@@ -107,6 +126,8 @@ def summarize_verified_source_resolution_events(
         "invalid_event_count": invalid_event_count,
         "outcome_counts": {outcome: outcome_counts[outcome] for outcome in _OUTCOMES},
         "failover_count": failover_count,
+        "matched_after_failover_count": recovered,
+        "deferred_count": deferred,
         "attempted_pair_counts": _pair_counts(attempted_pair_counts),
         "selected_pair_counts": _pair_counts(selected_pair_counts),
         "unavailable_provider_counts": [
@@ -143,7 +164,10 @@ def _normalize_resolution(payload: dict[str, Any]) -> dict[str, Any]:
     source_policy_id = _text(payload.get("source_policy_id"))
 
     raw_pairs = payload.get("attempted_pairs")
-    if not isinstance(raw_pairs, list) or not raw_pairs:
+    # A request can fail quality checks before its first pair is selected.
+    if not isinstance(raw_pairs, list) or (
+        not raw_pairs and outcome != "quality_blocked"
+    ):
         raise ValueError("verified_source_health_attempted_pairs_invalid")
     attempted_pairs = tuple(_pair(item) for item in raw_pairs)
 

@@ -119,6 +119,7 @@ def build_provider_registry(
     """Build the supported local provider registry without performing I/O."""
     from data.providers.akshare import AKShareSource
     from data.providers.baostock import BaoStockDailyBarProvider
+    from data.providers.bse import BseDailyBarProvider
     from data.providers.eastmoney import AkshareDailyBarProvider
     from data.providers.tdx import TdxDailyBarProvider, TdxSource
     from data.providers.tencent import (
@@ -160,6 +161,14 @@ def build_provider_registry(
                 upstream_group="tushare",
                 source_factory=lambda: TushareSource(token=tushare_token),
                 daily_bar_factory=lambda: TushareDailyBarProvider(token=tushare_token),
+            )
+        )
+        # The native exchange route is reviewed only against TuShare shares.
+        registrations.append(
+            ProviderRegistration(
+                name="bse_official",
+                upstream_group="bse_official",
+                daily_bar_factory=BseDailyBarProvider,
             )
         )
     if include_tdx:

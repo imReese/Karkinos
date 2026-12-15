@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
@@ -70,7 +71,8 @@ def create_router(dependencies: HealthEndpointDependencies) -> APIRouter:
             raise HTTPException(status_code=422, detail="limit must be within [1, 500]")
         state = get_app_state()
         return VerifiedSourceHealthResponse.model_validate(
-            _build_verified_source_health_response(
+            await asyncio.to_thread(
+                _build_verified_source_health_response,
                 getattr(state, "db", None),
                 limit=limit,
             )

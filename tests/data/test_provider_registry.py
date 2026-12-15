@@ -36,6 +36,7 @@ def test_registry_adds_tushare_only_when_credentials_are_available() -> None:
         "akshare",
         "akshare_tencent",
         "baostock",
+        "bse_official",
         "tdx",
         "tencent",
         "tushare",

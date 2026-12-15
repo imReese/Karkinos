@@ -230,6 +230,18 @@ class MarketRequestBudget:
             raise ProviderRequestDeferred(endpoint, blocked[1], blocked[0])
         return now
 
+    def deprioritized(self, endpoints: set[str]) -> frozenset[str]:
+        """A routing hint only. Every dispatch still requires normal admission."""
+        now = self.clock()
+        with closing(connect_sqlite(self.path, readonly=True, timeout=2)) as conn:
+            conn.execute("BEGIN")
+            return frozenset(
+                endpoint
+                for endpoint in endpoints
+                if (until := _read(conn, _PREFIX + endpoint).get("deprioritized_until"))
+                and datetime.fromisoformat(until) > now
+            )
+
     def check(self, endpoint: str) -> None:
         """Advisory early check. Each actual SDK call still reserves under lock."""
         self._admit(endpoint, reserve=False)
@@ -249,19 +261,31 @@ class MarketRequestBudget:
                 state["completed" if error is None else "failed"] += 1
             if error is None:
                 state["last_success_at"] = job_time(now)
+                state.pop("transport_failures", None)
+                state.pop("deprioritized_until", None)
                 state.pop("history_failures", None)
                 state.pop("history_retry_at", None)
             else:
                 reason, retry_at = _provider_failure(error, now)
                 state.update(last_error=reason, last_error_at=job_time(now))
-                if retry_at is None and _job.get()[0] and isinstance(error, OSError):
-                    failures = min(7, state.get("history_failures", 0) + 1)
-                    state["history_failures"] = failures
+                if retry_at is None and isinstance(error, OSError):
+                    failures = min(
+                        7,
+                        state.get(
+                            "transport_failures", state.get("history_failures", 0)
+                        )
+                        + 1,
+                    )
+                    state["transport_failures"] = failures
                     if failures >= 3:
                         delay = min(3600, 300 * 2 ** (failures - 3))
-                        state["history_retry_at"] = job_time(
-                            now + timedelta(seconds=delay)
-                        )
+                        until = job_time(now + timedelta(seconds=delay))
+                        state["deprioritized_until"] = until
+                        if _job.get()[0]:
+                            state["history_retry_at"] = until
+                else:
+                    state.pop("transport_failures", None)
+                    state.pop("history_failures", None)
                 if retry_at:
                     deadline = job_time(retry_at)
                     if deadline > state.get("cooldown_until", ""):
@@ -345,6 +369,11 @@ class MarketRequestBudget:
                         job_time(blocked[0]) if blocked else None
                     )
                     item[prefix + "reason"] = blocked[1] if blocked else None
+                until = state.get("deprioritized_until")
+                item["deprioritized_until"] = (
+                    until if until and datetime.fromisoformat(until) > now else None
+                )
+                item["transport_failures"] = state.get("transport_failures", 0)
                 result[key] = item
         return {
             "mode": self.mode,

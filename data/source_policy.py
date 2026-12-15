@@ -107,7 +107,14 @@ FREE_CN_RESEARCH_V1 = MarketSourcePolicy(
         (
             MarketDataUseCase.DAILY_BARS,
             SourceRoute(
-                candidates=("baostock", "akshare_tencent", "akshare", "tushare", "tdx"),
+                candidates=(
+                    "baostock",
+                    "akshare_tencent",
+                    "akshare",
+                    "tushare",
+                    "tdx",
+                    "bse_official",
+                ),
                 min_sources=2,
                 require_independent_upstream=True,
                 price_basis="unadjusted",

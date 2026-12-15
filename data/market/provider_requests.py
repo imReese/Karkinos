@@ -75,13 +75,22 @@ def check_provider_request(endpoint: str) -> None:
         check(endpoint)
 
 
-def check_daily_requests(descriptor, request) -> None:
-    endpoints = {
+def deprioritized_endpoints(endpoints: set[str]) -> frozenset[str]:
+    """Read local transport health only when a managed handler is active."""
+    reader = getattr(_handler, "deprioritized", None)
+    return reader(endpoints) if callable(reader) else frozenset()
+
+
+def daily_request_endpoints(descriptor, request) -> set[str]:
+    return {
         f"{descriptor.upstream_group}.{cap.endpoint}"
         for cap in descriptor.daily_bar_capabilities
         if any(k.instrument_type in cap.instrument_types for k in request.instruments)
     }
-    for endpoint in sorted(endpoints):
+
+
+def check_daily_requests(descriptor, request) -> None:
+    for endpoint in sorted(daily_request_endpoints(descriptor, request)):
         check_provider_request(endpoint)
 
 

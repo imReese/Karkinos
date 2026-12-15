@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -763,46 +764,77 @@ class AKShareSource(OpenEndFundMixin, DataSource):
         endpoint, mapping, _ = _HIST_CONFIG[AssetClass.INDEX]
         lower = pd.Timestamp(start).tz_localize(None).normalize()
         upper = pd.Timestamp(end).tz_localize(None).normalize()
-        try:
+        from data.market.provider_requests import deprioritized_endpoints, provider_call
+
+        def eastmoney():
+            # One attempt on each upstream before declaring the range unavailable.
             frame = eastmoney_upstream.fetch_eastmoney_daily_bars(
                 ak,
-                self._call_with_retry,
+                lambda method, **kw: self._call_with_retry(method, max_retries=1, **kw),
                 endpoint=endpoint,
                 symbol=str(symbol),
                 start_date=lower.strftime("%Y%m%d"),
                 end_date=upper.strftime("%Y%m%d"),
                 adjust=None,
             )
-            bars = self._normalize_bars(frame, mapping)
-            if not bars.empty:
-                bars = bars[bars["timestamp"].between(lower, upper)]
-                if not bars.empty:
-                    return bars.reset_index(drop=True)
-        except Exception as exc:
-            logger.warning(
-                "Index history unavailable from Eastmoney for %s: %s",
-                symbol,
-                type(exc).__name__,
+            return self._normalize_bars(frame, mapping)
+
+        def sina():
+            prefix = tencent_upstream.resolve_tencent_market_prefix(
+                symbol, AssetClass.INDEX
             )
-        prefix = tencent_upstream.resolve_tencent_market_prefix(
-            symbol, AssetClass.INDEX
-        )
-        frame = sina_upstream.fetch_sina_index_daily(ak, symbol=f"{prefix}{symbol}")
-        bars = self._normalize_bars(frame, {"date": "timestamp"})
-        bars = bars[bars["timestamp"].between(lower, upper)].sort_values("timestamp")
-        values = bars[["open", "high", "low", "close", "volume"]]
-        if (
-            bars.empty
-            or bars["timestamp"].duplicated().any()
-            or values.isna().any().any()
-            or (values["volume"] < 0).any()
-            or (values["low"] <= 0).any()
-            or (values["low"] > values[["open", "close"]].min(axis=1)).any()
-            or (values["high"] < values[["open", "close"]].max(axis=1)).any()
-        ):
-            raise ValueError("index_daily_history_invalid")
-        bars.attrs["upstream"] = "sina"
-        return bars.reset_index(drop=True)
+            frame = provider_call(
+                "sina.stock_zh_index_daily",
+                sina_upstream.fetch_sina_index_daily,
+                ak,
+                symbol=f"{prefix}{symbol}",
+            )
+            return self._normalize_bars(frame, {"date": "timestamp"})
+
+        sources = {
+            "eastmoney.index_zh_a_hist": eastmoney,
+            "sina.stock_zh_index_daily": sina,
+        }
+        low = deprioritized_endpoints(set(sources))
+        errors = {}
+        for name in sorted(sources, key=low.__contains__):
+            try:
+                bars = sources[name]()
+                bars = bars[bars["timestamp"].between(lower, upper)].sort_values(
+                    "timestamp"
+                )
+                values = bars[["open", "high", "low", "close", "volume"]]
+                if (
+                    bars.empty
+                    or bars["timestamp"].duplicated().any()
+                    or values.isna().any().any()
+                    or not values.map(math.isfinite).all().all()
+                    or (values["volume"] < 0).any()
+                    or (values["low"] <= 0).any()
+                    or (values["low"] > values[["open", "close"]].min(axis=1)).any()
+                    or (values["high"] < values[["open", "close"]].max(axis=1)).any()
+                ):
+                    raise ValueError("index_daily_history_invalid")
+            except Exception as exc:
+                errors[name] = type(exc).__name__
+                if len(errors) == len(sources):
+                    logger.warning(
+                        "Index history unavailable for %s after all sources: %s",
+                        symbol,
+                        errors,
+                    )
+                    raise
+                continue
+            bars.attrs["upstream"] = name.split(".")[0]
+            if errors or low:
+                logger.info(
+                    "Index history resolved for %s via %s, prior failures=%s",
+                    symbol,
+                    name,
+                    errors,
+                )
+            return bars.reset_index(drop=True)
+        raise ValueError("index_daily_history_invalid")
 
     def _fetch_minute_bars(
         self,

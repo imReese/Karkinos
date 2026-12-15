@@ -871,3 +871,68 @@ def test_index_backfill_uses_dated_sina_bars_when_eastmoney_disconnects(
     assert bars["timestamp"].tolist() == [pd.Timestamp("2026-08-21")]
     assert bars["volume"].tolist() == [2]
     assert "amount" not in bars
+
+
+def test_index_history_selects_one_healthy_upstream_and_logs_only_final_failure(
+    monkeypatch, source, caplog
+):
+    import logging
+
+    from data.market import provider_requests
+
+    caplog.set_level(logging.INFO, logger=akshare_source_module.__name__)
+    calls = []
+    fail = set()
+
+    def load(name):
+        calls.append(name)
+        if name in fail:
+            raise ConnectionError("offline")
+        return pd.DataFrame(
+            [
+                {
+                    "timestamp": "2026-08-21",
+                    "open": 10,
+                    "high": 12,
+                    "low": 9,
+                    "close": 11,
+                    "volume": 150,
+                }
+            ]
+        )
+
+    monkeypatch.setattr(
+        akshare_source_module.eastmoney_upstream,
+        "fetch_eastmoney_daily_bars",
+        lambda *a, **kw: load("eastmoney"),
+    )
+    monkeypatch.setattr(
+        akshare_source_module.sina_upstream,
+        "fetch_sina_index_daily",
+        lambda *a, **kw: load("sina"),
+    )
+
+    def request():
+        return source._index_daily_bars(
+            None, Symbol("000300"), datetime(2026, 8, 21), datetime(2026, 8, 21)
+        )
+
+    fail.add("eastmoney")
+    assert request().attrs["upstream"] == "sina"
+    assert calls == ["eastmoney", "sina"]
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    calls.clear()
+    monkeypatch.setattr(
+        provider_requests,
+        "deprioritized_endpoints",
+        lambda _: {"eastmoney.index_zh_a_hist"},
+    )
+    assert request().attrs["upstream"] == "sina"
+    assert calls == ["sina"]
+    fail.clear()
+    fail.add("sina")
+    assert request().attrs["upstream"] == "eastmoney"
+    fail.add("eastmoney")
+    with pytest.raises(ConnectionError):
+        request()
+    assert sum("after all sources" in r.message for r in caplog.records) == 1

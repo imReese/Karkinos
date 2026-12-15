@@ -21,6 +21,7 @@ from data.source_policy import (
 )
 from domain.instrument import a_share_identity
 from server.contracts.jobs import JobRun, JobStore
+from server.market_request_policy import BSE_HISTORY_REQUESTS_PER_MINUTE
 from server.persistence.jobs import SQLiteJobStore, job_id_for
 from server.persistence.market_daily_call_budget import BUDGET_DEFERRED_CODE
 from server.services.market.calendar import (
@@ -357,6 +358,7 @@ def verified_daily_instrument_batches(
     *,
     historical_range: bool = False,
     legacy_layout: bool = False,
+    separate_native_bse: bool = True,
 ) -> tuple[tuple[InstrumentKey, ...], ...]:
     """Transport batches never narrow the declared research universe."""
     maximum = (
@@ -376,13 +378,25 @@ def verified_daily_instrument_batches(
             key.instrument_type is InstrumentType.STOCK
             and (a_share_identity(key.symbol) or {}).get("exchange") == "BSE"
         ):
-            group = "beijing"
+            # Only current 920 codes support the native exchange feed. One
+            # historical code must not disable that route for the whole batch.
+            group = (
+                "beijing_native"
+                if separate_native_bse and key.symbol.startswith("920")
+                else "beijing"
+            )
         groups.setdefault("legacy" if legacy_layout else group, []).append(key)
-    return tuple(
-        tuple(group[index : index + maximum])
-        for group in groups.values()
-        for index in range(0, len(group), maximum)
-    )
+    batches = []
+    for name, group in groups.items():
+        size = maximum
+        if name == "beijing_native" and not historical_range:
+            # One exchange call per symbol. Only range jobs can checkpoint
+            # partial responses across minute boundaries.
+            size = min(size, BSE_HISTORY_REQUESTS_PER_MINUTE)
+        batches.extend(
+            tuple(group[index : index + size]) for index in range(0, len(group), size)
+        )
+    return tuple(batches)
 
 
 def _planning_facts(db: Any, now: datetime, lookback_days: int):

@@ -432,7 +432,13 @@ class DataManager:
             if df is not None and not df.empty:
                 df = df.copy()
                 df.attrs["provider_name"] = candidate_name
-                df.attrs["data_source"] = candidate_name
+                # AKShare is the transport for both index feeds. Keep the
+                # transport identity and the actual observed upstream separate.
+                df.attrs["data_source"] = (
+                    df.attrs.get("upstream", candidate_name)
+                    if asset_class == AssetClass.INDEX and candidate_name == "akshare"
+                    else candidate_name
+                )
                 requested_source = (
                     source_name
                     or self._explicit_default_source

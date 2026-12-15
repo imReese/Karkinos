@@ -398,6 +398,7 @@ def require_observation_preparation_job(db, config, job: JobRun) -> None:
             *verified_daily_instrument_batches(expected),
             # Queued observations may predate route-specific grouping or the
             # change in daily batch size. Validate their original exact layouts.
+            *verified_daily_instrument_batches(expected, separate_native_bse=False),
             *verified_daily_instrument_batches(expected, legacy_layout=True),
             *verified_daily_instrument_batches(
                 expected, historical_range=True, legacy_layout=True

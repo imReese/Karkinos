@@ -100,9 +100,12 @@ def test_verified_source_health_aggregates_observed_routing_without_invented_rat
         "single_source_blocked": 0,
         "single_source_unsupported": 0,
         "unavailable": 0,
+        "missing_data": 0,
         "quality_blocked": 0,
     }
     assert health["failover_count"] == 1
+    assert health["matched_after_failover_count"] == 1
+    assert health["deferred_count"] == 0
     assert health["attempted_pair_counts"] == [
         {
             "primary": "baostock",
@@ -251,3 +254,53 @@ def test_verified_source_health_counts_labelled_single_source(tmp_path) -> None:
     response = VerifiedSourceHealthResponse.model_validate(health)
     assert response.latest is not None
     assert response.latest.selected_provider == "akshare_tencent"
+
+
+def test_budget_wait_and_failed_pair_are_not_recovered_queries(tmp_path):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    for minute, reason in enumerate(("budget_exhausted", "connection_failure")):
+        _append(
+            db,
+            timestamp=f"2026-09-21T10:0{minute}:00+00:00",
+            resolution=VerifiedDailySourceResolution(
+                source_policy_id="karkinos.market.source.free_cn_research.v1",
+                outcome="unavailable",
+                attempted_pairs=(("tushare", "akshare"),),
+                unavailable_providers=("akshare",),
+                provider_attempts=({"provider": "akshare", "outcome": reason},),
+            ),
+            error_type="VerifiedDailyMarketDataUnavailable",
+        )
+    health = build_verified_source_health_response(db)
+    assert health["outcome_counts"]["unavailable"] == 2
+    assert health["deferred_count"] == 1
+    assert health["matched_after_failover_count"] == 0
+
+
+def test_missing_bars_and_early_quality_failures_are_not_invalid_events(tmp_path):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    for minute, (outcome, pairs) in enumerate(
+        (
+            ("missing_data", (("tushare", "bse_official"),)),
+            ("quality_blocked", ()),
+            ("matched", ()),
+        )
+    ):
+        _append(
+            db,
+            timestamp=f"2026-09-21T10:0{minute}:00+00:00",
+            resolution=VerifiedDailySourceResolution(
+                source_policy_id="karkinos.market.source.free_cn_research.v1",
+                outcome=outcome,
+                attempted_pairs=pairs,
+            ),
+        )
+    health = build_verified_source_health_response(db)
+    assert health["invalid_event_count"] == 1
+    assert health["sample_count"] == 2
+    assert health["outcome_counts"]["missing_data"] == 1
+    assert health["outcome_counts"]["quality_blocked"] == 1
+    assert health["outcome_counts"]["matched"] == 0
+    assert health["deferred_count"] == 0

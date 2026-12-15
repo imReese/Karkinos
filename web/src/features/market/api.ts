@@ -220,6 +220,8 @@ export type MarketDailyProviderBudget = {
         retry_at: string | null;
         background_reason: string | null;
         background_retry_at: string | null;
+        transport_failures?: number;
+        deprioritized_until?: string | null;
         last_success_at: string | null;
         last_error: string | null;
         last_error_at: string | null;
@@ -434,6 +436,23 @@ export function useDailyCollectionQualityQuery(enabled = true) {
     staleTime: 10_000,
     refetchInterval: visiblePersistedProjectionRefetchInterval,
     refetchOnWindowFocus: true,
+  });
+}
+
+export function useVerifiedSourceHealthQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['market-verified-source-health'],
+    queryFn: () =>
+      apiClient<{
+        sample_count: number;
+        outcome_counts: Record<string, number>;
+        matched_after_failover_count: number;
+        deferred_count: number;
+        unavailable_provider_counts: Array<{ provider: string; count: number }>;
+      }>('/api/market/verified-source-health?limit=100'),
+    enabled,
+    staleTime: 30_000,
+    refetchInterval: visiblePersistedProjectionRefetchInterval,
   });
 }
 

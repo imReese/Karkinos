@@ -42,7 +42,7 @@ def bse_native_read_scope(*, join_existing=False):
     if join_existing and _NATIVE_ROWS.get() is not None:
         yield
         return
-    rows = {}
+    rows: dict[tuple[str, str], object] = {}
     token = _NATIVE_ROWS.set(rows)
     try:
         yield
@@ -73,7 +73,8 @@ def _immutable_rows(rows, *, share_equal=False):
         for value in row.values()
     ):
         raise ValueError("bse_native_decoded_scalar_required")
-    result, shared = {}, {}
+    result = {}
+    shared: dict[tuple, MappingProxyType] = {}
     for day, row in rows.items():
         key = tuple((field, type(value), value) for field, value in row.items())
         if share_equal and key in shared:
@@ -143,7 +144,8 @@ def number(value, field):
         raise ValueError("bse_history_negative_or_nonfinite_number:" + field)
     # Native bar/components must fit the existing Decimal128(38, 8) contract.
     # Precision metadata additionally permits the existing p[-30,30] quantum.
-    digits, exponent = list(result.as_tuple().digits), result.as_tuple().exponent
+    parts = result.as_tuple()
+    digits, exponent = list(parts.digits), int(parts.exponent)
     while digits and digits[-1] == 0:
         digits.pop()
         exponent += 1
@@ -281,6 +283,17 @@ def read_official(objects, capture_id, instrument, *, session_date=None):
     cached = _cached_native(objects, cap)
     if cached is not None:
         return cap, *(_select_day(rows, session_date) for rows in cached)
+    rows, originals = parse_official_rows(body)
+    bars, zeros = canonical_rows(cap, instrument, rows)
+    cached = MappingProxyType(bars), _immutable_rows(zeros), _immutable_rows(originals)
+    _store_native(objects, cap, cached)
+    return cap, *(_select_day(values, session_date) for values in cached)
+
+
+def parse_official_rows(body: bytes):
+    """Decode the exchange's native JSONP without evaluating the wrapper."""
+    if not 8 <= len(body) <= 4 * 1024 * 1024:
+        raise ValueError("bse_history_raw_size_invalid")
     match = re.fullmatch(
         r"\s*karkinosHistoricalKlineRead\((\{.*\})\)\s*;?\s*",
         body.decode("utf-8"),
@@ -329,10 +342,7 @@ def read_official(objects, capture_id, instrument, *, session_date=None):
             )
         )
         originals[day] = raw
-    bars, zeros = canonical_rows(cap, instrument, rows)
-    cached = MappingProxyType(bars), _immutable_rows(zeros), _immutable_rows(originals)
-    _store_native(objects, cap, cached)
-    return cap, *(_select_day(values, session_date) for values in cached)
+    return rows, originals
 
 
 def read_sina_rows(objects, capture_id, instrument, *, session_date=None):
@@ -621,7 +631,8 @@ def read_mapping(objects, capture_id, checked_at):
             tables.append(rows[1:])
     if len(tables) != 1:
         raise ValueError("bse_auction_mapping_table_invalid")
-    data, old_codes, new_codes = [], set(), set()
+    data: list[list[str]] = []
+    old_codes, new_codes = set(), set()
     for row in tables[0]:
         if len(row) == 1 and row[0].startswith("注："):
             continue
@@ -754,7 +765,8 @@ def _read_relevant_block_rows(
     codes = {instrument.symbol}
     if instrument.symbol in mapping:
         codes.add(mapping[instrument.symbol])
-    pages, rows, seen = [], [], set()
+    pages: list[dict] = []
+    rows, seen = [], set()
     for index, capture_id in enumerate(capture_ids):
         cap = read_provider_capture(objects, objects.resolve_ref(capture_id))
         require_capture_before(cap, checked_at)

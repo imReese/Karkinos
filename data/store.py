@@ -259,7 +259,9 @@ class DataStore(MarketDailyIngestionMixin):
         """Commit canonical bars and metadata together, then refresh their mirror."""
         key = InstrumentKey.from_values(symbol, instrument_type)
         provider_name = _metadata_value(df, "provider_name", provider_name)
-        data_source = _metadata_value(df, "data_source", data_source or provider_name)
+        # An adapter can have several upstreams (e.g. AKShare index bars).
+        # An explicit source wins, followed by the observed source on the frame.
+        data_source = _metadata_value(df, "data_source", data_source) or provider_name
         adjustment_mode = _metadata_value(df, "adjustment_mode", adjustment_mode)
         with connect_meta_sqlite(self._meta_path) as connection:
             connection.execute("BEGIN IMMEDIATE")

@@ -32,6 +32,7 @@ def test_free_cn_research_policy_prioritizes_zero_subscription_daily_sources() -
         "akshare",
         "tushare",
         "tdx",
+        "bse_official",
     )
     assert route.min_sources == 2
     assert route.verification_required

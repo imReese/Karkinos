@@ -17,6 +17,7 @@ from data.market.reconciliation import (
     STRICT_DAILY_RECONCILIATION,
     TENCENT_TUSHARE_DAILY_RECONCILIATION,
     TENCENT_TUSHARE_REPORTED_AMOUNT_RECONCILIATION_V1,
+    TUSHARE_BSE_DAILY_RECONCILIATION,
     DailyBarReconciliationPolicy,
 )
 from data.provider_registry import ProviderRegistry, build_provider_registry
@@ -179,25 +180,24 @@ def resolve_daily_bar_verification_pairs(
                 == comparison.descriptor.upstream_group
             ):
                 continue
-            bse_pair = {primary_name, comparison_name} == {
-                "akshare",
-                "tushare",
-            } and any(
+            providers = {primary_name, comparison_name}
+            if "bse_official" in providers and "tushare" not in providers:
+                continue
+            beijing = providers in (
+                {"tushare", "akshare"},
+                {"tushare", "bse_official"},
+            ) and any(
                 key.instrument_type is InstrumentType.STOCK
                 and key.symbol.startswith(("4", "8", "92"))
                 for key in request.instruments
             )
-            # Preserve exact TuShare shares for capacity decisions; Eastmoney
-            # independently checks the reported whole-hand resolution.
+            # Keep exact TuShare shares on the primary side for both BSE checks.
+            reverse = beijing and comparison_name == "tushare"
             first_name, first = (
-                (comparison_name, comparison)
-                if bse_pair and comparison_name == "tushare"
-                else (primary_name, primary)
+                (comparison_name, comparison) if reverse else (primary_name, primary)
             )
             second_name, second = (
-                (primary_name, primary)
-                if first is comparison
-                else (comparison_name, comparison)
+                (primary_name, primary) if reverse else (comparison_name, comparison)
             )
             pairs.append(
                 DailyBarVerificationPair(
@@ -207,8 +207,10 @@ def resolve_daily_bar_verification_pairs(
                     comparison_name=second_name,
                     primary=first,
                     comparison=second,
-                    reconciliation_policy=EASTMONEY_TUSHARE_BSE_RECONCILIATION
-                    if bse_pair
+                    reconciliation_policy=TUSHARE_BSE_DAILY_RECONCILIATION
+                    if "bse_official" in providers
+                    else EASTMONEY_TUSHARE_BSE_RECONCILIATION
+                    if beijing and "akshare" in providers
                     else _daily_bar_reconciliation_policy(
                         primary,
                         comparison,

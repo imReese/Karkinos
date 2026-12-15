@@ -189,6 +189,22 @@ function installMarketFetchMock(
           },
         ]);
       }
+      if (url.includes('/api/market/verified-source-health')) {
+        return jsonResponse({
+          sample_count: 13,
+          outcome_counts: {
+            missing_data: 2,
+            single_source: 1,
+            matched: 4,
+            conflict: 1,
+            quality_blocked: 1,
+            unavailable: 4,
+          },
+          matched_after_failover_count: 2,
+          deferred_count: 3,
+          unavailable_provider_counts: [{ provider: 'akshare', count: 6 }],
+        });
+      }
       if (url.includes('/api/market/daily-collection-quality')) {
         return (
           overrides.dailyCollectionResponse ??
@@ -544,6 +560,19 @@ test('shows managed daily-bar quality, revision rounds, and attempt budget in ma
   expect(within(panel).getByText(/210 \/ 4,000/)).toBeTruthy();
   expect(within(panel).getByText('Failed 3')).toBeTruthy();
   expect(within(panel).getByText(/History · Local minute limit/)).toBeTruthy();
+  const outcomes = within(await screen.findByTestId('verified-source-health'));
+  expect(
+    (await outcomes.findByText('Recovered by fallback')).parentElement
+      ?.textContent,
+  ).toContain('2');
+  expect(
+    outcomes.getByText('Unavailable').parentElement?.textContent,
+  ).toContain('1');
+  expect(outcomes.getByText('Deferred').parentElement?.textContent).toContain(
+    '3',
+  );
+  expect(outcomes.getByText('Missing bars · 2')).toBeTruthy();
+  expect(outcomes.getByText('Single source · 1')).toBeTruthy();
   expect(within(panel).getByText(/Delayed jobs 3/)).toBeTruthy();
   expect(
     within(panel).getByText(/2 history jobs reached the daily limit of 3/),

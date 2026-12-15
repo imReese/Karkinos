@@ -136,6 +136,8 @@ class VerifiedSourceHealthResponse(BaseModel):
     invalid_event_count: int = 0
     outcome_counts: dict[str, int] = Field(default_factory=dict)
     failover_count: int = 0
+    matched_after_failover_count: int = 0
+    deferred_count: int = 0
     attempted_pair_counts: list[VerifiedSourcePairCount] = Field(default_factory=list)
     selected_pair_counts: list[VerifiedSourcePairCount] = Field(default_factory=list)
     unavailable_provider_counts: list[VerifiedSourceProviderCount] = Field(
@@ -152,6 +154,8 @@ class MarketDailyProviderBudgetUsage(BaseModel):
 
 
 class SDKEndpointUsage(BaseModel):
+    transport_failures: int = 0
+    deprioritized_until: str | None = None
     limits: dict[str, int]
     used: int
     minute_used: int

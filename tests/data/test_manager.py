@@ -498,3 +498,30 @@ def test_open_end_nav_history_uses_explicit_type_for_nonzero_prefix(monkeypatch)
     )
     assert handler.total_bars == 1
     assert float(next(iter(handler)).close) == 1.25
+
+
+def test_index_bar_metadata_retains_both_sdk_and_selected_upstream(tmp_path):
+    from data.store import DataStore
+
+    class IndexSource(MockSource):
+        def fetch_bars(self, *args, **kwargs):
+            bars = _make_bars_df()
+            bars.attrs["upstream"] = "sina"
+            return bars
+
+    store = DataStore(tmp_path)
+    manager = DataManager(
+        {"akshare": IndexSource("akshare")}, store=store, default_source="akshare"
+    )
+    manager.get_bars(
+        Symbol("000300"),
+        start=_TEST_START,
+        end=_TEST_END,
+        asset_class=AssetClass.INDEX,
+        instrument_type=InstrumentType.INDEX,
+    )
+    meta = store.get_meta(
+        Symbol("000300"), BarFrequency.DAILY, instrument_type=InstrumentType.INDEX
+    )
+    assert meta["provider_name"] == "akshare"
+    assert meta["data_source"] == "sina"

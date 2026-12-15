@@ -21,6 +21,7 @@ import {
   type MarketDailyProviderBudget,
   type QuoteFetchRun,
 } from '../api';
+import { VerifiedSourceHealth } from '../components/verified-source-health';
 import { MarketRefreshButton } from '../components/market-refresh-button';
 import type { MarketPageController } from './market-page-controller';
 import { formatAge } from './market-page-format';
@@ -291,6 +292,7 @@ export function MarketDataEvidenceWorkspace({
           />
         </div>
       </details>
+      <VerifiedSourceHealth active={active} />
       <DailyResearchCollectionPanel
         runs={dailyCollection.data}
         runsLoading={dailyCollection.isLoading}
@@ -711,6 +713,14 @@ function RequestUsage({
               <span>
                 {zh ? '限速拦截' : 'Denied locally'} {item.deferred}
               </span>
+              {item.deprioritized_until && (
+                <span className="text-[var(--app-warning-text)]">
+                  {zh ? '连续网络故障' : 'Transport failures'}{' '}
+                  {item.transport_failures} ·{' '}
+                  {zh ? '降低优先级至' : 'Lower priority until'}{' '}
+                  {formatTimestamp(item.deprioritized_until)}
+                </span>
+              )}
               {item.limits.background_daily ? (
                 <span>
                   {zh ? '历史日上限' : 'History per day'}{' '}

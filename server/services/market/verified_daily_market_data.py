@@ -41,6 +41,8 @@ from data.market.ingestion import DailyBarIngestionResult
 from data.market.provider_requests import (
     ProviderRequestDeferred,
     check_daily_requests,
+    daily_request_endpoints,
+    deprioritized_endpoints,
     range_progress,
     request_deferral,
 )
@@ -460,6 +462,31 @@ def _read_range_fields(
     }
 
 
+def _prioritize_available_pairs(pairs, request):
+    """Only reorder complete eligible pairs before the first request."""
+    if len(pairs) < 2:
+        return pairs
+    endpoints = {
+        provider.descriptor.provider: daily_request_endpoints(
+            provider.descriptor, request
+        )
+        for pair in pairs
+        for provider in (pair.primary, pair.comparison)
+    }
+    low = deprioritized_endpoints(set().union(*endpoints.values()))
+    if not low:
+        return pairs
+    return tuple(
+        sorted(
+            pairs,
+            key=lambda pair: sum(
+                bool(low & endpoints[name])
+                for name in (pair.primary_name, pair.comparison_name)
+            ),
+        )
+    )
+
+
 class VerifiedDailyMarketDataService:
     """Build verified evidence first, then publish only behind a fencing guard."""
 
@@ -607,6 +634,7 @@ class VerifiedDailyMarketDataService:
         store = ContentAddressedObjectStore(self.root / "objects")
         evidence: CrossSourceDailyBarResult | None = None
         selected_pair = None
+        pairs = _prioritize_available_pairs(pairs, daily_request)
         unavailable_providers: set[str] = set()
         attempted_pairs: list[tuple[str, str]] = []
         ingestion_cache: dict[tuple[object, ...], DailyBarIngestionResult] = {}
@@ -964,6 +992,7 @@ class VerifiedDailyMarketDataService:
             daily_request,
         )
         store = ContentAddressedObjectStore(self.root / "objects")
+        pairs = _prioritize_available_pairs(pairs, daily_request)
         unavailable: set[str] = set()
         attempted: list[tuple[str, str]] = []
         evidence_rows: tuple[CrossSourceDailyBarResult, ...] = ()

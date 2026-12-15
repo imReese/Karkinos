@@ -295,8 +295,15 @@ def test_beijing_preflight_excludes_unsupported_sources_before_provider_io():
         request,
     )
     assert [(pair.primary_name, pair.comparison_name) for pair in pairs] == [
-        ("tushare", "akshare")
+        ("tushare", "akshare"),
+        ("tushare", "bse_official"),
     ]
+    assert (
+        pairs[1].reconciliation_policy.price_tolerance
+        == pairs[1].reconciliation_policy.volume_tolerance
+        == pairs[1].reconciliation_policy.amount_tolerance
+        == 0
+    )
     assert (
         pairs[0].reconciliation_policy.source_precision_policy
         == "karkinos.eastmoney.bse.whole_hand_resolution.v1"

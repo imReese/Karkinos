@@ -55,6 +55,7 @@ from data.storage.objects import (
 )
 
 logger = logging.getLogger(__name__)
+TUSHARE_BSE_REPORTED_YUAN = "karkinos.tushare_bse.reported_whole_yuan"
 TENCENT_EASTMONEY_REPORTED_AMOUNT = "karkinos.tencent_eastmoney.reported_amount"
 
 
@@ -98,6 +99,7 @@ class DailyBarReconciliationPolicy:
                 raise ValueError(f"market_reconciliation_{field}_invalid")
         if self.source_precision_policy is not None:
             amounts = {
+                TUSHARE_BSE_REPORTED_YUAN: (Decimal(0), Decimal(0), Decimal(0)),
                 "karkinos.eastmoney.bse.whole_hand_resolution.v1": (
                     Decimal(0),
                     Decimal(99),
@@ -200,6 +202,9 @@ EASTMONEY_TENCENT_DAILY_RECONCILIATION = DailyBarReconciliationPolicy(
 EASTMONEY_TUSHARE_BSE_RECONCILIATION = DailyBarReconciliationPolicy(
     volume_tolerance=Decimal("99"),
     source_precision_policy="karkinos.eastmoney.bse.whole_hand_resolution.v1",
+)
+TUSHARE_BSE_DAILY_RECONCILIATION = DailyBarReconciliationPolicy(
+    source_precision_policy=TUSHARE_BSE_REPORTED_YUAN,
 )
 EASTMONEY_TUSHARE_BSE_RECONCILIATION_V1 = EASTMONEY_TUSHARE_BSE_RECONCILIATION
 
@@ -447,6 +452,23 @@ def reconcile_daily_bar_revisions_with_bars(
             primary_provider=primary_revision.provider,
             comparison_provider=comparison_revision.provider,
             precision_policy=policy.source_precision_policy,
+        )
+    elif policy.source_precision_policy == TUSHARE_BSE_REPORTED_YUAN:
+        from data.providers.bse import require_exchange_rows
+
+        if (primary_revision.provider, comparison_revision.provider) != (
+            "tushare",
+            "bse_official",
+        ):
+            raise ValueError("market_reconciliation_source_precision_pair_invalid")
+        request_json = require_native_reported_activity(
+            store,
+            primary_materialization,
+            primary_bars,
+            component_checked_at or primary_bars[0].captured_at,
+        )
+        require_exchange_rows(
+            store, comparison_materialization, comparison_bars, request_json
         )
     elif (
         policy.source_precision_policy
@@ -850,6 +872,22 @@ def reconcile_daily_bars(
                     "market_reconciliation_source_precision_evidence_invalid"
                 ) from exc
 
+    elif policy.source_precision_policy == TUSHARE_BSE_REPORTED_YUAN:
+        if (primary_provider, comparison_provider) != ("tushare", "bse_official"):
+            raise ValueError("market_reconciliation_source_precision_pair_invalid")
+        if any(
+            k.instrument_type is not InstrumentType.STOCK
+            or not k.symbol.startswith("920")
+            or bar.volume % 1
+            or bar.amount % Decimal("0.01")
+            or bar.volume <= 0
+            or bar.amount <= 0
+            or bar.suspended
+            for side in (primary, comparison)
+            for k, bar in side.items()
+        ):
+            raise ValueError("market_reconciliation_source_precision_evidence_invalid")
+
     primary_keys = set(primary)
     comparison_keys = set(comparison)
 
@@ -888,7 +926,13 @@ def reconcile_daily_bars(
                 primary[instrument],
                 comparison[instrument],
                 policy=policy,
+                # Some historical TuShare amounts are whole yuan. Only the
+                # exact integer part of the exchange's actual amount qualifies.
                 reported_amount_compatible=(
+                    primary[instrument].amount == int(comparison[instrument].amount)
+                )
+                if policy.source_precision_policy == TUSHARE_BSE_REPORTED_YUAN
+                else (
                     policy.source_precision_policy
                     in {
                         "karkinos.tencent_sina.direct_reported_amount_compatibility.v1",

@@ -145,6 +145,24 @@ The standalone `bootstrap_installer.sh` asset is for the managed release/update 
 
 The default `market_data.source_policy` is **`free_cn_research_v1`**. The data worker automatically captures one daily-bar source and persists its quality result; this alone does not publish a Dataset or establish historical point-in-time availability. The separate `market_data.verification_source_policy` defaults to the same versioned policy and applies only to explicit two-source research verification. Its preferred pair is BaoStock and Tencent daily bars through the AKShare SDK: these are different upstreams, while `tencent` and `akshare_tencent` share the Tencent upstream and cannot count as two sources. For a fixed research interval, `POST /api/backtest/datasets/verified-jobs` enqueues checks for verified, closed SSE sessions and returns each job's `source_policy_id`; `GET /api/backtest/datasets/verified-jobs/{job_id}` reports its status and policy. After those jobs succeed, `POST /api/backtest/datasets/verified-interval` freezes their exact job IDs into one verification-bound Dataset. Backtests, comparisons, and parameter sweeps bind its `dataset_id` explicitly. Cross-source agreement does not establish historical point-in-time availability or total returns, and does not grant strategy promotion. Existing Dataset IDs and replay semantics remain unchanged. TuShare and TDX are optional enhancement sources. AI providers, notifications, fees, server settings, paths, and environment-variable precedence are documented in the [configuration guide](docs/guides/configuration.md).
 
+For verified stock history, the planner separates Shanghai/Shenzhen, current
+Beijing 920 codes and older Beijing codes. Single-session 920 batches have at
+most 20 symbols. Range jobs can resume partial requests across budget windows.
+With TuShare configured, the default
+920 route checks TuShare against Eastmoney first. A second eligible pair uses
+TuShare and the Beijing Stock Exchange's native daily series. Both native
+responses are replayed. Prices and share counts must agree exactly. An integer
+TuShare amount can match the integer part of the exchange amount in yuan.
+A conflicting pair stops publication. Neither routing nor an outage converts
+a missing observation into a suspension.
+
+The market evidence view separates successful failover, budget waits, unresolved
+requests and data conflicts. Three consecutive transport failures lower an
+endpoint's priority temporarily. History requests also back off. The native
+exchange endpoint has local limits of 30 requests per minute and 480 per
+Shanghai day, including at most 20 per minute and 400 per day for background
+history. These are workspace ceilings. Upstream availability is independent.
+
 ### Start a continuing research observation
 
 1. Open a saved dual-MA, ETF-rotation or Formula report in Backtest, or its candidate in AI Research.

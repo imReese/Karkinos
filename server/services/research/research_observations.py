@@ -105,6 +105,7 @@ def observation_code_binding() -> dict[str, Any]:
         "data/market/quality.py",
         "data/providers/baostock.py",
         "data/providers/bse_sina_history.py",
+        "data/providers/bse.py",
         "data/providers/tencent.py",
         "data/providers/tushare.py",
         "data/providers/akshare.py",

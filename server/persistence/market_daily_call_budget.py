@@ -16,7 +16,9 @@ from server.persistence.jobs import pending_market_inputs, require_job_lease
 from server.persistence.market_request_budget import MarketRequestBudget
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
-_REVIEWED_UPSTREAM_GROUPS = frozenset({"baostock", "tencent", "eastmoney", "tushare"})
+_REVIEWED_UPSTREAM_GROUPS = frozenset(
+    {"baostock", "tencent", "eastmoney", "tushare", "bse_official"}
+)
 DEFAULT_DAILY_PROVIDER_ATTEMPT_LIMIT = 100
 _HISTORY_JOB_PROVIDER_LIMIT = 3
 BUDGET_DEFERRED_CODE = "market_daily_provider_call_budget_exhausted"
