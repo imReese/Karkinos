@@ -30,6 +30,7 @@ from server.services.decision.daily_decision_evidence_values import object_dict
 from server.services.decision.daily_decision_morning_supplement import (
     project_morning_supplement_schedule,
 )
+from server.services.decision.daily_decision_rehearsal import latest_rehearsal
 from server.services.decision.daily_decision_report import list_daily_decision_reports
 from server.services.market.market_universe_automation import (
     MARKET_UNIVERSE_AUTOMATION_RUN_TYPE,
@@ -236,6 +237,12 @@ def build_daily_diagnostics(
             "budget",
             lambda: market_daily_provider_call_budget_status(
                 db.path, now=observed, config=state.config
+            ),
+        ),
+        "rehearsal": _read(
+            "rehearsal",
+            lambda: (
+                latest_rehearsal(db, window.get("market_date")) or {"status": "pending"}
             ),
         ),
         "research": _read("research", lambda: _research(db, today)),

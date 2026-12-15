@@ -5,6 +5,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+import pytest
 
 from core.types import AssetClass, Symbol
 from data.market_daily_store import is_supported_stock_receipt_identity
@@ -291,3 +292,79 @@ def test_partial_promotion_binds_only_the_requested_candidate_symbols(tmp_path):
         assert quote_run_scope(conn, result.run_id, require_exact=True) == [
             ["stock", "600002"]
         ]
+
+
+@pytest.mark.parametrize(
+    "provider, price, provider_status, expected",
+    [
+        ("tencent", 11, "live", True),
+        ("tencent", 12, "live", False),
+        ("tencent", 11, "cache", False),
+        ("tushare", 11, "live", False),
+    ],
+)
+def test_tencent_close_requires_matching_price_and_live_identity(
+    tmp_path, provider, price, provider_status, expected
+):
+    database = _database(tmp_path)
+    refs = _install_verified_calendar(database)
+    store = DataStore(tmp_path / "market-data")
+    _ingest_receipt(store, provider_name="tushare")
+    database.upsert_latest_quote_sync(
+        symbol="600001",
+        asset_type="stock",
+        price=price,
+        quote_timestamp="2026-05-29T15:00:00+08:00",
+        quote_source="tencent_realtime_quote",
+        provider_name=provider,
+        provider_status=provider_status,
+        quote_status="live",
+    )
+    result = _publish(
+        database, store, provider_name="tushare", calendar_evidence_refs=refs
+    )
+    assert result.published is expected
+    if not expected:
+        assert result.error_message == "current_quote_conflicts_with_verified_close"
+    assert not database.list_quote_fetch_runs(trigger="post_close_market_bar")
+
+
+def test_scheduler_keeps_primary_conflict_even_with_another_provider(tmp_path, caplog):
+    from threading import Lock
+    from types import SimpleNamespace
+
+    from server.scheduler.post_close import SchedulerPostCloseMixin
+
+    db = _database(tmp_path)
+    refs = _install_verified_calendar(db)
+    store = DataStore(tmp_path / "market-data")
+    _ingest_receipt(store, provider_name="tushare")
+    db.upsert_latest_quote_sync(
+        symbol="600001",
+        asset_type="stock",
+        price=12,
+        quote_timestamp="2026-05-29T15:00:00+08:00",
+        quote_source="tencent_realtime_quote",
+        provider_name="tencent",
+        provider_status="live",
+        quote_status="live",
+    )
+    scheduler = SimpleNamespace(
+        _db=db,
+        _watchlist=_WATCHLIST,
+        _lock=Lock(),
+        _candidate_daily_providers=lambda _: ("tushare", "akshare"),
+    )
+    assert (
+        SchedulerPostCloseMixin._publish_post_close_stock_quotes(
+            scheduler,
+            data_store=store,
+            trade_date=_TRADE_DATE,
+            calendar_evidence_refs=refs,
+            captured_at=_CAPTURED_AT,
+        )
+        is None
+    )
+    assert "current_quote_conflicts_with_verified_close" in caplog.text
+    assert "market_daily_ingestion_receipt_missing" not in caplog.text
+    assert not db.list_quote_fetch_runs(trigger="post_close_market_bar")

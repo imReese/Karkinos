@@ -49,6 +49,19 @@ type DailyDiagnostics = {
     groups?: Record<string, { used: number; limit: number; remaining: number }>;
     reset_at?: string;
   };
+  rehearsal?: Section & {
+    phase?: string;
+    decision_date?: string;
+    buy_count?: number;
+    sell_count?: number;
+    raw_signal_count?: number;
+    holding_count?: number;
+    required_quote_count?: number;
+    required_quote_symbols?: string[];
+    pending_fund_nav_count?: number;
+    excluded_counts?: Record<string, number>;
+    blockers?: string[];
+  };
   research: Section & {
     run_date?: string;
     attempts?: number;
@@ -74,6 +87,9 @@ type DailyDiagnostics = {
 type Locale = 'zh' | 'en';
 const statusCopy: Record<string, [string, string]> = {
   ready: ['就绪', 'Ready'],
+  signals: ['预演有信号', 'Signals'],
+  no_signal: ['无信号', 'No signals'],
+  filtered: ['已筛除', 'Filtered'],
   available: ['已排期', 'Scheduled'],
   failed: ['失败', 'Failed'],
   expired: ['已过期', 'Expired'],
@@ -96,6 +112,34 @@ const statusCopy: Record<string, [string, string]> = {
   disabled: ['未启用', 'Disabled'],
 };
 const reasons: Record<string, [string, string]> = {
+  full_market_universe_snapshot_missing: [
+    '当日股票池尚未就绪',
+    'Market roster unavailable',
+  ],
+  full_market_daily_receipt_replay_failed: [
+    '全市场日线回执核验失败',
+    'Market receipts could not be verified',
+  ],
+  rehearsal_inputs_unavailable: [
+    '预演输入暂不可用',
+    'Preview inputs unavailable',
+  ],
+  rehearsal_valuation_changed: [
+    '预演估值快照不一致',
+    'Valuation changed during preview',
+  ],
+  rehearsal_integrity_invalid: ['预演记录校验失败', 'Invalid preview record'],
+  rehearsal_preparation_invalid: ['准备证据不完整', 'Incomplete preparation'],
+  rehearsal_scan_boundary_invalid: [
+    '扫描结果无法核验',
+    'Scan could not be verified',
+  ],
+  board_permission_disabled: ['板块权限未开通', 'Board unavailable'],
+  board_permission_unknown: ['板块权限待确认', 'Board permission unknown'],
+  insufficient_cash_for_one_lot: [
+    '资金不足一手',
+    'Insufficient cash for a lot',
+  ],
   signal_selection_changed_after_quote_freeze: [
     '冻结行情后选集发生变化',
     'Signal selection changed after quote capture',
@@ -215,6 +259,7 @@ function diagnosticsRows(
     runtime,
     account,
     daily_bars: bars,
+    rehearsal,
     history,
     budget,
     research,
@@ -272,6 +317,61 @@ function diagnosticsRows(
               : 'Inspect the daily decision report'
             : null,
         },
+        ...(rehearsal && rehearsal.status !== 'pending'
+          ? [
+              {
+                title: zh
+                  ? '次日预演 · 只读'
+                  : 'Next-session preview · Read only',
+                state: rehearsal,
+                summary: rehearsal.blockers?.length
+                  ? reasonLabel(rehearsal.blockers[0], locale)
+                  : rehearsal.decision_date
+                    ? zh
+                      ? `${rehearsal.decision_date} · 买入 ${rehearsal.buy_count ?? 0} · 卖出 ${rehearsal.sell_count ?? 0}`
+                      : `${rehearsal.decision_date} · Buy ${rehearsal.buy_count ?? 0} · Sell ${rehearsal.sell_count ?? 0}`
+                    : '—',
+                details: [
+                  rehearsal.phase
+                    ? (zh
+                        ? rehearsal.phase === 'nav'
+                          ? '净值复查'
+                          : '收盘后检查'
+                        : rehearsal.phase === 'nav'
+                          ? 'NAV review'
+                          : 'Close review') +
+                      ' · ' +
+                      rehearsal.decision_date
+                    : null,
+                  rehearsal.raw_signal_count != null
+                    ? (zh ? '原始信号 ' : 'Raw signals ') +
+                      rehearsal.raw_signal_count
+                    : null,
+                  rehearsal.holding_count != null
+                    ? (zh ? '持仓股票 ' : 'Held stocks ') +
+                      rehearsal.holding_count
+                    : null,
+                  rehearsal.pending_fund_nav_count
+                    ? (zh ? '待确认基金净值 ' : 'Pending fund NAVs ') +
+                      rehearsal.pending_fund_nav_count
+                    : null,
+                  rehearsal.required_quote_symbols?.length
+                    ? (zh ? '明早需报价 · ' : 'Quotes needed · ') +
+                      rehearsal.required_quote_symbols.join(' · ')
+                    : null,
+                  ...Object.entries(rehearsal.excluded_counts ?? {}).map(
+                    ([key, n]) => reasonLabel(key, locale) + ' · ' + n,
+                  ),
+                  ...(rehearsal.blockers ?? [])
+                    .slice(1, 5)
+                    .map((key) => reasonLabel(key, locale)),
+                ],
+                action: zh
+                  ? '预演不产生订单。仍需次日核对账户、实时报价和逐单风控。'
+                  : 'No orders. Account, live quotes and risk still need a fresh check.',
+              },
+            ]
+          : []),
         {
           title: zh ? '下次正式窗口' : 'Next reviewed window',
           state:

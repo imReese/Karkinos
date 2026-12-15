@@ -26,19 +26,12 @@ _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 _POLICY = "karkinos.post_close_stock_quote.v2"
 _TRIGGER = "post_close_market_bar"
 _CANONICAL_SOURCE = "market_bar_close"
-_TRUSTED_EQUIVALENT_SOURCES = frozenset(
-    {
-        "akshare",
-        "akshare_stock_spot",
-        "tushare_daily",
-        "tushare_realtime_quote",
-    }
-)
 _TRUSTED_SOURCE_PROVIDERS = {
     "akshare": frozenset({"akshare"}),
     "akshare_stock_spot": frozenset({"akshare"}),
     "tushare_daily": frozenset({"tushare"}),
     "tushare_realtime_quote": frozenset({"tushare"}),
+    "tencent_realtime_quote": frozenset({"tencent"}),
 }
 _TRUSTED_CURRENT_STATUSES = frozenset({"confirmed", "live"})
 logger = logging.getLogger(__name__)
@@ -538,7 +531,7 @@ def _current_quote_state(
         and provider_status == "persisted_verified"
         and bool(str(row.get("fetch_run_id") or "").strip())
     ) or (
-        source in _TRUSTED_EQUIVALENT_SOURCES
+        source in _TRUSTED_SOURCE_PROVIDERS
         and persisted_provider in _TRUSTED_SOURCE_PROVIDERS[source]
         and status in _TRUSTED_CURRENT_STATUSES
         and provider_status == "live"

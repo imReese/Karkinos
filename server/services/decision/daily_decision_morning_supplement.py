@@ -431,6 +431,11 @@ async def _preview_morning_supplement(
             "blockers": list(dict.fromkeys(blockers)),
             "market_date": final.get("market_date"),
             "raw_signal_count": final.get("raw_signal_count", 0),
+            **(
+                {"selection_change": final["selection_change"]}
+                if final.get("selection_change")
+                else {}
+            ),
             "selected_signals": [] if blockers else signals,
             "scan_input_fingerprint": final.get("input_fingerprint"),
             "scan_output_fingerprint": final.get("output_fingerprint"),

@@ -130,7 +130,8 @@ Specialized tooling is grouped under `ci/`, `data/`, `release/`, and `service/`.
 行情同步在底层由 [`server/services/market/sync.py`](../server/services/market/sync.py) 统筹，支持交易日历、基准指数、主流ETF、公募基金净值与个股日K线全量/增量同步，以及最新行情快照原子发布。
 
 - **后台自动化（生产与日常运行）**：
-  - 收盘后（15:00 ~ 16:00），`TradingScheduler` 自动同步并补齐基准指数日K、自选池日K与收盘快照；
+  - 收盘后，`TradingScheduler` 核对已完成交易日的收盘快照，16:00 起刷新当日行情日线，未就绪时保留待重试状态。
+  - 16:30、21:30 起，决策调度器分别执行收盘和净值预演。查看 `GET /api/operations/daily-diagnostics` 的 `rehearsal` 字段，或按 `daily_candidate_evening_rehearsal` 查询诊断记录。记录的日期为下一交易日。
   - 晚间（21:30），自动同步场外公募基金最新净值并触发核算；
   - 零点，`data_worker` 自动核验并更新交易日历。
 - **Web API（管理端一键触发）**：

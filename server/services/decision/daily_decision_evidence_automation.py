@@ -338,6 +338,7 @@ async def run_daily_decision_evidence_automation_loop(
 ) -> None:
     """Run at most once in the verified trading day's decision window."""
     from server.release_activation import wait_for_release_activation
+    from server.services.decision.daily_decision_rehearsal import run_evening_rehearsal
 
     adapters = (plan_reader, risk_runner, quote_refresher)
     if any(adapter is not None for adapter in adapters) and not all(
@@ -475,6 +476,14 @@ async def run_daily_decision_evidence_automation_loop(
                         quote_refresher=quote_refresher,
                         clock=current_time,
                     )
+            if not schedule.get("due") and not schedule.get("preparation_check_due"):
+                await asyncio.to_thread(
+                    run_evening_rehearsal,
+                    state,
+                    schedule,
+                    current_time,
+                    evaluated_at=now_dt,
+                )
         except asyncio.CancelledError:
             schedule_state["current_stage"] = "cancelled"
             raise

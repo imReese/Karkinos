@@ -1,3 +1,7 @@
+import {
+  FreezeSelectionChanges,
+  type SelectionChange,
+} from './freeze-selection-changes';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
@@ -85,6 +89,7 @@ export type DailyDecisionReport = {
     evidence_refs: string[];
   }>;
   morning_supplements?: Array<{
+    selection_change?: SelectionChange;
     run_id: string;
     status: string;
     started_at: string | null;
@@ -108,6 +113,7 @@ export type DailyDecisionReport = {
     scan_run_id: string | null;
   }>;
   scans: Array<{
+    selection_change?: SelectionChange;
     run_id: string;
     status: string;
     integrity_valid: boolean;
@@ -231,6 +237,12 @@ function MorningSupplementView({
           {signal.quote_timestamp ?? '--'}
         </div>
       ))}
+      {supplement.selection_change && (
+        <FreezeSelectionChanges
+          change={supplement.selection_change}
+          locale={locale}
+        />
+      )}
       {supplement.blockers.map((blocker) => (
         <div key={blocker}>{formatPublicCode(blocker, locale)}</div>
       ))}
@@ -366,6 +378,48 @@ function DecisionRunEvidence({
   );
 }
 
+function ReportBlockers({
+  report,
+  locale,
+}: {
+  report: DailyDecisionReport;
+  locale: 'zh' | 'en';
+}) {
+  const labels = reportLabels(locale);
+  return (
+    <>
+      {' '}
+      {report.scans.map((scan) =>
+        scan.integrity_valid && scan.selection_change ? (
+          <FreezeSelectionChanges
+            key={scan.run_id}
+            change={scan.selection_change}
+            locale={locale}
+          />
+        ) : null,
+      )}
+      {Array.from(
+        new Set(
+          report.reason_codes
+            .filter((code) => !code.startsWith('account_buy_blocked:'))
+            .map((code) =>
+              outcomeReason(
+                code.replace(/^promoted_strategy_universe_scan:/, ''),
+                locale,
+              ),
+            ),
+        ),
+      )
+        .slice(0, 5)
+        .map((reason) => (
+          <div key={reason} className="text-[var(--app-warning-text)]">
+            {labels.reason} · {reason}
+          </div>
+        ))}
+    </>
+  );
+}
+
 export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
   const [page, setPage] = useState(0);
   const reportsQuery = useDailyDecisionReportsQuery(page);
@@ -458,33 +512,7 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                   ) : null}
                   {visible ? (
                     <div className="mt-3 space-y-3 text-xs leading-5 text-[var(--app-text-secondary)]">
-                      {Array.from(
-                        new Set(
-                          visible.reason_codes
-                            .filter(
-                              (code) =>
-                                !code.startsWith('account_buy_blocked:'),
-                            )
-                            .map((code) =>
-                              outcomeReason(
-                                code.replace(
-                                  /^promoted_strategy_universe_scan:/,
-                                  '',
-                                ),
-                                locale,
-                              ),
-                            ),
-                        ),
-                      )
-                        .slice(0, 5)
-                        .map((reason) => (
-                          <div
-                            key={reason}
-                            className="text-[var(--app-warning-text)]"
-                          >
-                            {labels.reason} · {reason}
-                          </div>
-                        ))}
+                      <ReportBlockers report={visible} locale={locale} />
                       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                         {visible.candidates.length > 0 ? (
                           <RankingComparison

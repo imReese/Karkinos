@@ -1807,7 +1807,8 @@ def test_scheduler_post_close_blocks_same_timestamp_authority_conflict(tmp_path)
     assert db.list_quote_fetch_runs(trigger="post_close_market_bar") == []
 
 
-def test_scheduler_post_close_never_regresses_a_newer_trusted_quote(tmp_path):
+@pytest.mark.parametrize("provider", ["tushare", "tencent"])
+def test_scheduler_post_close_never_regresses_a_newer_trusted_quote(tmp_path, provider):
     from server.scheduler import TradingScheduler
 
     db = AppDatabase(tmp_path / "app.db")
@@ -1818,8 +1819,8 @@ def test_scheduler_post_close_never_regresses_a_newer_trusted_quote(tmp_path):
         asset_type="stock",
         price=12.0,
         quote_timestamp="2026-06-01T10:00:00+08:00",
-        quote_source="tushare_realtime_quote",
-        provider_name="tushare",
+        quote_source=f"{provider}_realtime_quote",
+        provider_name=provider,
         provider_status="live",
         quote_status="live",
     )

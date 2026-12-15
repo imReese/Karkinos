@@ -18,7 +18,7 @@ _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 QuoteRefresher = Callable[..., Awaitable[Any]]
 
 
-def quote_selection_guard(prepared: Mapping[str, Any]) -> dict[str, str]:
+def quote_selection_guard(prepared: Mapping[str, Any]) -> dict[str, Any]:
     """Keep the exact full-scan check for older preparations and empty selections."""
     scope = prepared.get("quote_selection_fingerprint")
     if (
@@ -26,12 +26,16 @@ def quote_selection_guard(prepared: Mapping[str, Any]) -> dict[str, str]:
         and prepared.get("signal_selection_fingerprint")
         and prepared.get("selected_signals")
     ):
-        return {"expected_quote_selection_fingerprint": str(scope)}
-    return {
-        "expected_signal_selection_fingerprint": str(
-            prepared.get("signal_selection_fingerprint") or ""
-        )
-    }
+        guard: dict[str, Any] = {"expected_quote_selection_fingerprint": str(scope)}
+    else:
+        guard = {
+            "expected_signal_selection_fingerprint": str(
+                prepared.get("signal_selection_fingerprint") or ""
+            )
+        }
+    if prepared.get("preview_only") is True and scope:
+        guard["prepared_scan"] = prepared
+    return guard
 
 
 class DailyCandidateQuoteFreezeService:

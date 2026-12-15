@@ -2061,6 +2061,17 @@ test('daily diagnostics loads on demand and separates service status from blocke
             minimum_observations: 60,
             remaining_weekdays: 43,
           },
+          rehearsal: {
+            status: 'signals',
+            phase: 'close',
+            decision_date: '2026-12-15',
+            buy_count: 2,
+            sell_count: 1,
+            holding_count: 1,
+            pending_fund_nav_count: 1,
+            required_quote_symbols: ['600001', '600002'],
+            excluded_counts: { insufficient_cash_for_one_lot: 24 },
+          },
           research: {
             status: 'failed',
             reason: 'deepseek_off_peak_runway_insufficient',
@@ -2094,6 +2105,10 @@ test('daily diagnostics loads on demand and separates service status from blocke
     within(panel).getAllByText('冻结行情后选集发生变化').length,
   ).toBeGreaterThan(0);
   expect(within(panel).getByText('剩余低峰时段不足')).toBeVisible();
+  expect(within(panel).getByText(/2026-12-15 · 买入 2 · 卖出 1/)).toBeVisible();
+  await user.click(within(panel).getByText('次日预演 · 只读'));
+  expect(within(panel).getByText(/资金不足一手 · 24/)).toBeVisible();
+  expect(within(panel).getByText(/预演不产生订单/)).toBeVisible();
   expect(
     within(panel).getByText(/剩 43 个工作日，至少需 60 个交易日/),
   ).toBeVisible();

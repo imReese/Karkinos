@@ -222,6 +222,19 @@ An unchanged-price round trip above 2% of notional skips the entry. This screen
 uses configured fees and assumes 5 bps of slippage each way. Grant-bound sources
 retain their reviewed execution assumptions.
 
+On verified trading days, open **Overview → Daily diagnostics** for a
+read-only rehearsal of the next session. The local scheduler checks closed
+inputs from 16:30 Shanghai time and revisits them from 21:30 for fund NAVs.
+Blocked inputs or outstanding evening NAVs can be checked again after 15
+minutes until midnight. Only diagnostic summaries are recorded. These runs
+do not contact quote providers or consume the morning attempt. Same-day
+account confirmation, live quotes and pre-trade risk remain mandatory.
+
+If a frozen selection changes, expand the day in **Decision** to inspect
+the changed inputs, selected and excluded stocks, and source signals.
+Up to eight examples per category accompany the totals. Earlier records
+without a pre-freeze snapshot retain their original explanation.
+
 Open **Decision → Daily decision history and review** for frozen quotes and
 separate next-open observations at 1, 5 and 20 sessions. The matched reference
 averages stocks trading at both endpoints on the same feed. Close drawdown

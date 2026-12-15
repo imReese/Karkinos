@@ -1358,6 +1358,15 @@ def test_quote_freeze_ignores_only_board_denied_buys_at_the_lot_cutoff(tmp_path)
     assert changed["selected_signals"] != smaller["selected_signals"]
     assert "signal_selection_changed_after_quote_freeze" in changed["blockers"]
     assert changed["status"] == "blocked"
+    assert "selection_change" not in final
+    assert changed["selection_change"]["equity_changed"] is True
+    assert changed["selection_change"]["selected"]["count"] > 0
+    stale = {**smaller, "raw_signals": []}
+    unsafe = read(
+        dict(smaller_book, total_equity=8_060), **quote_selection_guard(stale)
+    )
+    assert unsafe["status"] == "blocked"
+    assert unsafe["selection_change"] == {"status": "unavailable"}
 
     reduced = scanner.run_once(
         decision_date="2026-08-24",
@@ -1366,6 +1375,15 @@ def test_quote_freeze_ignores_only_board_denied_buys_at_the_lot_cutoff(tmp_path)
     )
     assert reduced["selected_signals"] != prepared["selected_signals"]
     assert reduced["action_tasks"] == []
+    diff = reduced["selection_change"]
+    assert "available_cash" in diff["portfolio_fields"]
+    assert diff["selected"]["sample"]
+    assert (
+        json.loads(db.get_automation_run_sync(reduced["run_id"])["payload_json"])[
+            "selection_change"
+        ]
+        == diff
+    )
     for result in (
         read(
             updated,

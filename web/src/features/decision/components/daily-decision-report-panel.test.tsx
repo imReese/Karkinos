@@ -1,3 +1,4 @@
+import '@testing-library/jest-dom/vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -18,6 +19,26 @@ const missing: DailyDecisionReport = {
   scans: [
     {
       run_id: 'scan:orphan',
+      selection_change: {
+        status: 'compared',
+        portfolio_fields: ['available_cash'],
+        changed_inputs: ['portfolio_binding'],
+        equity_changed: true,
+        selected: {
+          count: 1,
+          order_only: false,
+          sample: [
+            {
+              symbol: '600011',
+              direction: 'buy',
+              change: 'removed',
+              before: { allocation_quantity: 100 },
+            },
+          ],
+        },
+        raw: { count: 0, order_only: true, sample: [] },
+        excluded: { count: 0, order_only: false, sample: [] },
+      },
       status: 'completed',
       integrity_valid: true,
       market_date: '2026-09-22',
@@ -237,6 +258,11 @@ test('shows failed and orphan days without promoting research previews', async (
   expect(
     within(panel).getAllByText(/冻结报价前后扫描结果未通过一致性校验/),
   ).toHaveLength(1);
+  expect(
+    within(panel).getByText(/600011 · 买入 · 移出 · 100 股/),
+  ).toBeVisible();
+  expect(within(panel).getByText('可用现金')).toBeVisible();
+  expect(within(panel).getByText(/原始信号 · 仅顺序变化/)).toBeVisible();
   expect(within(panel).queryByText('风险调整动量')).toBeNull();
   fireEvent.click(within(panel).getByRole('button', { name: /比较选股排序/ }));
   expect(await within(panel).findByText('风险调整动量')).toBeTruthy();

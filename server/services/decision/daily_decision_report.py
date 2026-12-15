@@ -442,6 +442,11 @@ def _morning_supplement_summary(row: dict[str, Any]) -> dict[str, Any]:
         if valid and row.get("status") == "completed_preview"
         else [],
         "blockers": blockers if valid else [],
+        **(
+            {"selection_change": payload["selection_change"]}
+            if valid and isinstance(payload.get("selection_change"), dict)
+            else {}
+        ),
         "quote_fetch_run_id": payload.get("quote_fetch_run_id") if valid else None,
     }
 
@@ -692,6 +697,11 @@ def _scan_summary(
         ),
         "input_fingerprint": payload.get("input_fingerprint"),
         "output_fingerprint": expected,
+        **(
+            {"selection_change": payload["selection_change"]}
+            if integrity_valid and isinstance(payload.get("selection_change"), dict)
+            else {}
+        ),
         "selected_signal_count": payload.get("selected_signal_count"),
         "raw_signal_count": payload.get("raw_signal_count"),
         "normal_no_signal": payload.get("normal_no_signal") is True,

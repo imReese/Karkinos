@@ -343,6 +343,7 @@ class SchedulerPostCloseMixin:
         hinted_provider = getattr(self, "_effective_post_close_provider", None)
         candidates = self._candidate_daily_providers(hinted_provider)
         result = None
+        failures = {}
         for candidate in candidates:
             try:
                 result = publish_post_close_stock_quotes(
@@ -357,7 +358,20 @@ class SchedulerPostCloseMixin:
                 if result.published:
                     self._effective_post_close_provider = candidate
                     break
-            except Exception:
+                failures[candidate] = {
+                    "error": result.error_message,
+                    "missing": list(result.missing_symbols),
+                }
+                if result.error_message in {
+                    "current_quote_conflicts_with_verified_close",
+                    "current_quote_receipt_identity_invalid",
+                    "market_daily_ingestion_receipt_changed_during_read",
+                    "verified_market_calendar_changed_during_read",
+                }:
+                    # A missing fallback receipt cannot clear an integrity failure.
+                    break
+            except Exception as exc:
+                failures[candidate] = {"error": type(exc).__name__}
                 logger.exception(
                     "收盘行情发布检查失败: date=%s candidate=%s",
                     trade_date,
@@ -365,13 +379,10 @@ class SchedulerPostCloseMixin:
                 )
                 continue
         if result is None or not result.published:
-            missing_syms = ",".join(result.missing_symbols) if result else "none"
-            err_msg = result.error_message if result else "no_candidate_succeeded"
             logger.warning(
-                "收盘行情尚未满足原子发布条件: date=%s, missing=%s, error=%s",
+                "收盘行情尚未满足原子发布条件: date=%s, provider_errors=%s",
                 trade_date,
-                missing_syms,
-                err_msg,
+                failures,
             )
             return None
         try:

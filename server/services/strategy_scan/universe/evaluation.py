@@ -177,13 +177,13 @@ def evaluate_strategy_signals(
     return signals
 
 
-def quote_selection_fingerprint(
+def quote_selection_scope(
     *,
     inputs: Mapping[str, Any],
     raw_signals: list[dict[str, Any]],
     blocked_buys: list[dict[str, str]],
     selected: list[dict[str, Any]],
-) -> str:
+) -> dict[str, Any]:
     """Bind the quote request independently of changes to board-ineligible buys.
 
     Repricing a holding can move the one-lot cutoff. A buy already denied by
@@ -235,7 +235,7 @@ def quote_selection_fingerprint(
         else row
         for row in selected
     ]
-    return "sha256:" + content_fingerprint(scope)
+    return scope
 
 
 def select_ranked_signals(
