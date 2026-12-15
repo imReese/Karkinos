@@ -365,7 +365,9 @@ def test_candidate_available_before_cutoff_is_selected(
         provider="tdx",
     )
 
-    with patch.object(pq, "read_table", wraps=pq.read_table) as decode:
+    with patch.object(
+        pq.ParquetFile, "read", autospec=True, side_effect=pq.ParquetFile.read
+    ) as decode:
         snapshot = _resolve(
             store,
             candidates=(candidate,),

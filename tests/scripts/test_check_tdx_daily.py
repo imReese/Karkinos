@@ -274,6 +274,9 @@ def test_live_failure_never_retries_publishes_success_or_exposes_sdk_logs(
     report = json.loads(completed.stdout)
     assert report["status"] == "error"
     assert report["error_code"] == code
+    if mode == "crash":
+        assert report["worker_returncode"] == 17
+        assert report["worker_report"] == "unreadable"
     assert "dataset_id" not in report
     assert _PRIVATE not in completed.stdout + completed.stderr
     assert not (output / "index" / "catalog" / "datasets.sqlite3").exists()
@@ -388,6 +391,26 @@ def test_diagnostics_bound_exception_chains_and_respect_suppressed_context() -> 
         wrapper.__cause__ = outer
         outer = wrapper
     assert len(module._exception_diagnostics(outer)) == 4
+
+
+def test_success_report_cannot_override_abnormal_worker_exit(tmp_path, monkeypatch):
+    module = _load_smoke_module()
+    report = tmp_path / "report.json"
+
+    def abort_after_report(command, **kwargs):
+        report.write_text(json.dumps({"status": "ok", "dataset_id": _PRIVATE}))
+        return subprocess.CompletedProcess(command, -6)
+
+    monkeypatch.setattr(module.subprocess, "run", abort_after_report)
+    args = module._parser().parse_args(["--date", _DAY, "--allow-network"])
+    result = module._run_worker(args, tmp_path, report, environment={})
+    assert result == {
+        "status": "error",
+        "stage": "worker",
+        "error_code": "worker_failed",
+        "worker_returncode": -6,
+        "worker_report": "success_before_abnormal_exit",
+    }
 
 
 def test_dotenv_is_loaded_once_and_reaches_sdk_without_manual_ini(

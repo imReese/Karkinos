@@ -173,14 +173,18 @@ def read_parquet(
         raise ParquetIntegrityError("parquet_object_integrity_failed") from exc
 
     try:
-        # Immutable object replay favors deterministic teardown over Parquet's
-        # global read thread pool.  Arrow has documented Linux shutdown crashes
-        # in threaded Parquet reads; object-level parallelism belongs to callers.
-        table = pq.read_table(
-            pa.BufferReader(payload),
-            page_checksum_verification=True,
-            use_threads=False,
-        )
+        # One verified object holds exactly one file. Dataset scanning may
+        # start background I/O even with column threading off. Keep all reads
+        # within the caller's lifetime, including short-lived SDK workers.
+        with (
+            pa.BufferReader(payload) as source,
+            pq.ParquetFile(
+                source,
+                pre_buffer=False,
+                page_checksum_verification=True,
+            ) as reader,
+        ):
+            table = reader.read(use_threads=False)
     except (pa.ArrowInvalid, pa.ArrowIOError, OSError) as exc:
         raise ParquetIntegrityError("parquet_payload_invalid") from exc
 

@@ -306,7 +306,9 @@ def test_reapplying_same_materialization_is_idempotent(
 
     revision, materialization = _revision(object_store)
 
-    with patch.object(pq, "read_table", wraps=pq.read_table) as decode:
+    with patch.object(
+        pq.ParquetFile, "read", autospec=True, side_effect=pq.ParquetFile.read
+    ) as decode:
         first = serving.apply_daily_bar_revision(
             object_store,
             revision=revision,

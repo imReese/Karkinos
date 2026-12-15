@@ -367,11 +367,19 @@ def _run_worker(
     try:
         payload = json.loads(report.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return _failure("worker", "worker_failed")
+        return {
+            **_failure("worker", "worker_failed"),
+            "worker_returncode": completed.returncode,
+            "worker_report": "unreadable",
+        }
     if not isinstance(payload, dict) or payload.get("status") not in {"ok", "error"}:
         return _failure("worker", "worker_report_invalid")
     if completed.returncode != 0 and payload["status"] == "ok":
-        return _failure("worker", "worker_failed")
+        return {
+            **_failure("worker", "worker_failed"),
+            "worker_returncode": completed.returncode,
+            "worker_report": "success_before_abnormal_exit",
+        }
     return payload
 
 

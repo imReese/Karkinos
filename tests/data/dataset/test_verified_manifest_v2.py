@@ -184,14 +184,14 @@ def test_verified_reader_decodes_each_source_once_and_returns_selected_values(
     snapshot = _select_verified_side(snapshot, verification, selected_source)
     ref = publish_daily_bar_dataset_manifest(store, snapshot)
     decoded = []
-    read_table = parquet.pq.read_table
+    read_table = parquet.pq.ParquetFile.read
 
     def tracked_read(*args, **kwargs):
         table = read_table(*args, **kwargs)
         decoded.append(table["close"][0].as_py())
         return table
 
-    monkeypatch.setattr(parquet.pq, "read_table", tracked_read)
+    monkeypatch.setattr(parquet.pq.ParquetFile, "read", tracked_read)
     replayed = read_daily_bar_dataset(store, ref)
 
     assert replayed.bars[0].close == Decimal(
