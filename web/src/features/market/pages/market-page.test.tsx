@@ -479,7 +479,12 @@ test('shows managed daily-bar quality, revision rounds, and attempt budget in ma
       reset_at: '2026-06-17T16:00:00+00:00',
       history_remaining: { baostock: 78, tencent: 79 },
       priority_demand: { baostock: 0, tencent: 0 },
-      delayed: { count: 3, next_at: '2026-06-17T14:00:00+00:00' },
+      delayed: {
+        count: 3,
+        next_at: '2026-06-17T14:00:00+00:00',
+        history_jobs_at_provider_limit: 2,
+        attempt_limit_per_job_provider: 3,
+      },
       sdk: {
         mode: 'enforce',
         enforcing: true,
@@ -540,6 +545,9 @@ test('shows managed daily-bar quality, revision rounds, and attempt budget in ma
   expect(within(panel).getByText('Failed 3')).toBeTruthy();
   expect(within(panel).getByText(/History · Local minute limit/)).toBeTruthy();
   expect(within(panel).getByText(/Delayed jobs 3/)).toBeTruthy();
+  expect(
+    within(panel).getByText(/2 history jobs reached the daily limit of 3/),
+  ).toBeTruthy();
   expect(within(panel).getByText(/Next budget reset:/)).toBeTruthy();
   expect(within(panel).getByText(/Shanghai midnight/)).toBeTruthy();
   expect(

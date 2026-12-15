@@ -219,3 +219,63 @@ def test_history_classification_protects_the_latest_close_and_forward_jobs():
     prior = {"trade_date": (latest - timedelta(days=1)).isoformat()}
     assert check(prior)
     assert not check({**prior, "observation_automation": {"observation_id": "fixture"}})
+
+
+def test_repeated_history_transport_errors_pause_only_that_endpoint_and_resume(db):
+    def offline():
+        raise ConnectionError("do not store private URL")
+
+    with request_job(background=True, guard=lambda *_: None):
+        for _ in range(3):
+            with pytest.raises(ConnectionError):
+                budget(db)(DAILY, offline)
+        with pytest.raises(ProviderRequestDeferred) as pause:
+            budget(db, NOW + timedelta(seconds=40)).check(DAILY)
+        assert pause.value.reason == "history_transport_backoff"
+        assert pause.value.retry_at == NOW + timedelta(minutes=5)
+        budget(db).check("tushare.fund_daily")
+    # No foreground cooldown, even across Shanghai midnight. Success clears it.
+    later = budget(db, NOW + timedelta(seconds=45))
+    assert later(DAILY, lambda: True)
+    with request_job(background=True, guard=lambda *_: None):
+        later.check(DAILY)
+        for _ in range(4):
+            with pytest.raises(ValueError):
+                later(DAILY, lambda: int("bad payload"))
+        later.check(DAILY)
+
+
+def test_delayed_history_counts_one_job_even_if_two_sources_hit_their_caps(db):
+    from data.providers.baostock import BAOSTOCK_DAILY_BAR_DESCRIPTOR
+    from server.persistence.market_daily_call_budget import (
+        BUDGET_DEFERRED_CODE,
+        market_daily_provider_call_budget_status,
+    )
+
+    queue = SQLiteJobStore(db.path)
+    queue.enqueue("market_daily_verified", {"range_start_date": "2026-01-05"}, now=NOW)
+    job = queue.claim("market_daily_verified", "test-worker", now=NOW)
+    for provider in [TUSHARE_DAILY_BAR_DESCRIPTOR, BAOSTOCK_DAILY_BAR_DESCRIPTOR]:
+        for _ in range(3):
+            reserve_market_daily_provider_call(
+                db.path,
+                job.lease,
+                provider,
+                now=NOW,
+                background_history=True,
+                defer_job=False,
+            )
+    queue.fail(
+        job.lease,
+        now=NOW,
+        error=BUDGET_DEFERRED_CODE,
+        retry_seconds=90,
+        preserve_retry_allowance=True,
+    )
+    status = market_daily_provider_call_budget_status(db.path, now=NOW)
+    assert status["delayed"]["history_jobs_at_provider_limit"] == 1
+    assert status["groups"]["tushare"]["remaining"] == 97
+    reset = market_daily_provider_call_budget_status(
+        db.path, now=NOW + timedelta(seconds=20)
+    )
+    assert reset["delayed"]["history_jobs_at_provider_limit"] == 0

@@ -158,7 +158,14 @@ def _cooldown(
     local = _blocked(state, limits, now, background)
     shared = _read(conn, _PREFIX + "account:" + endpoint.split(".")[0])
     account = _blocked(shared, {}, now, background)
-    return max((b for b in (local, account) if b), default=None)
+    # Transient transport failures are scoped to history on this endpoint.
+    # Never impose this local backoff on a live or forward-priority request.
+    history = None
+    if background and state.get("history_retry_at"):
+        retry_at = datetime.fromisoformat(state["history_retry_at"])
+        if retry_at > now:
+            history = retry_at, "history_transport_backoff"
+    return max((b for b in (local, account, history) if b), default=None)
 
 
 class MarketRequestBudget:
@@ -242,9 +249,19 @@ class MarketRequestBudget:
                 state["completed" if error is None else "failed"] += 1
             if error is None:
                 state["last_success_at"] = job_time(now)
+                state.pop("history_failures", None)
+                state.pop("history_retry_at", None)
             else:
                 reason, retry_at = _provider_failure(error, now)
                 state.update(last_error=reason, last_error_at=job_time(now))
+                if retry_at is None and _job.get()[0] and isinstance(error, OSError):
+                    failures = min(7, state.get("history_failures", 0) + 1)
+                    state["history_failures"] = failures
+                    if failures >= 3:
+                        delay = min(3600, 300 * 2 ** (failures - 3))
+                        state["history_retry_at"] = job_time(
+                            now + timedelta(seconds=delay)
+                        )
                 if retry_at:
                     deadline = job_time(retry_at)
                     if deadline > state.get("cooldown_until", ""):

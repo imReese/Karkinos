@@ -186,7 +186,12 @@ export type MarketDailyProviderBudget = {
   scope: 'managed_daily_market_jobs';
   history_remaining?: Record<string, number>;
   priority_demand?: Record<string, number>;
-  delayed?: { count: number; next_at: string | null };
+  delayed?: {
+    count: number;
+    next_at: string | null;
+    history_jobs_at_provider_limit?: number;
+    attempt_limit_per_job_provider?: number;
+  };
   sdk?: {
     mode: 'observe' | 'enforce' | 'next_day';
     enforcing: boolean;

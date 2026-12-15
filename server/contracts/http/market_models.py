@@ -179,6 +179,8 @@ class MarketRequestUsage(BaseModel):
 class DeferredMarketJobs(BaseModel):
     count: int
     next_at: str | None
+    history_jobs_at_provider_limit: int
+    attempt_limit_per_job_provider: int
 
 
 class MarketDailyProviderBudgetResponse(BaseModel):

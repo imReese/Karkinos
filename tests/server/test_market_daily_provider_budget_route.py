@@ -69,6 +69,8 @@ def test_daily_provider_budget_route_reads_shared_reservations(tmp_path, monkeyp
     assert sdk["retry_at"] == "2026-09-29T08:01:00.000000+00:00"
     assert payload["groups"]["tushare"]["used"] == 0
     assert payload["history_remaining"]["baostock"] == 79
+    assert payload["delayed"]["history_jobs_at_provider_limit"] == 0
+    assert payload["delayed"]["attempt_limit_per_job_provider"] == 3
     assert payload["groups"]["tencent"]["used"] == 0
 
 

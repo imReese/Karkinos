@@ -18,6 +18,7 @@ from server.persistence.market_request_budget import MarketRequestBudget
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _REVIEWED_UPSTREAM_GROUPS = frozenset({"baostock", "tencent", "eastmoney", "tushare"})
 DEFAULT_DAILY_PROVIDER_ATTEMPT_LIMIT = 100
+_HISTORY_JOB_PROVIDER_LIMIT = 3
 BUDGET_DEFERRED_CODE = "market_daily_provider_call_budget_exhausted"
 
 
@@ -96,7 +97,7 @@ def check_history_capacity(
         "SELECT COUNT(*) FROM market_daily_provider_call_reservations WHERE shanghai_date=? AND upstream_group=?",
         (now.astimezone(_SHANGHAI).date().isoformat(), group),
     ).fetchone()[0]
-    return count < 3 and used < ceiling
+    return count < _HISTORY_JOB_PROVIDER_LIMIT and used < ceiling
 
 
 def reserve_market_daily_provider_call(
@@ -156,11 +157,11 @@ def reserve_market_daily_provider_call(
             job_calls, daily_limit = history_allowance(
                 conn, group=group, job_id=lease.job_id, now=now, daily_limit=daily_limit
             )
-            if job_calls >= 3 and defer_job:
+            if job_calls >= _HISTORY_JOB_PROVIDER_LIMIT and defer_job:
                 daily_limit = 0
-            elif job_calls >= 3:
+            elif job_calls >= _HISTORY_JOB_PROVIDER_LIMIT:
                 raise MarketDailyProviderBudgetExhausted(
-                    group, available_at, job_calls, 3
+                    group, available_at, job_calls, _HISTORY_JOB_PROVIDER_LIMIT
                 )
         if used >= daily_limit and defer_job:
             # Keep attempt monotonic for lease fencing. One budget deferral adds
@@ -197,19 +198,34 @@ def reserve_market_daily_provider_call(
 
 
 def _delayed_jobs(conn: sqlite3.Connection, now: datetime) -> dict[str, object]:
-    rows = conn.execute(
+    count, next_at, capped = conn.execute(
         """
-       SELECT kind,MIN(available_at),COUNT(*)
-       FROM job_runs WHERE status='queued' AND available_at>?
-       AND kind IN ('market_daily_verified','market_daily_collection','research_corporate_action_day')
-       AND error IN (?, 'tushare_dividend_rate_limited','VerifiedDailyMarketDataUnavailable')
-       GROUP BY kind
-    """,
-        (job_time(now), BUDGET_DEFERRED_CODE),
-    ).fetchall()
+        WITH capped AS (
+            SELECT job_id FROM market_daily_provider_call_reservations
+            WHERE shanghai_date=?
+            GROUP BY job_id,upstream_group HAVING COUNT(*)>=?
+        )
+        SELECT COUNT(*), MIN(available_at),
+               COUNT(CASE WHEN kind='market_daily_verified'
+                   AND json_valid(payload_json)
+                   AND json_extract(payload_json,'$.range_start_date') IS NOT NULL
+                   AND job_id IN (SELECT job_id FROM capped) THEN 1 END)
+        FROM job_runs WHERE status='queued' AND available_at>?
+        AND kind IN ('market_daily_verified','market_daily_collection','research_corporate_action_day')
+        AND error IN (?, 'tushare_dividend_rate_limited','VerifiedDailyMarketDataUnavailable')
+        """,
+        (
+            now.astimezone(_SHANGHAI).date().isoformat(),
+            _HISTORY_JOB_PROVIDER_LIMIT,
+            job_time(now),
+            BUDGET_DEFERRED_CODE,
+        ),
+    ).fetchone()
     return {
-        "count": sum(r[2] for r in rows),
-        "next_at": min((r[1] for r in rows), default=None),
+        "count": count,
+        "next_at": next_at,
+        "history_jobs_at_provider_limit": capped,
+        "attempt_limit_per_job_provider": _HISTORY_JOB_PROVIDER_LIMIT,
     }
 
 

@@ -398,6 +398,14 @@ function DailyResearchCollectionPanel({
                 {zh ? '等待重试的任务' : 'Delayed jobs'} {budget.delayed.count}{' '}
                 · {zh ? '最早可重试' : 'Earliest retry'}{' '}
                 {formatTimestamp(budget.delayed.next_at ?? '')}
+                {budget.delayed.history_jobs_at_provider_limit &&
+                budget.delayed.attempt_limit_per_job_provider ? (
+                  <p>
+                    {zh
+                      ? `其中 ${budget.delayed.history_jobs_at_provider_limit} 个历史任务已达到单个数据源每日 ${budget.delayed.attempt_limit_per_job_provider} 次的任务上限。数据源总额度单独统计。`
+                      : `${budget.delayed.history_jobs_at_provider_limit} history jobs reached the daily limit of ${budget.delayed.attempt_limit_per_job_provider} attempts per job on at least one source. Provider totals are separate.`}
+                  </p>
+                ) : null}
               </div>
             ) : null}
             {budget.sdk ? <RequestUsage sdk={budget.sdk} zh={zh} /> : null}
@@ -635,6 +643,9 @@ function RequestUsage({
     provider_account_limited: zh ? '上游账号限频' : 'Provider account throttle',
     provider_rate_limited: zh ? '上游限频' : 'Provider throttle',
     provider_permission_denied: zh ? '接口权限不足' : 'Permission denied',
+    history_transport_backoff: zh
+      ? '历史补数网络故障，等待重试'
+      : 'History fetch delayed after network failures',
     provider_request_failed: zh ? '请求失败' : 'Request failed',
     sdk_day_limit: zh ? '本地日上限' : 'Local day limit',
     sdk_minute_limit: zh ? '本地分钟上限' : 'Local minute limit',
