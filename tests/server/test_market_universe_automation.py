@@ -5286,3 +5286,19 @@ def test_source_volume_receipt_does_not_certify_unreplayable_scope(tmp_path):
         members=symbols,
         trade_date=day,
     ) == (0, 0, 0, 2)
+
+
+def test_hourly_market_universe_check_cannot_skip_the_post_close_preparation():
+    from server.services.market.market_universe_automation import (
+        _next_universe_check_delay,
+    )
+
+    # A worker that starts at 15:55 must collect the new universe before the
+    # 16:30 rehearsal, even when a long pre-close check crosses the cutoff.
+    start = datetime.fromisoformat("2026-12-15T07:55:00+00:00")
+    assert _next_universe_check_delay(start, start, 3600) == 600
+    assert _next_universe_check_delay(start, start, 30) == 30
+    assert _next_universe_check_delay(start, start + timedelta(minutes=8), 3600) == 120
+    assert _next_universe_check_delay(start, start + timedelta(minutes=12), 3600) == 0
+    after = start + timedelta(minutes=5)
+    assert _next_universe_check_delay(after, after, 3600) == 3600

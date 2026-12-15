@@ -23,6 +23,7 @@ from server.ai_runtime.contracts import content_fingerprint
 from server.bootstrap import resolve_data_dir
 from server.release_activation import wait_for_release_activation
 from server.services.market.calendar import (
+    POST_CLOSE_INGESTION_TIME,
     latest_verified_closed_trading_date,
     validate_verified_market_calendar,
 )
@@ -2486,23 +2487,43 @@ def _useful_stock_master_metadata(
     return [normalized[symbol] for symbol in sorted(normalized)]
 
 
+def _next_universe_check_delay(
+    started: datetime, finished: datetime, interval_seconds: float
+) -> float:
+    """A pre-close pass must not postpone the new session until after rehearsal."""
+    local = get_shanghai_now(started)
+    cutoff = datetime.combine(local.date(), POST_CLOSE_INGESTION_TIME, local.tzinfo)
+    if local >= cutoff:
+        return interval_seconds
+    # Give the close collector its first pass. The next run still resolves
+    # the actual verified calendar and enforces the existing input budgets.
+    check_at = cutoff + timedelta(minutes=5)
+    return min(
+        interval_seconds,
+        max(0.0, (check_at - get_shanghai_now(finished)).total_seconds()),
+    )
+
+
 async def run_market_universe_automation_loop(
     *,
     db: Any,
     config: Any,
     interval_seconds: float = MARKET_UNIVERSE_AUTOMATION_INTERVAL_SECONDS,
 ) -> None:
-    """Run the idempotent universe ingestion immediately and once per hour."""
+    """Ingest at startup and hourly, waking for the newly closed session."""
     service = MarketUniverseAutomationService(db=db, config=config)
     while True:
         await wait_for_release_activation()
+        started = get_shanghai_now()
         try:
             await asyncio.to_thread(service.run_due)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Unexpected market-universe automation failure")
-        await asyncio.sleep(interval_seconds)
+        await asyncio.sleep(
+            _next_universe_check_delay(started, get_shanghai_now(), interval_seconds)
+        )
 
 
 def _injected_provider_name(config: Any, source: Any) -> str:
