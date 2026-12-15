@@ -861,6 +861,11 @@ def final_research_evaluation_blocker(value: Any) -> str | None:
             return "independent_final_execution_code_binding_invalid"
         if evaluation.get("passed_benchmark") is not True:
             return "independent_final_excess_not_positive"
+        # A loss against a more negative comparator is not a positive net
+        # return. Keep the original comparison intact for historical replay.
+        net = _decimal(evaluation.get("sealed_return"))
+        if net is None or net <= 0:
+            return "independent_final_net_return_not_positive"
         if binding.get("deployment_scope"):
             assessment = dict(core.get("deployment_assessment") or {})
             assessment_fp = assessment.pop("evidence_fingerprint", None)

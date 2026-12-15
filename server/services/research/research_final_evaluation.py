@@ -105,6 +105,7 @@ def sealed_execution_code_binding() -> dict[str, Any]:
         "analytics/multiple_testing.py",
         "analytics/deployment_validation.py",
         "analytics/strategy_advancement_gate.py",
+        "analytics/strategy_advancement_evidence.py",
         "domain/research_targets.py",
         "server/ai_runtime/formula_portfolio.py",
         "server/services/strategy_scan/universe/formula_inputs.py",

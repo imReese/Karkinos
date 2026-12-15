@@ -872,6 +872,34 @@ async def test_manual_sealed_endpoint_only_replays_completed_history(harness):
 
 
 @pytest.mark.asyncio
+async def test_loss_against_a_worse_benchmark_cannot_qualify(harness):
+    h = harness
+    replay = h.adapter.run_sealed
+
+    def losing_book(**kwargs):
+        result = replay(**kwargs)
+        rate = (
+            Decimal("0.99")
+            if kwargs["draft"]["formula_ast"] == h.draft["formula_ast"]
+            else Decimal("0.97")
+        )
+        result.final_equity = result.initial_cash * rate
+        result.equity_curve = [
+            (stamp, result.final_equity) for stamp, _ in result.equity_curve
+        ]
+        return result
+
+    h.adapter.run_sealed = losing_book
+    await _reserve(h)
+    evidence = await _evaluate(h)
+    assert evidence["sealed_evaluation"]["passed_benchmark"] is True
+    assert (
+        final_research_evaluation_blocker(evidence)
+        == "independent_final_net_return_not_positive"
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["trial", "benchmark"])
 async def test_real_failed_final_evidence_cannot_pass_gate(harness, failure):
     h = harness

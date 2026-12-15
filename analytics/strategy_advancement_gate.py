@@ -300,6 +300,7 @@ def strategy_advancement_backtest_view(
                 "canonical_target_weight",
             )
         },
+        "execution_timing": _json_object(metrics.get("execution_timing")),
         "cost_assumptions": _json_object(metrics.get("cost_assumptions")),
         "dataset_snapshot": dataset,
         "dataset_quality_status": dataset_quality.get("status"),

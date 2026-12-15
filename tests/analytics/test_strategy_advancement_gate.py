@@ -909,3 +909,26 @@ def test_valid_passed_normalized_research_advancement_gate():
     tampered_fp = deepcopy(gate_dict)
     tampered_fp["evidence_fingerprint"] = "0" * 64
     assert is_valid_passed_normalized_research_advancement_gate(tampered_fp) is False
+
+
+def test_comparison_requires_same_execution_clock_not_same_outcomes():
+    from analytics.strategy_advancement_evidence import (
+        research_execution_policy_matches,
+    )
+
+    timing = {
+        "policy_id": "next_close",
+        "signal_basis": "completed_bar",
+        "fill_basis": "close",
+    }
+    baseline = {"execution_timing": timing}
+    assert research_execution_policy_matches(
+        baseline, {"execution_timing": {**timing, "pending_signal_count": 2}}
+    )
+    assert not research_execution_policy_matches(baseline, {})
+    assert not research_execution_policy_matches(
+        baseline, {"execution_timing": {**timing, "fill_basis": "open"}}
+    )
+    assert not research_execution_policy_matches(
+        baseline, {"execution_timing": {**timing, "policy_id": "intraday"}}
+    )

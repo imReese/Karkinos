@@ -18,6 +18,7 @@ from analytics.research_account_capital_evidence import (
     is_valid_passed_research_account_capital_evidence,
 )
 from analytics.strategy_advancement_gate import (
+    LEGACY_GATE_SCHEMAS,
     MANUAL_FINAL_ADVANCEMENT_GATE_SCHEMA,
     build_manual_final_strategy_advancement_gate,
     build_strategy_advancement_gate,
@@ -1206,9 +1207,24 @@ def _ai_shadow_readiness_binding_blockers(
             )
     else:
         try:
+            baseline_view = strategy_advancement_backtest_view(baseline_source)
+            candidate_view = strategy_advancement_backtest_view(candidate_source)
+            if (
+                isinstance(comparison_gate, dict)
+                and comparison_gate.get("schema_version") in LEGACY_GATE_SCHEMAS
+                and is_valid_passed_strategy_advancement_gate(comparison_gate)
+                and not (
+                    baseline_view.get("execution_timing")
+                    and candidate_view.get("execution_timing")
+                )
+            ):
+                # Legacy approvals predate paired execution clocks. Reproduce
+                # their original check without inferring a missing fill time.
+                baseline_view.pop("execution_timing", None)
+                candidate_view.pop("execution_timing", None)
             current_gate = build_strategy_advancement_gate(
-                baseline=strategy_advancement_backtest_view(baseline_source),
-                candidate=strategy_advancement_backtest_view(candidate_source),
+                baseline=baseline_view,
+                candidate=candidate_view,
                 critique_evidence=critique_evidence,
             ).to_json_dict()
         except (TypeError, ValueError, OverflowError):

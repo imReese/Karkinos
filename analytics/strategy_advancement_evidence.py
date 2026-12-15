@@ -627,6 +627,21 @@ def research_execution_policy_matches(
     baseline: Mapping[str, Any], candidate: Mapping[str, Any]
 ) -> bool:
     """New normalized snapshots must compare the same simulation assumptions."""
+    # Compare conventions, not realized fill/skip counters. Keep legacy pairs
+    # replayable when neither source recorded an execution clock.
+    if baseline.get("execution_timing") or candidate.get("execution_timing"):
+        left_clock = _mapping(baseline.get("execution_timing"))
+        right_clock = _mapping(candidate.get("execution_timing"))
+        if not left_clock.get("policy_id") or any(
+            left_clock.get(field) != right_clock.get(field)
+            for field in (
+                "policy_id",
+                "signal_basis",
+                "fill_basis",
+                "availability_mode",
+            )
+        ):
+            return False
     costs_left = _mapping(baseline.get("cost_assumptions"))
     costs_right = _mapping(candidate.get("cost_assumptions"))
     if (costs_left or costs_right) and costs_left != costs_right:
