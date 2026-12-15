@@ -18,6 +18,22 @@ _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 QuoteRefresher = Callable[..., Awaitable[Any]]
 
 
+def quote_selection_guard(prepared: Mapping[str, Any]) -> dict[str, str]:
+    """Keep the exact full-scan check for older preparations and empty selections."""
+    scope = prepared.get("quote_selection_fingerprint")
+    if (
+        scope
+        and prepared.get("signal_selection_fingerprint")
+        and prepared.get("selected_signals")
+    ):
+        return {"expected_quote_selection_fingerprint": str(scope)}
+    return {
+        "expected_signal_selection_fingerprint": str(
+            prepared.get("signal_selection_fingerprint") or ""
+        )
+    }
+
+
 class DailyCandidateQuoteFreezeService:
     """Publish each scoped stock refresh as its own audited quote batch."""
 
@@ -87,6 +103,10 @@ class DailyCandidateQuoteFreezeService:
             "mutates_account_ledger": False,
             "changes_capital_authority": False,
         }
+        if prepared_scan.get("quote_selection_fingerprint"):
+            base["quote_selection_fingerprint"] = prepared_scan[
+                "quote_selection_fingerprint"
+            ]
         if capture_scope is not None:
             # A supplemental observation cannot reuse an earlier capture merely
             # because its selected signals and portfolio inputs happen to match.

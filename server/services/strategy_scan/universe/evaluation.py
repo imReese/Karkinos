@@ -169,6 +169,60 @@ def evaluate_strategy_signals(
     return signals
 
 
+def quote_selection_fingerprint(
+    *,
+    inputs: Mapping[str, Any],
+    raw_signals: list[dict[str, Any]],
+    blocked_buys: list[dict[str, str]],
+    selected: list[dict[str, Any]],
+) -> str:
+    """Bind the quote request independently of changes to board-ineligible buys.
+
+    Repricing a holding can move the one-lot cutoff. A buy already denied by
+    board policy cannot compete for cash or a slot. Keep all other raw signals,
+    including unselected alternatives, in their original order.
+    """
+    denied = {
+        (row["strategy_id"], row["symbol"])
+        for row in blocked_buys
+        if row.get("reason")
+        in {"board_permission_unknown", "board_permission_disabled"}
+        and row.get("board") in _RESTRICTED_BOARDS
+    }
+
+    def excluded(row):
+        return (row["strategy_id"], row["symbol"]) in denied
+
+    # The final scan rebinds equity and market truth to the updated valuation.
+    # The ledger, permissions, strategy, daily data and safety policy must agree.
+    scope = dict(inputs)
+    del scope["signal_selection_fingerprint"]
+    scope["portfolio_binding"] = {
+        key: value
+        for key, value in inputs["portfolio_binding"].items()
+        if key
+        not in {
+            "valuation_snapshot_id",
+            "bound_equity",
+            "capital_constraint_fingerprint",
+        }
+    }
+    scope["strategy_bindings"] = [
+        {
+            key: value
+            for key, value in item.items()
+            if key != "universe_truth_fingerprint"
+        }
+        for item in inputs["strategy_bindings"]
+    ]
+    scope["raw_signals"] = [
+        row for row in raw_signals if row["direction"] != "buy" or not excluded(row)
+    ]
+    scope["account_blocked_buys"] = [row for row in blocked_buys if not excluded(row)]
+    scope["selected_signals"] = selected
+    return "sha256:" + content_fingerprint(scope)
+
+
 def select_ranked_signals(
     signals: list[dict[str, Any]],
     *,

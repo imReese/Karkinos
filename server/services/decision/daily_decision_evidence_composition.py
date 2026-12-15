@@ -107,6 +107,7 @@ def build_daily_decision_evidence_automation_service(
     """Bind explicit application adapters to the background evidence service."""
     from server.services.strategy_scan.daily_candidate_quote_freeze import (
         DailyCandidateQuoteFreezeService,
+        quote_selection_guard,
     )
     from server.services.strategy_scan.promoted_strategy_universe_scan import (
         PromotedStrategyUniverseScanService,
@@ -201,9 +202,7 @@ def build_daily_decision_evidence_automation_service(
                         scanner.run_once,
                         decision_date=decision_date,
                         portfolio_summary=final_portfolio,
-                        expected_signal_selection_fingerprint=prepared.get(
-                            "signal_selection_fingerprint"
-                        ),
+                        **quote_selection_guard(prepared),
                         additional_blockers=quote_blockers,
                     )
                     decision, trading_plan = await plan_reader(state)

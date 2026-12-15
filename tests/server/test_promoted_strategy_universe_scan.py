@@ -1292,6 +1292,99 @@ def test_persisted_scan_rejects_current_evaluation_policy_change(tmp_path) -> No
     assert "promoted_strategy_scan_evaluation_policy_changed" in blockers
 
 
+def test_quote_freeze_ignores_only_board_denied_buys_at_the_lot_cutoff(tmp_path):
+    from server.services.strategy_scan.daily_candidate_quote_freeze import (
+        quote_selection_guard,
+    )
+
+    # A STAR minimum lot costs 4,040 including the buffer. A change in
+    # holding marks moves the 25% budget across this cutoff.
+    db, scanner, _ = _service(tmp_path, produces_signals=True, special_symbol="688001")
+    portfolio = {
+        "cash": 10_000,
+        "total_equity": 16_180,
+        "fact_authority": "persisted_valuation_snapshot",
+        "valuation_status": "complete",
+        "valuation_snapshot_id": _valuation_id(db),
+        "symbols": [],
+        "instrument_types": {},
+    }
+
+    def read(book, **checks):
+        return scanner.run_once(
+            decision_date="2026-08-24",
+            portfolio_summary=book,
+            persist_actions=False,
+            **checks,
+        )
+
+    prepared = read(portfolio)
+    assert prepared["status"] == "prepared"
+    assert any(
+        row["symbol"] == "688001" and row["reason"] == "board_permission_unknown"
+        for row in prepared["account_blocked_buys"]
+    )
+    check = quote_selection_guard(prepared)
+    updated = dict(portfolio, total_equity=16_140)
+    final = read(updated, **check)
+    assert final["status"] == "prepared"
+    assert final["raw_signal_count"] == prepared["raw_signal_count"] - 1
+    assert (
+        final["signal_selection_fingerprint"]
+        != prepared["signal_selection_fingerprint"]
+    )
+    assert final["selected_signals"] == prepared["selected_signals"]
+    assert final["input_fingerprint"] != prepared["input_fingerprint"]
+
+    # Equity alone can also change a genuinely eligible buy. Same cash,
+    # same permissions, but 100 shares of an ordinary stock no longer fit.
+    smaller_book = dict(portfolio, cash=7_000, total_equity=8_100)
+    smaller = read(smaller_book)
+    assert smaller["status"] == "prepared"
+    changed = read(
+        dict(smaller_book, total_equity=8_060), **quote_selection_guard(smaller)
+    )
+    assert changed["selected_signals"] != smaller["selected_signals"]
+    assert "signal_selection_changed_after_quote_freeze" in changed["blockers"]
+    assert changed["status"] == "blocked"
+
+    reduced = scanner.run_once(
+        decision_date="2026-08-24",
+        portfolio_summary=dict(updated, cash=5_000),
+        **check,
+    )
+    assert reduced["selected_signals"] != prepared["selected_signals"]
+    assert reduced["action_tasks"] == []
+    for result in (
+        read(
+            updated,
+            expected_signal_selection_fingerprint=prepared[
+                "signal_selection_fingerprint"
+            ],
+        ),
+        reduced,
+        read(
+            dict(updated, board_buy_permissions=_board_permissions("star", "enabled")),
+            **check,
+        ),
+    ):
+        assert "signal_selection_changed_after_quote_freeze" in result["blockers"]
+        assert result["status"] == "blocked"
+    assert db.get_action_tasks_sync(statuses=["pending"], limit=20) == []
+
+    committed = scanner.run_once(
+        decision_date="2026-08-24", portfolio_summary=updated, **check
+    )
+    assert committed["status"] == "completed"
+    assert committed["selected_signals"] == prepared["selected_signals"]
+    assert (
+        committed["signal_selection_fingerprint"]
+        == final["signal_selection_fingerprint"]
+    )
+    assert len(committed["action_tasks"]) == 4
+    assert not scanner.current_input_blockers(scan=committed, portfolio_summary=updated)
+
+
 def test_prepared_scan_writes_nothing_until_exact_selection_is_committed(
     tmp_path,
 ) -> None:

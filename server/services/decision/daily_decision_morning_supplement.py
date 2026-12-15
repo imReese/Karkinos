@@ -43,6 +43,7 @@ from server.services.decision.daily_decision_preparation import (
 )
 from server.services.strategy_scan.daily_candidate_quote_freeze import (
     DailyCandidateQuoteFreezeService,
+    quote_selection_guard,
 )
 from server.services.strategy_scan.promoted_strategy_universe_scan import (
     PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
@@ -381,9 +382,7 @@ async def _preview_morning_supplement(
             decision_date=run_date,
             portfolio_summary=_portfolio(decision),
             persist_actions=False,
-            expected_signal_selection_fingerprint=prepared.get(
-                "signal_selection_fingerprint"
-            ),
+            **quote_selection_guard(prepared),
         )
         latest_decision, latest_plan = await plan_reader(state)
         blockers = _scan_blockers(final) + current_blockers(

@@ -57,6 +57,7 @@ from server.services.strategy_scan.universe.evaluation import (
     prior_verified_trading_date,
     promoted_history_start,
     promoted_scan_evaluation_policy_fingerprint,
+    quote_selection_fingerprint,
     resolve_daily_bar_receipt_provider,
     resolve_daily_bar_receipts,
     truth_projection,
@@ -246,6 +247,7 @@ class PromotedStrategyUniverseScanService:
         portfolio_summary: Mapping[str, Any],
         persist_actions: bool = True,
         expected_signal_selection_fingerprint: str | None = None,
+        expected_quote_selection_fingerprint: str | None = None,
         additional_blockers: list[str] | None = None,
     ) -> dict[str, Any]:
         """Scan once for the exact decision date using only prior closed bars."""
@@ -255,6 +257,7 @@ class PromotedStrategyUniverseScanService:
                 portfolio_summary=portfolio_summary,
                 persist_actions=persist_actions,
                 expected_signal_selection_fingerprint=expected_signal_selection_fingerprint,
+                expected_quote_selection_fingerprint=expected_quote_selection_fingerprint,
                 additional_blockers=additional_blockers,
             )
 
@@ -265,6 +268,7 @@ class PromotedStrategyUniverseScanService:
         portfolio_summary: Mapping[str, Any],
         persist_actions: bool,
         expected_signal_selection_fingerprint: str | None,
+        expected_quote_selection_fingerprint: str | None,
         additional_blockers: list[str] | None,
     ) -> dict[str, Any]:
         started_at = self._clock()
@@ -336,6 +340,7 @@ class PromotedStrategyUniverseScanService:
             raw_signals=raw_signals,
             blockers=blockers,
             persist_actions=persist_actions,
+            expected_quote_selection_fingerprint=expected_quote_selection_fingerprint,
             expected_signal_selection_fingerprint=(
                 expected_signal_selection_fingerprint
             ),
@@ -579,6 +584,7 @@ class PromotedStrategyUniverseScanService:
         blockers: list[str],
         persist_actions: bool,
         expected_signal_selection_fingerprint: str | None,
+        expected_quote_selection_fingerprint: str | None,
     ) -> dict[str, Any]:
         blockers = list(dict.fromkeys(blockers))
         reserve_ratio = cash_buffer_ratio(self._config)
@@ -657,6 +663,17 @@ class PromotedStrategyUniverseScanService:
             "signal_selection_fingerprint": signal_selection_fingerprint,
             "safety_gate_fingerprint": "sha256:" + content_fingerprint(safety_gate),
         }
+        quote_selection = quote_selection_fingerprint(
+            inputs=input_core,
+            raw_signals=raw_signals,
+            blocked_buys=account_blocked_buys,
+            selected=selected_signals,
+        )
+        if (
+            expected_quote_selection_fingerprint is not None
+            and expected_quote_selection_fingerprint != quote_selection
+        ):
+            blockers.append("signal_selection_changed_after_quote_freeze")
         input_fingerprint = "sha256:" + content_fingerprint(input_core)
         run_id = (
             f"automation:promoted-strategy-universe-scan:{decision_date}:"
@@ -819,6 +836,8 @@ class PromotedStrategyUniverseScanService:
             "changes_capital_authority": False,
             "finished_at": self._clock().isoformat(),
         }
+        if not persist_actions:
+            payload_core["quote_selection_fingerprint"] = quote_selection
         output_fingerprint = "sha256:" + content_fingerprint(payload_core)
         payload = {**payload_core, "output_fingerprint": output_fingerprint}
         if persist_actions:
