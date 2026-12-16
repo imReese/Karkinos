@@ -1,43 +1,24 @@
-"""Read repository and write-UoW facade for broker cancellation evidence."""
+"""Read historical broker cancellation evidence without creating or updating tables."""
 
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from server.contracts.controlled_broker_cancellation import cancellation_json_object
 from server.persistence.connection import connect_sqlite
-from server.persistence.controlled_broker_cancellation_records import (
-    controlled_broker_cancellation_command_row,
-)
-from server.persistence.controlled_broker_cancellation_schema import (
-    controlled_broker_cancellation_table_exists,
-)
-from server.persistence.controlled_broker_cancellation_uow import (
-    ControlledBrokerCancellationUnitOfWork,
-)
 
 
 class ControlledBrokerCancellationStore:
-    """Append-oriented, restart-safe store for external cancellation claims."""
+    """Read-only access to commands and recovery claims from older databases."""
 
-    def __init__(
-        self,
-        db_path: str | Path,
-        *,
-        order_fingerprint_builder: Callable[[dict[str, Any]], str] | None = None,
-    ) -> None:
+    def __init__(self, db_path: str | Path) -> None:
         self._path = Path(db_path)
-        self._uow = ControlledBrokerCancellationUnitOfWork(
-            self._path,
-            order_fingerprint_builder=(
-                order_fingerprint_builder or controlled_broker_cancellation_no_identity
-            ),
-        )
 
     def schema_available(self) -> bool:
-        return controlled_broker_cancellation_table_exists(
+        return _table_exists(
             self._path,
             "controlled_broker_cancellation_commands",
         )
@@ -45,7 +26,7 @@ class ControlledBrokerCancellationStore:
     def get(self, cancel_command_id: str) -> dict[str, Any] | None:
         if not self.schema_available():
             return None
-        with connect_sqlite(self._path) as connection:
+        with closing(connect_sqlite(self._path, readonly=True)) as connection:
             connection.row_factory = sqlite3.Row
             row = connection.execute(
                 """
@@ -55,14 +36,12 @@ class ControlledBrokerCancellationStore:
                 """,
                 (str(cancel_command_id or ""),),
             ).fetchone()
-        return (
-            controlled_broker_cancellation_command_row(row) if row is not None else None
-        )
+        return _command_row(row) if row is not None else None
 
     def get_for_intent(self, submit_intent_id: str) -> dict[str, Any] | None:
         if not self.schema_available():
             return None
-        with connect_sqlite(self._path) as connection:
+        with closing(connect_sqlite(self._path, readonly=True)) as connection:
             connection.row_factory = sqlite3.Row
             row = connection.execute(
                 """
@@ -72,14 +51,12 @@ class ControlledBrokerCancellationStore:
                 """,
                 (str(submit_intent_id or ""),),
             ).fetchone()
-        return (
-            controlled_broker_cancellation_command_row(row) if row is not None else None
-        )
+        return _command_row(row) if row is not None else None
 
     def list(self, *, limit: int = 100) -> list[dict[str, Any]]:
         if not self.schema_available():
             return []
-        with connect_sqlite(self._path) as connection:
+        with closing(connect_sqlite(self._path, readonly=True)) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 """
@@ -89,7 +66,7 @@ class ControlledBrokerCancellationStore:
                 """,
                 (max(1, min(int(limit), 500)),),
             ).fetchall()
-        return [controlled_broker_cancellation_command_row(row) for row in rows]
+        return [_command_row(row) for row in rows]
 
     def find_recovery(
         self,
@@ -97,12 +74,12 @@ class ControlledBrokerCancellationStore:
         recovery_fingerprint: str,
         operator_approval_id: str,
     ) -> dict[str, Any] | None:
-        if not controlled_broker_cancellation_table_exists(
+        if not _table_exists(
             self._path,
             "controlled_broker_cancellation_recovery_claims",
         ):
             return None
-        with connect_sqlite(self._path) as connection:
+        with closing(connect_sqlite(self._path, readonly=True)) as connection:
             connection.row_factory = sqlite3.Row
             claim = connection.execute(
                 """
@@ -127,74 +104,41 @@ class ControlledBrokerCancellationStore:
             "recovery_claim_id": str(claim["recovery_claim_id"]),
             "status": str(claim["status"]),
             "result": cancellation_json_object(claim["result_json"]),
-            "command": controlled_broker_cancellation_command_row(command),
+            "command": _command_row(command),
         }
 
-    def prepare(
-        self,
-        *,
-        preview: dict[str, Any],
-        operator_approval_id: str,
-        prepared_at_epoch_ms: int,
-        prepared_at: str,
-    ) -> dict[str, Any]:
-        return self._uow.prepare(
-            preview=preview,
-            operator_approval_id=operator_approval_id,
-            prepared_at_epoch_ms=prepared_at_epoch_ms,
-            prepared_at=prepared_at,
-        )
 
-    def finalize(
-        self,
-        *,
-        cancel_command_id: str,
-        status: str,
-        result: dict[str, Any],
-        finalized_at_epoch_ms: int,
-        finalized_at: str,
-    ) -> dict[str, Any]:
-        return self._uow.finalize(
-            cancel_command_id=cancel_command_id,
-            status=status,
-            result=result,
-            finalized_at_epoch_ms=finalized_at_epoch_ms,
-            finalized_at=finalized_at,
-        )
+def _table_exists(
+    database_path: str | Path,
+    table_name: str,
+) -> bool:
+    """Check schema availability without creating files or tables."""
 
-    def claim_recovery(
-        self,
-        *,
-        preview: dict[str, Any],
-        operator_approval_id: str,
-        claimed_at_epoch_ms: int,
-        claimed_at: str,
-    ) -> dict[str, Any]:
-        return self._uow.claim_recovery(
-            preview=preview,
-            operator_approval_id=operator_approval_id,
-            claimed_at_epoch_ms=claimed_at_epoch_ms,
-            claimed_at=claimed_at,
-        )
-
-    def finalize_recovery(
-        self,
-        *,
-        recovery_claim_id: str,
-        result: dict[str, Any],
-        completed_at_epoch_ms: int,
-        completed_at: str,
-    ) -> dict[str, Any]:
-        return self._uow.finalize_recovery(
-            recovery_claim_id=recovery_claim_id,
-            result=result,
-            completed_at_epoch_ms=completed_at_epoch_ms,
-            completed_at=completed_at,
-        )
+    path = Path(database_path)
+    if not path.exists():
+        return False
+    with closing(connect_sqlite(path, readonly=True)) as connection:
+        row = connection.execute(
+            """
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = ? LIMIT 1
+            """,
+            (table_name,),
+        ).fetchone()
+        return row is not None
 
 
-def controlled_broker_cancellation_no_identity(order: dict[str, Any]) -> str:
-    """Fail closed when a write store lacks the canonical identity dependency."""
+def _command_row(
+    row: sqlite3.Row | None,
+) -> dict[str, Any]:
+    """Map one SQLite row to the stable persistence record shape."""
 
-    del order
-    return ""
+    if row is None:
+        return {}
+    result = dict(row)
+    result["payload"] = cancellation_json_object(result.get("payload_json"))
+    result["result"] = cancellation_json_object(result.get("result_json"))
+    result["last_query_result"] = cancellation_json_object(
+        result.get("last_query_result_json")
+    )
+    return result

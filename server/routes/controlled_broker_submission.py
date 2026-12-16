@@ -8,18 +8,19 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.composition.controlled_execution_services import (
-    build_controlled_broker_cancellation_service,
     build_controlled_broker_rejection_evidence_service,
     build_controlled_broker_submission_service,
     build_controlled_submission_clearance_service,
     build_manual_broker_cancellation_service,
-    resolve_controlled_broker_release_evidence_provider,
 )
-from server.services.controlled_execution.controlled_broker_cancellation import (
+from server.contracts.controlled_broker_cancellation import (
     CONTROLLED_BROKER_CANCELLATION_ACKNOWLEDGEMENT,
     CONTROLLED_BROKER_CANCELLATION_RECOVERY_ACKNOWLEDGEMENT,
-    ControlledBrokerCancellationRejected,
-    ControlledBrokerCancellationService,
+)
+from server.services.controlled_execution.controlled_broker_cancellation import (
+    cancellation_disabled,
+    cancellation_status,
+    unavailable_command,
 )
 from server.services.controlled_execution.controlled_broker_rejection_evidence import (
     CONTROLLED_BROKER_REJECTION_REVIEW_ACKNOWLEDGEMENT,
@@ -346,40 +347,27 @@ def create_router() -> APIRouter:
 
     @router.get("/cancellation/status")
     async def get_controlled_broker_cancellation_status() -> dict[str, Any]:
-        return _controlled_cancellation_service().get_status()
+        return cancellation_status()
 
     @router.post("/intents/{submit_intent_id}/cancellation/preview")
     async def preview_controlled_broker_cancellation(
         submit_intent_id: str,
     ) -> dict[str, Any]:
-        return _controlled_cancellation_service().preview(
-            submit_intent_id=submit_intent_id,
-        )
+        raise HTTPException(status_code=409, detail=cancellation_disabled())
 
     @router.post("/intents/{submit_intent_id}/cancellations")
     async def cancel_controlled_broker_order(
         submit_intent_id: str,
         request: ControlledBrokerCancellationRequest,
     ) -> dict[str, Any]:
-        try:
-            return _controlled_cancellation_service().cancel(
-                submit_intent_id=submit_intent_id,
-                cancel_fingerprint=request.cancel_fingerprint,
-                operator_approval_id=request.operator_approval_id,
-                operator_proof_signature_base64=(
-                    request.operator_proof_signature_base64
-                ),
-                acknowledgement=request.acknowledgement,
-            )
-        except ControlledBrokerCancellationRejected as exc:
-            raise HTTPException(status_code=409, detail=exc.evidence) from exc
+        raise HTTPException(status_code=409, detail=cancellation_disabled())
 
     @router.post("/cancellations/{cancel_command_id}/recovery/preview")
     async def preview_controlled_broker_cancellation_recovery(
         cancel_command_id: str,
     ) -> dict[str, Any]:
-        return _controlled_cancellation_service().preview_recovery(
-            cancel_command_id=cancel_command_id,
+        raise HTTPException(
+            status_code=409, detail=cancellation_disabled(recovery=True)
         )
 
     @router.post("/cancellations/{cancel_command_id}/recoveries")
@@ -387,30 +375,21 @@ def create_router() -> APIRouter:
         cancel_command_id: str,
         request: ControlledBrokerCancellationRecoveryRequest,
     ) -> dict[str, Any]:
-        try:
-            return _controlled_cancellation_service().recover(
-                cancel_command_id=cancel_command_id,
-                recovery_fingerprint=request.recovery_fingerprint,
-                operator_approval_id=request.operator_approval_id,
-                operator_proof_signature_base64=(
-                    request.operator_proof_signature_base64
-                ),
-                acknowledgement=request.acknowledgement,
-            )
-        except ControlledBrokerCancellationRejected as exc:
-            raise HTTPException(status_code=409, detail=exc.evidence) from exc
+        raise HTTPException(
+            status_code=409, detail=cancellation_disabled(recovery=True)
+        )
 
     @router.get("/cancellations")
     async def list_controlled_broker_cancellations(
         limit: int = Query(default=100, ge=1, le=500),
     ) -> list[dict[str, Any]]:
-        return _controlled_cancellation_service().list_commands(limit=limit)
+        return []
 
     @router.get("/cancellations/{cancel_command_id}")
     async def get_controlled_broker_cancellation(
         cancel_command_id: str,
     ) -> dict[str, Any]:
-        return _controlled_cancellation_service().get_command(cancel_command_id)
+        return unavailable_command(cancel_command_id)
 
     @router.get("/reconciliation-clearance/status")
     async def get_controlled_submission_clearance_status() -> dict[str, Any]:
@@ -476,16 +455,6 @@ def _manual_cancellation_service() -> ManualBrokerCancellationEvidenceService:
     from server.dependencies import get_app_state
 
     return build_manual_broker_cancellation_service(get_app_state())
-
-
-def _controlled_cancellation_service() -> ControlledBrokerCancellationService:
-    from server.dependencies import get_app_state
-
-    return build_controlled_broker_cancellation_service(get_app_state())
-
-
-def _release_evidence_provider(state: Any) -> Any | None:
-    return resolve_controlled_broker_release_evidence_provider(state)
 
 
 def _rejection_evidence_service() -> ControlledBrokerRejectionEvidenceService:

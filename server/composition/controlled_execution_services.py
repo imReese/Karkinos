@@ -12,10 +12,6 @@ from typing import Any, Callable
 
 from server.account_truth_gate import build_latest_account_truth_promotion_evidence
 from server.dependencies import AppState
-from server.services.account.session_start_account_truth import (
-    SESSION_START_ACCOUNT_TRUTH_MAX_AGE_SECONDS,
-    SessionStartAccountTruthService,
-)
 from server.services.controlled_execution.broker_connector_runtime import (
     build_broker_connectors,
 )
@@ -45,9 +41,6 @@ def build_broker_connector_soak_promotion_service(
     return DisabledBrokerConnectorSoakPromotionService()
 
 
-from server.services.controlled_execution.controlled_broker_cancellation import (
-    ControlledBrokerCancellationService,
-)
 from server.services.controlled_execution.controlled_broker_rejection_evidence import (
     ControlledBrokerRejectionEvidenceService,
 )
@@ -154,22 +147,6 @@ def build_controlled_broker_submission_service(
             getattr(config, "trusted_operator_identities", []) or []
         ),
         trading_controls=state.trading_controls,
-    )
-
-
-def build_controlled_broker_cancellation_service(
-    state: AppState,
-) -> ControlledBrokerCancellationService:
-    config = state.config
-    return ControlledBrokerCancellationService(
-        db=state.db,
-        gateways=state.execution_gateways,
-        release_evidence_provider=(
-            resolve_controlled_broker_release_evidence_provider(state)
-        ),
-        trusted_operator_identities=(
-            getattr(config, "trusted_operator_identities", []) or []
-        ),
     )
 
 
