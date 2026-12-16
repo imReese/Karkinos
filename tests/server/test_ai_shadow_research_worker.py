@@ -817,6 +817,51 @@ def test_fastapi_lifespan_has_no_external_research_construction() -> None:
     assert "critique_strategy_backtest" not in lifespan_source + loop_source
 
 
+@pytest.mark.asyncio
+async def test_revoked_simulation_skips_enqueue_and_fences_pending_job(tmp_path):
+    from dataclasses import replace
+    from uuid import uuid4
+
+    from server.contracts.research_observation_automation import (
+        SIMULATION_VALIDATION_SCHEMA,
+    )
+    from server.services.decision.daily_diagnostics import _research
+
+    state, policy = _state(tmp_path)
+    db = state.require_database()
+    store = AiShadowResearchWorkerJobStore(db.path)
+    revoked = replace(
+        policy,
+        simulation_validation={
+            "schema_version": SIMULATION_VALIDATION_SCHEMA,
+            "grant_id": str(uuid4()),
+            "generation": str(uuid4()),
+            "enabled": False,
+        },
+    )
+    db.upsert_automation_policy_sync(
+        policy_id=SHADOW_RESEARCH_POLICY_ID,
+        payload=revoked.to_dict(),
+        updated_by=revoked.updated_by,
+    )
+    now = datetime(2026, 9, 7, 2, tzinfo=SHANGHAI)
+    scheduler = AiShadowResearchJobScheduler(state=state, store=store, now=lambda: now)
+    result = scheduler.enqueue_if_authorized()
+    assert result["status"] == "disabled" and not result["provider_call_performed"]
+    _enqueue_direct(state=state, policy=revoked, store=store, enqueued_at=now)
+    worker = AiShadowResearchWorker(
+        state=state,
+        store=store,
+        now=lambda: now,
+        service_builder=lambda _: pytest.fail("disabled simulation should not run"),
+    )
+    outcome = await worker.run_one()
+    assert outcome["disposition"] == "failed"
+    assert outcome["failure_code"] == "simulation_policy_disabled"
+    assert await worker.run_one() is None
+    assert _research(db, now.date().isoformat())["status"] == "disabled"
+
+
 def _state(tmp_path: Path) -> tuple[AppState, ShadowResearchPolicy]:
     db = AppDatabase(tmp_path / "app.db")
     db.init_sync()

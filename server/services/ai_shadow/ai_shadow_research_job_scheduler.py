@@ -68,6 +68,8 @@ class AiShadowResearchJobScheduler:
         policy = ShadowResearchPolicy.from_mapping(stored_policy)
         if not policy.enabled:
             return _scheduler_result("disabled", "shadow_research_policy_disabled")
+        if policy.simulation_revoked:
+            return _scheduler_result("disabled", "simulation_policy_disabled")
         controls = self._state.trading_controls
         if controls is None:
             return _scheduler_result(

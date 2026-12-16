@@ -103,6 +103,14 @@ def _new_forward_window(db, now: datetime) -> dict[str, Any]:
 
 
 def _research(db, today):
+    from server.contracts.ai_shadow_research_automation import (
+        SHADOW_RESEARCH_POLICY_ID,
+        ShadowResearchPolicy,
+    )
+
+    saved = db.get_automation_policy_sync(SHADOW_RESEARCH_POLICY_ID)
+    if saved and ShadowResearchPolicy.from_mapping(saved).simulation_revoked:
+        return {"status": "disabled", "reason": "simulation_policy_disabled"}
     jobs = build_ai_shadow_research_worker_status(
         AiShadowResearchWorkerJobStore(db.path)
     )["jobs"]

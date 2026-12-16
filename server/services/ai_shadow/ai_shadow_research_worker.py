@@ -42,6 +42,7 @@ _FATAL_NON_RETRYABLE_FAILURE_CODES = frozenset(
         "blocked_by_kill_switch",
         "shadow_research_policy_paused",
         "shadow_research_policy_changed",
+        "simulation_policy_disabled",
         "research_worker_provider_config_changed",
         "research_worker_provider_window_policy_changed",
         "research_worker_job_deadline_elapsed",
@@ -322,6 +323,8 @@ class AiShadowResearchWorker:
             raise PermissionError("shadow_research_policy_paused")
         if content_fingerprint(policy.to_dict()) != payload.get("policy_fingerprint"):
             raise PermissionError("shadow_research_policy_changed")
+        if policy.simulation_revoked:
+            raise PermissionError("simulation_policy_disabled")
         controls = self._state.trading_controls
         if controls is None or controls.snapshot().kill_switch_enabled:
             raise PermissionError("blocked_by_kill_switch")

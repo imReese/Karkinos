@@ -255,6 +255,14 @@ class ShadowResearchPolicy:
             else SHADOW_RESEARCH_TOKEN_BUDGET_MODE_LEGACY_BOUNDED
         )
 
+    @property
+    def simulation_revoked(self) -> bool:
+        """Legacy policies without an independent simulation were never revoked."""
+        return (
+            self.simulation_validation is not None
+            and not self.simulation_validation["enabled"]
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             **(

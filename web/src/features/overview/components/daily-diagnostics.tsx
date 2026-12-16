@@ -184,6 +184,10 @@ const reasons: Record<string, [string, string]> = {
     '等待独立验证',
     'Awaiting independent validation',
   ],
+  simulation_policy_disabled: [
+    '独立模拟已停用，账户推荐照常运行',
+    'Independent simulation disabled. Account recommendations run separately.',
+  ],
 };
 
 function localTime(value?: string | null) {
