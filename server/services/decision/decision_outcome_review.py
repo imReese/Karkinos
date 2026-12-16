@@ -22,6 +22,7 @@ from server.contracts.decision_outcome_review import (
     DecisionOutcomeReviewTargetDrift,
     StoredDecisionOutcomeReview,
 )
+from server.contracts.financial_values import decimal_text_from_mapping
 from server.contracts.idempotency import IdempotencyConflict
 from server.models import AccountStrategyAssignment
 from server.persistence.decision_outcome_reviews import DecisionOutcomeReviewStore
@@ -368,7 +369,7 @@ def _project_order(value: dict[str, Any]) -> dict[str, Any]:
 
 
 def _project_fill(value: dict[str, Any]) -> dict[str, Any]:
-    return {
+    projected = {
         key: value.get(key)
         for key in (
             "fill_id",
@@ -382,6 +383,11 @@ def _project_fill(value: dict[str, Any]) -> dict[str, Any]:
             "timestamp",
         )
     }
+    for field in ("quantity", "price"):
+        source = f"fill_{field}"
+        if source in value:
+            projected[field] = decimal_text_from_mapping(value, source, allow_none=True)
+    return projected
 
 
 def _metadata_signal_id(metadata: dict[str, Any]) -> int | None:

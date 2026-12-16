@@ -6,12 +6,15 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { apiClient } from '../../../shared/api/client';
+import { formatCurrency } from '../../../shared/format';
 import { formatPublicCode } from '../../../shared/public-labels';
 import { formatInstrumentDisplayLabel } from '../../../shared/instrument-display';
 import { StatusBadge } from '../../../shared/ui/workbench';
 
 import {
   CandidateOutcomeView,
+  TicketComparison,
+  type AccountReview,
   RankingComparison,
   OUTCOME_HORIZONS,
   outcomeReason,
@@ -22,6 +25,7 @@ import {
 const PAGE_SIZE = 20;
 const BLOCKED_PAGE_SIZE = 25;
 export type DailyReportCandidate = {
+  account_review?: AccountReview | null;
   kind: 'formal_signal';
   decision_date: string;
   frozen_market_date: string | null;
@@ -147,6 +151,7 @@ export type DailyDecisionReport = {
   authoritative_candidate_count: number;
   reason_codes: string[];
   candidate_outcomes?: {
+    limit_close_difference?: string | null;
     schema_version: 'karkinos.decision.candidate_outcomes.v1';
     items: CandidateOutcome[];
     ranking_review?: RankingReview | null;
@@ -530,6 +535,28 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                         </details>
                       </div>
                       <DecisionRunEvidence report={visible} locale={locale} />
+                      {visible.candidate_outcomes?.limit_close_difference !=
+                        null && (
+                        <div className="my-3 border-l-2 border-[var(--app-accent)] pl-3 tabular-nums">
+                          <p className="font-semibold text-[var(--app-text)]">
+                            {locale === 'zh'
+                              ? '假设全部按限价成交，收盘较原仓位'
+                              : 'All at limit vs. unchanged holdings at close'}{' '}
+                            {formatCurrency(
+                              Number(
+                                visible.candidate_outcomes
+                                  .limit_close_difference,
+                              ),
+                              { signDisplay: 'exceptZero' },
+                            )}
+                          </p>
+                          <p className="text-xs">
+                            {locale === 'zh'
+                              ? '已扣本次预计费用，仅供复盘。实际盈亏以账户账本为准。'
+                              : 'Includes estimated fees for these trades. See the ledger for actual P/L.'}
+                          </p>
+                        </div>
+                      )}
                       {visible.candidates.length === 0 ? (
                         <p>{labels.noCandidate}</p>
                       ) : (
@@ -553,7 +580,17 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                               {candidate.report_authoritative
                                 ? labels.formal
                                 : labels.orphan}
-                              {typeof candidate.frozen_price === 'number' ? (
+                              {candidate.report_authoritative &&
+                              candidate.account_review ? (
+                                <TicketComparison
+                                  review={candidate.account_review}
+                                  difference={
+                                    outcomes.get(candidate.source_ref)
+                                      ?.limit_close_difference
+                                  }
+                                  locale={locale}
+                                />
+                              ) : typeof candidate.frozen_price === 'number' ? (
                                 <div>
                                   {labels.frozen} (
                                   {candidate.frozen_market_date ?? '--'}):{' '}

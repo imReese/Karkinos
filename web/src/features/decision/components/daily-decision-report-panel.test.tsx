@@ -293,12 +293,35 @@ test('shows observed denominator beside all formal candidates and explains legac
         ...missing.candidates[0],
         source_ref: 'scan:one:signal:41',
         report_authoritative: true,
+        account_review: {
+          plan: {
+            quantity: 400,
+            limit_price: '22.00',
+            gross_amount: '8800',
+            estimated_fee: '5.24',
+          },
+          actual: {
+            status: 'fills_linked',
+            quantity: '300',
+            average_price: '21.9',
+            fill_count: 2,
+          },
+        },
       },
       {
         ...missing.candidates[0],
         symbol: '600667',
         source_ref: 'scan:one:signal:42',
         report_authoritative: true,
+        account_review: {
+          plan: {
+            quantity: 100,
+            limit_price: '19.00',
+            gross_amount: '1900',
+            estimated_fee: '5.02',
+          },
+          actual: { status: 'no_linked_record' },
+        },
       },
     ],
     research_previews: [],
@@ -393,6 +416,11 @@ test('shows observed denominator beside all formal candidates and explains legac
   fireEvent.click(await screen.findByText('2026-09-22'));
 
   expect(await screen.findByText(/正式候选 2 · 已评估 1/)).toBeTruthy();
+  expect(screen.getByText(/计划 · 400 股/)).toBeVisible();
+  expect(screen.getByText(/已关联成交 300 股 · 均价 .*21\.90/)).toBeVisible();
+  expect(screen.getByText(/账户 · 暂无关联记录/)).toBeVisible();
+  expect(screen.queryByText(/人工确认未操作/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/假设全部按限价成交/)).not.toBeInTheDocument();
   expect(screen.getByText(/正式信号方向命中 T\+1: 1\/1/)).toBeTruthy();
   expect(
     screen.getAllByText(/旧版行情收据缺少价格基准证明/).length,

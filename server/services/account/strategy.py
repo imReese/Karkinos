@@ -203,9 +203,11 @@ def linked_strategy_evidence(
     unattributed_fill_count = 0
     for fill in fills:
         metadata = fill_metadata(fill)
-        if str(fill.get("order_id")) in excluded_simulation_order_ids or str(
-            metadata.get("execution_mode") or ""
-        ).lower() in {"paper", "paper_shadow", "shadow", "backtest"}:
+        if str(fill.get("order_id")) in excluded_simulation_order_ids or any(
+            str(row.get("execution_mode") or "").strip().lower()
+            in {"paper", "paper_shadow", "shadow", "backtest"}
+            for row in (fill, metadata)
+        ):
             continue
         metadata_signal_id = source_signal_id(
             metadata.get("source_signal_id") or metadata.get("signal_id")

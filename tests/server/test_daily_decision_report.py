@@ -807,3 +807,140 @@ def test_blocked_scan_with_non_list_action_tasks_fails_integrity(
     assert len(daily["candidates"]) == 0
     assert daily["blocked_signals"][0]["source_bound"] is False
     assert "promoted_scan_integrity_invalid" in daily["reason_codes"]
+
+
+def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
+    tmp_path,
+    monkeypatch,
+):
+    from server.db import AppDatabase
+    from server.services.decision.daily_decision_evidence_identity import (
+        manual_ticket_candidate_fingerprint,
+    )
+    from server.services.decision.decision_outcome_review import (
+        DECISION_OUTCOME_REVIEW_CONFIRMATION,
+        DecisionOutcomeReviewRequest,
+        DecisionOutcomeReviewService,
+        DecisionOutcomeReviewStore,
+    )
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    signal = dict(
+        timestamp="2026-09-24T09:37:00+08:00",
+        symbol="600869",
+        direction="buy",
+        target_weight=0.25,
+        strategy_id="strategy:one",
+        price=22.03,
+        asset_class="stock",
+    )
+    signal_id = db.save_signal_sync(**signal)
+    action_id = db.upsert_action_task_sync(
+        **signal,
+        source_signal_id=signal_id,
+        title="Entry",
+        detail="Pullback",
+        urgency="normal",
+    )
+    evidence = _evidence(
+        outcome="manual_order_ticket_candidate", action_ids=[action_id]
+    )
+    payload = report._payload(evidence)
+    ticket = payload["manual_order_ticket_candidates"][0]
+    ticket.update(
+        plan_date="2026-09-24",
+        symbol="600869",
+        side="buy",
+        quantity=400,
+        limit_price=22,
+        estimated_gross_amount=8800,
+        estimated_total_fee=5.2,
+        estimated_net_cash_impact=-8805.2,
+        manual_confirmation_required=True,
+        authorizes_execution=False,
+        broker_submission_enabled=False,
+        order_type="limit",
+        risk_gate_status="passed",
+    )
+    ticket["ticket_candidate_fingerprint"] = manual_ticket_candidate_fingerprint(ticket)
+
+    def seal():
+        payload["input_fingerprint"] = daily_candidate_input_fingerprint(payload)
+        payload["production_record_fingerprint"] = daily_candidate_record_fingerprint(
+            payload
+        )
+        evidence["payload_json"] = json.dumps(payload)
+
+    seal()
+    runs = _DB([_scan(signal_id=signal_id, action_id=action_id), evidence, _attempt()])
+    monkeypatch.setattr(
+        db, "get_market_calendar_snapshot_sync", runs.get_market_calendar_snapshot_sync
+    )
+    monkeypatch.setattr(db, "list_automation_runs_sync", runs.list_automation_runs_sync)
+    monkeypatch.setattr(report, "_research_by_date", lambda *_: {})
+
+    def comparison():
+        daily = report.get_daily_decision_report(db, "2026-09-24")
+        return daily["candidates"][0]["account_review"]
+
+    assert comparison()["plan"]["quantity"] == 400
+    assert comparison()["actual"] == {"status": "no_linked_record"}
+    linked = dict(timestamp=signal["timestamp"], symbol=signal["symbol"], side="buy")
+
+    def order(key, mode, source):
+        db.record_order_sync(
+            **linked,
+            order_id=key,
+            order_type="limit",
+            quantity=400,
+            price=22,
+            execution_mode=mode,
+            payload={"source_signal_id": source},
+        )
+
+    def fill(key, mode, qty, price):
+        db.record_fill_sync(
+            **linked,
+            order_id=key,
+            fill_id=f"{key}-{qty}",
+            fill_quantity=qty,
+            fill_price=price,
+            execution_mode=mode,
+        )
+
+    order("shadow", "paper_shadow", signal_id)
+    fill("shadow", "paper_shadow", 400, 22)
+    order("other", "manual", signal_id + 1)
+    fill("other", "manual", 400, 22)
+    assert comparison()["actual"] == {"status": "no_linked_record"}
+    service = DecisionOutcomeReviewService(
+        db=db,
+        store=DecisionOutcomeReviewStore(db.path),
+        now=lambda: "2026-09-24T07:00:00+00:00",
+    )
+    service.review(
+        signal_id,
+        DecisionOutcomeReviewRequest(
+            idempotency_key="manual-skip",
+            reviewed_by="owner",
+            user_decision="ignored",
+            outcome="not_executed",
+            note="No trade was entered for this signal.",
+            expected_target_fingerprint=service.preview(signal_id).fingerprint,
+            confirmation=DECISION_OUTCOME_REVIEW_CONFIRMATION,
+        ),
+    )
+    assert comparison()["actual"] == {"status": "confirmed_not_executed"}
+    order("linked", "manual", signal_id)
+    assert comparison()["actual"] == {"status": "order_recorded_no_fill"}
+    fill("linked", "manual", 100, 21.7)
+    fill("linked", "manual", 200, 22)
+    actual = comparison()["actual"]
+    assert actual["status"] == "fills_linked" and actual["fill_count"] == 2
+    assert float(actual["quantity"]) == 300
+    assert float(actual["average_price"]) == 21.9
+
+    ticket["quantity"] = 100
+    seal()
+    assert comparison() is None

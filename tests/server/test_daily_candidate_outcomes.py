@@ -744,6 +744,52 @@ def test_blocked_scan_has_separate_observations_with_costs_but_no_formal_hits(tm
     assert evaluate()["items"][0]["anchor_status"] == "unavailable"
 
 
+def test_limit_close_comparison_uses_ticket_cash_and_requires_every_formal_close(
+    tmp_path, monkeypatch
+):
+    from decimal import Decimal
+
+    db, store, anchor = _store(tmp_path)
+    report = _formal_report(anchor)
+    report["authoritative_candidate_count"] = 1
+    report["scans"][0]["valuation_snapshot_id"] = "snapshot"
+    quote = {"price": "10"}
+    monkeypatch.setattr(
+        "server.services.strategy_scan.outcomes.read_frozen_stock_quotes",
+        lambda *_: {"600869": quote},
+    )
+    candidate = report["candidates"][0]
+    plan = {"limit_price": "10", "quantity": 100, "net_cash_impact": "-1005.01"}
+    candidate["account_review"] = {
+        "plan": plan,
+        "actual": {"status": "no_linked_record"},
+    }
+
+    def evaluate():
+        return evaluate_daily_candidate_outcomes(db, report, as_of=date(2026, 9, 23))
+
+    assert evaluate()["limit_close_difference"] is None
+    store.ingest_market_daily_batch(
+        trade_date="2026-09-23",
+        provider_name="tushare",
+        bars=_bar("2026-09-23", open_price=10, close=10.25),
+    )
+    result = evaluate()
+    assert Decimal(result["limit_close_difference"]) == Decimal("19.99")
+    assert result["items"][0]["price_move_is_execution_pnl"] is False
+    candidate["direction"] = "sell"
+    plan["net_cash_impact"] = "994.49"
+    assert Decimal(evaluate()["limit_close_difference"]) == Decimal("-30.51")
+    report["authoritative_candidate_count"] = 2
+    assert evaluate()["limit_close_difference"] is None
+    report["authoritative_candidate_count"] = 1
+    quote["price"] = "9.99"
+    assert evaluate()["limit_close_difference"] is None
+    quote["price"] = "10"
+    candidate["report_authoritative"] = False
+    assert "limit_close_difference" not in evaluate()["items"][0]
+
+
 def test_manual_ranking_replay_uses_shared_cash_and_never_infers_missing_exit():
     from decimal import Decimal
 

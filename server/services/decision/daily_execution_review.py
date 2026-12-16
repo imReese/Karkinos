@@ -1,0 +1,133 @@
+"""Read-only comparison of a frozen daily ticket with signal-linked account facts."""
+
+from __future__ import annotations
+
+import sqlite3
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from server.contracts.financial_values import decimal_from_mapping
+from server.persistence.database_identity import optional_database_path
+from server.persistence.decision_outcome_reviews import DecisionOutcomeReviewStore
+from server.services.decision.daily_decision_evidence_identity import (
+    manual_ticket_candidate_fingerprint,
+)
+from server.services.decision.decision_outcome_review import (
+    build_decision_outcome_review_target,
+)
+
+
+def account_execution_review(
+    db: Any, candidate: dict[str, Any], ticket: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Only project a uniquely bound manual ticket. Older tickets may lack terms."""
+    if (
+        ticket.get("plan_date") != candidate["decision_date"]
+        or ticket.get("symbol") != candidate["symbol"]
+        or ticket.get("side") != candidate["direction"]
+        or ticket.get("side") not in ("buy", "sell")
+        or ticket.get("action_id") != candidate["action_id"]
+        or ticket.get("manual_confirmation_required") is not True
+        or ticket.get("authorizes_execution") is not False
+        or ticket.get("broker_submission_enabled") is not False
+        or ticket.get("order_type") != "limit"
+        or ticket.get("risk_gate_status") != "passed"
+        or ticket.get("ticket_candidate_fingerprint")
+        != manual_ticket_candidate_fingerprint(ticket)
+    ):
+        return None
+    try:
+        quantity = decimal_from_mapping(ticket, "quantity")
+        price = decimal_from_mapping(ticket, "limit_price")
+        fee = decimal_from_mapping(ticket, "estimated_total_fee")
+        gross = decimal_from_mapping(ticket, "estimated_gross_amount")
+        cash = decimal_from_mapping(ticket, "estimated_net_cash_impact")
+        sign = 1 if ticket["side"] == "sell" else -1
+        if (
+            quantity <= 0
+            or quantity != quantity.to_integral_value()
+            or price <= 0
+            or fee < 0
+            or gross != quantity * price
+            or cash != sign * gross - fee
+        ):
+            return None
+    except (KeyError, ValueError, InvalidOperation):
+        return None
+
+    plan = {
+        "quantity": int(quantity),
+        "limit_price": str(price),
+        "gross_amount": str(gross),
+        "estimated_fee": str(fee),
+        "net_cash_impact": str(cash),
+    }
+    try:
+        actual = _account_facts(db, candidate)
+    except (LookupError, ValueError, TypeError, InvalidOperation, sqlite3.Error):
+        # Missing or conflicting account records never imply a missed trade.
+        actual = {"status": "unavailable"}
+    return {"plan": plan, "actual": actual}
+
+
+def _account_facts(db: Any, candidate: dict[str, Any]) -> dict[str, Any]:
+    path = optional_database_path(db)
+    if not path or not all(
+        callable(getattr(db, name, None))
+        for name in ("list_signal_journal_sync", "list_orders_sync", "list_fills_sync")
+    ):
+        return {"status": "unavailable"}
+    signal_id = candidate["signal_id"]
+    target = build_decision_outcome_review_target(db=db, signal_id=signal_id)
+    action = target.action_task or {}
+    if (
+        action.get("id") != candidate["action_id"]
+        or action.get("source_signal_id") != signal_id
+        or any(
+            row.get(key) != candidate[key]
+            for row in (target.signal, action)
+            for key in ("symbol", "direction", "strategy_id")
+        )
+    ):
+        return {"status": "unavailable"}
+
+    evidence = target.execution_evidence
+    orders, fills = evidence["orders"], evidence["fills"]
+    if any(
+        row.get("symbol") != candidate["symbol"]
+        or row.get("side") != candidate["direction"]
+        for row in (*orders, *fills)
+    ):
+        return {"status": "unavailable"}
+    if fills:
+        ids = {f.get("fill_id") for f in fills}
+        if len(ids) != len(fills) or not all(ids):
+            return {"status": "unavailable"}
+        shares = amount = Decimal(0)
+        for fill in fills:
+            qty = decimal_from_mapping(fill, "quantity")
+            px = decimal_from_mapping(fill, "price")
+            if qty <= 0 or px <= 0:
+                return {"status": "unavailable"}
+            shares += qty
+            amount += qty * px
+        return {
+            "status": "fills_linked",
+            "quantity": str(shares),
+            "average_price": str(amount / shares),
+            "fill_count": len(fills),
+        }
+    if orders:
+        return {"status": "order_recorded_no_fill"}
+
+    store = DecisionOutcomeReviewStore(path)
+    latest = store.list_latest_by_signal(signal_id=signal_id, limit=1)
+    if latest and latest[0].request.get("outcome") == "not_executed":
+        review = latest[0]
+        if (
+            review.target_fingerprint != target.fingerprint
+            or not store.verify_replay(review.review_id).valid
+        ):
+            return {"status": "review_changed"}
+        return {"status": "confirmed_not_executed"}
+    return {"status": "no_linked_record"}

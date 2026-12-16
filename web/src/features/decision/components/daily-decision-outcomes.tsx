@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { apiClient } from '../../../shared/api/client';
+import { formatCurrency } from '../../../shared/format';
 import { formatPublicCode } from '../../../shared/public-labels';
 
 export const OUTCOME_HORIZONS = ['T+1', 'T+5', 'T+20'] as const;
@@ -32,6 +33,7 @@ type CandidateHorizon = {
 
 export type CandidateOutcome = {
   source_ref: string | null;
+  limit_close_difference?: string | null;
   observation_group?: 'formal' | 'diagnostic';
   decision_quote?: {
     price: string;
@@ -45,6 +47,93 @@ export type CandidateOutcome = {
   anchor: { receipt_fingerprint: string } | null;
   horizons: Record<(typeof OUTCOME_HORIZONS)[number], CandidateHorizon>;
 };
+
+export type AccountReview = {
+  plan: {
+    quantity: number;
+    limit_price: string;
+    gross_amount: string;
+    estimated_fee: string;
+  };
+  actual:
+    | {
+        status: 'fills_linked';
+        quantity: string;
+        average_price: string;
+        fill_count: number;
+      }
+    | {
+        status:
+          | 'no_linked_record'
+          | 'order_recorded_no_fill'
+          | 'confirmed_not_executed'
+          | 'review_changed'
+          | 'unavailable';
+      };
+};
+
+export function TicketComparison({
+  review,
+  difference,
+  locale,
+}: {
+  review: AccountReview;
+  difference?: string | null;
+  locale: 'zh' | 'en';
+}) {
+  const zh = locale === 'zh';
+  const { plan, actual } = review;
+  const labels = {
+    no_linked_record: zh ? '暂无关联记录' : 'No linked records',
+    order_recorded_no_fill: zh
+      ? '有订单，暂无关联成交'
+      : 'Order recorded, no linked fills',
+    confirmed_not_executed: zh ? '人工确认未操作' : 'Confirmed no action',
+    review_changed: zh
+      ? '复核证据已变化，请重新核对'
+      : 'Review evidence changed',
+    unavailable: zh ? '成交证据待核验' : 'Execution evidence unavailable',
+  };
+  return (
+    <div className="my-2 space-y-1 text-sm tabular-nums">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <span>
+          {zh ? '计划' : 'Plan'} · {plan.quantity} {zh ? '股' : 'shares'} ×{' '}
+          {formatCurrency(Number(plan.limit_price))}
+        </span>
+        <b className="text-[var(--app-text)]">
+          {formatCurrency(Number(plan.gross_amount))}
+        </b>
+      </div>
+      <div>
+        {zh ? '账户' : 'Account'} ·{' '}
+        {actual.status === 'fills_linked' ? (
+          <span>
+            {zh ? '已关联成交' : 'Linked fills'} {Number(actual.quantity)}{' '}
+            {zh ? '股' : 'shares'} · {zh ? '均价' : 'Avg.'}{' '}
+            {formatCurrency(Number(actual.average_price), {
+              maximumFractionDigits: 4,
+            })}
+          </span>
+        ) : (
+          labels[actual.status]
+        )}
+      </div>
+      <div className="flex flex-wrap justify-between gap-x-3 text-xs">
+        <span>
+          {zh ? '预计费用' : 'Est. fees'}{' '}
+          {formatCurrency(Number(plan.estimated_fee))}
+        </span>
+        {difference != null && (
+          <span>
+            {zh ? '假设按限价成交，至收盘' : 'At limit, to close'}{' '}
+            {formatCurrency(Number(difference), { signDisplay: 'exceptZero' })}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export function outcomeReason(code: string | undefined, locale: 'zh' | 'en') {
   const reasons = {

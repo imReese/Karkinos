@@ -62,6 +62,7 @@ class DecisionOutcomeReviewStore:
         self,
         *,
         limit: int = 100,
+        signal_id: int | None = None,
     ) -> list[StoredDecisionOutcomeReview]:
         """Return the latest stored review per signal without creating schema."""
 
@@ -75,13 +76,14 @@ class DecisionOutcomeReviewStore:
                             ORDER BY created_at DESC, review_id DESC
                         ) AS signal_rank
                         FROM decision_outcome_reviews
+                        WHERE (? IS NULL OR signal_id = ?)
                     )
                     SELECT * FROM ranked
                     WHERE signal_rank = 1
                     ORDER BY created_at DESC, review_id DESC
                     LIMIT ?
                     """,
-                    (max(1, min(int(limit), 500)),),
+                    (signal_id, signal_id, max(1, min(int(limit), 500))),
                 ).fetchall()
             except sqlite3.OperationalError as exc:
                 if "no such table" in str(exc).lower():

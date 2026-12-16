@@ -25,6 +25,7 @@ from server.services.decision.daily_decision_evidence_identity import (
     daily_candidate_input_fingerprint,
     daily_candidate_record_fingerprint,
 )
+from server.services.decision.daily_execution_review import account_execution_review
 from server.services.market.calendar import validate_verified_market_calendar
 from server.services.strategy_scan.promoted_strategy_universe_scan import (
     PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
@@ -222,32 +223,44 @@ def _daily_report(
             for attempt in completed_attempts
         )
     ]
-    ticket_bindings = {
-        (action_id, str(run["scan_run_id"]))
+    linked_scans = {
+        run["run_id"]: run["scan_run_id"]
         for run in linked_evidence
         if run["status"] == "paper_shadow_completed"
-        if run["decision_outcome"] == "manual_order_ticket_candidate"
+        and run["decision_outcome"] == "manual_order_ticket_candidate"
         and run["production_gate_status"] == "pass"
         and run["scan_run_id"]
-        for action_id in run["ticket_action_ids"]
     }
+    tickets: dict[tuple[int, str], list[dict[str, Any]]] = {}
+    for row in rows[DAILY_DECISION_EVIDENCE_AUTOMATION_RUN_TYPE]:
+        scan_id = linked_scans.get(row.get("run_id"))
+        if not scan_id:
+            continue
+        raw_tickets = _payload(row).get("manual_order_ticket_candidates")
+        if not isinstance(raw_tickets, list):
+            continue
+        for ticket in raw_tickets:
+            if isinstance(ticket, dict) and str(ticket.get("action_id", "")).isdigit():
+                key = (int(ticket["action_id"]), str(scan_id))
+                tickets.setdefault(key, []).append(ticket)
     candidates = [
         {
             **candidate,
-            "report_authoritative": (
-                any(
-                    candidate["action_id"] == action_id
-                    and scan_run_id == candidate["scan_run_id"]
-                    for action_id, scan_run_id in ticket_bindings
-                )
-                if candidate.get("action_id") is not None
-                else False
-            ),
+            "report_authoritative": (candidate["action_id"], candidate["scan_run_id"])
+            in tickets,
         }
         for scan in scans
         if scan["integrity_valid"] and scan["status"] in {"completed", "blocked"}
         for candidate in scan["candidates"]
     ]
+    if include_receipts:
+        for candidate in candidates:
+            if candidate["report_authoritative"]:
+                matches = tickets[(candidate["action_id"], candidate["scan_run_id"])]
+                if len(matches) == 1:
+                    candidate["account_review"] = account_execution_review(
+                        db, candidate, matches[0]
+                    )
     blocked_signals = [item for scan in scans for item in scan["blocked_signals"]]
     authoritative_candidate_count = sum(
         item["report_authoritative"] for item in candidates

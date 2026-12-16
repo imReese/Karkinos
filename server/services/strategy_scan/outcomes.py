@@ -141,6 +141,21 @@ def evaluate_daily_candidate_outcomes(
         for item in evaluated
         for horizon in item["horizons"].values()
     )
+    formal = [
+        row
+        for row in evaluated
+        if row["kind"] == "formal_signal" and row["report_authoritative"]
+    ]
+    differences = [row.get("limit_close_difference") for row in formal]
+    total = None
+    if (
+        formal
+        and len(formal) == report.get("authoritative_candidate_count")
+        and len({row["source_ref"] for row in formal}) == len(formal)
+        and len({row["symbol"] for row in formal}) == len(formal)
+        and None not in differences
+    ):
+        total = str(sum(Decimal(value) for value in differences))
     return {
         "schema_version": "karkinos.decision.candidate_outcomes.v1",
         "report_date": report_date.isoformat(),
@@ -148,6 +163,7 @@ def evaluate_daily_candidate_outcomes(
         "method": "next_verified_session_open_to_horizon_close",
         "horizons": list(_HORIZONS),
         "items": evaluated,
+        "limit_close_difference": total,
         **({"ranking_review": comparison} if compare_priority else {}),
         "observed_horizon_count": observed,
         "formal_authoritative_directional_hits": _formal_directional_hits(evaluated),
@@ -322,6 +338,22 @@ def _add_price_review(
                     (Decimal(close["close"]) / Decimal(quote["price"]) - 1) * 100
                 ),
             )
+            # Mark the frozen, fee-inclusive ticket against holding the prior
+            # position. Never infer execution from a daily high/low or close.
+            plan = (item.get("account_review") or {}).get("plan")
+            if (
+                plan
+                and result["report_authoritative"]
+                and Decimal(plan["limit_price"]) == Decimal(quote["price"])
+            ):
+                units = (
+                    plan["quantity"]
+                    if item["direction"] == "buy"
+                    else -plan["quantity"]
+                )
+                result["limit_close_difference"] = str(
+                    Decimal(plan["net_cash_impact"]) + units * Decimal(close["close"])
+                )
         result["decision_quote"] = marked
 
     for n in _HORIZONS:

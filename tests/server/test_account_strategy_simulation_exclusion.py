@@ -37,13 +37,18 @@ def test_paper_shadow_orders_and_fills_are_excluded_from_strategy_attribution() 
         def list_fills_sync(self, limit: int, offset: int, **_filters):
             return [
                 {
+                    "fill_id": "PAPER-WITHOUT-ORDER",
+                    "execution_mode": "paper",
+                    "metadata_json": '{"source_signal_id": 7}',
+                },
+                {
                     "fill_id": "SHADOW-FILL-1",
                     "order_id": "SHADOW-ORDER-1",
                     "metadata_json": (
                         '{"execution_mode":"paper_shadow",'
                         '"strategy_id":"dual_ma","source_signal_id":7}'
                     ),
-                }
+                },
             ]
 
     assignment = SimpleNamespace(
