@@ -19,8 +19,8 @@ from server.services.decision.decision_outcome_review import (
 )
 
 
-def account_execution_review(
-    db: Any, candidate: dict[str, Any], ticket: dict[str, Any]
+def verified_ticket_plan(
+    candidate: dict[str, Any], ticket: dict[str, Any]
 ) -> dict[str, Any] | None:
     """Only project a uniquely bound manual ticket. Older tickets may lack terms."""
     if (
@@ -57,13 +57,21 @@ def account_execution_review(
     except (KeyError, ValueError, InvalidOperation):
         return None
 
-    plan = {
+    return {
         "quantity": int(quantity),
         "limit_price": str(price),
         "gross_amount": str(gross),
         "estimated_fee": str(fee),
         "net_cash_impact": str(cash),
     }
+
+
+def account_execution_review(
+    db: Any, candidate: dict[str, Any], ticket: dict[str, Any]
+) -> dict[str, Any] | None:
+    plan = verified_ticket_plan(candidate, ticket)
+    if plan is None:
+        return None
     try:
         actual = _account_facts(db, candidate)
     except (
@@ -112,6 +120,7 @@ def _account_facts(db: Any, candidate: dict[str, Any]) -> dict[str, Any]:
         if len(ids) != len(fills) or not all(ids):
             return {"status": "unavailable"}
         shares = amount = Decimal(0)
+        commission: Decimal | None = Decimal(0)
         for fill in fills:
             qty = decimal_from_mapping(fill, "quantity")
             px = decimal_from_mapping(fill, "price")
@@ -119,10 +128,16 @@ def _account_facts(db: Any, candidate: dict[str, Any]) -> dict[str, Any]:
                 return {"status": "unavailable"}
             shares += qty
             amount += qty * px
+            recorded = decimal_from_mapping(fill, "commission", allow_none=True)
+            if recorded is None or recorded < 0:
+                commission = None
+            elif commission is not None:
+                commission += recorded
         return {
             "status": "fills_linked",
             "quantity": str(shares),
             "average_price": str(amount / shares),
+            "commission": str(commission) if commission is not None else None,
             "fill_count": len(fills),
         }
     if orders:

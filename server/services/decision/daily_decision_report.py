@@ -25,8 +25,16 @@ from server.services.decision.daily_decision_evidence_identity import (
     daily_candidate_input_fingerprint,
     daily_candidate_record_fingerprint,
 )
-from server.services.decision.daily_execution_review import account_execution_review
+from server.services.decision.daily_decision_evidence_values import (
+    aware_datetime,
+    in_daily_candidate_decision_window,
+)
+from server.services.decision.daily_execution_review import (
+    account_execution_review,
+    verified_ticket_plan,
+)
 from server.services.market.calendar import validate_verified_market_calendar
+from server.services.market.hours import get_shanghai_now, is_cn_trading_session
 from server.services.strategy_scan.promoted_strategy_universe_scan import (
     PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
 )
@@ -110,6 +118,7 @@ def get_daily_decision_report(
     *,
     blocked_limit: int | None = None,
     blocked_offset: int = 0,
+    formal_only: bool = False,
 ) -> dict[str, Any]:
     """Read one date from its exact persisted runs, never from current /today."""
 
@@ -137,16 +146,74 @@ def get_daily_decision_report(
         for item in days
     ):
         raise ValueError("date is not a verified trading day")
-    research = _research_by_date(db, {report_date})
+    research = {} if formal_only else _research_by_date(db, {report_date})
     return _daily_report(
         db,
         report_date=report_date,
         calendar_ref=str(evidence_ref),
         research_previews=research.get(report_date, []),
         include_receipts=True,
+        formal_only=formal_only,
         blocked_limit=blocked_limit,
         blocked_offset=blocked_offset,
     )
+
+
+def ticket_publication(report: dict[str, Any]) -> datetime | None:
+    """Require an unambiguous completed attempt before observing later prices."""
+    attempts = report["attempts"]
+    if report["status"] != "formal_candidate" or len(attempts) != 1:
+        return None
+    attempt = attempts[0]
+    start = aware_datetime(attempt.get("started_at"))
+    end = aware_datetime(attempt.get("finished_at"))
+    if (
+        start is None
+        or end is None
+        or end < start
+        or not in_daily_candidate_decision_window(
+            start, plan_date=report["report_date"]
+        )
+        or end.astimezone(_SHANGHAI).date().isoformat() != report["report_date"]
+    ):
+        return None
+    return end
+
+
+def tracked_ticket_symbols(db: Any, now: datetime) -> set[str]:
+    """Rebuild today's temporary stock scope after restart, without reading account activity."""
+    local = get_shanghai_now(now)
+    day = local.date().isoformat()
+    if not is_cn_trading_session(local):
+        return set()
+    days, ref, errors = _verified_calendar(db, local.year)
+    if (
+        errors
+        or not ref
+        or not any(
+            row.get("date") == day and row.get("is_trading_day") is True for row in days
+        )
+    ):
+        return set()
+    report = _daily_report(
+        db,
+        report_date=day,
+        calendar_ref=ref,
+        research_previews=[],
+        include_receipts=False,
+        formal_only=True,
+    )
+    published = ticket_publication(report)
+    if not published or local < published:
+        return set()
+    return {
+        item["symbol"]
+        for item in report["candidates"]
+        if item.get("plan")
+        and item["symbol"].isascii()
+        and item["symbol"].isdigit()
+        and len(item["symbol"]) == 6
+    }
 
 
 def _verified_calendar(
@@ -174,6 +241,7 @@ def _daily_report(
     research_previews: list[dict[str, Any]],
     include_receipts: bool,
     summary_only: bool = False,
+    formal_only: bool = False,
     blocked_limit: int | None = None,
     blocked_offset: int = 0,
 ) -> dict[str, Any]:
@@ -205,7 +273,9 @@ def _daily_report(
     ]
     scans = [
         _scan_summary(
-            row, include_receipts=include_receipts, include_blocked=not summary_only
+            row,
+            include_receipts=include_receipts,
+            include_blocked=not (summary_only or formal_only),
         )
         for row in rows[PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE]
     ]
@@ -253,14 +323,19 @@ def _daily_report(
         if scan["integrity_valid"] and scan["status"] in {"completed", "blocked"}
         for candidate in scan["candidates"]
     ]
-    if include_receipts:
+    if formal_only:
+        candidates = [item for item in candidates if item["report_authoritative"]]
+    if include_receipts or formal_only:
         for candidate in candidates:
             if candidate["report_authoritative"]:
                 matches = tickets[(candidate["action_id"], candidate["scan_run_id"])]
                 if len(matches) == 1:
-                    candidate["account_review"] = account_execution_review(
-                        db, candidate, matches[0]
-                    )
+                    if include_receipts:
+                        candidate["account_review"] = account_execution_review(
+                            db, candidate, matches[0]
+                        )
+                    else:
+                        candidate["plan"] = verified_ticket_plan(candidate, matches[0])
     blocked_signals = [item for scan in scans for item in scan["blocked_signals"]]
     authoritative_candidate_count = sum(
         item["report_authoritative"] for item in candidates
@@ -362,6 +437,7 @@ def _daily_report(
     reasons.extend(
         f"account_buy_blocked:{item['symbol']}:{item['reason']}"
         for scan in scans
+        if not formal_only
         for item in scan["account_blocked_buys"]
     )
     return {
@@ -843,4 +919,9 @@ def _unavailable_research(
     }
 
 
-__all__ = ["get_daily_decision_report", "list_daily_decision_reports"]
+__all__ = [
+    "get_daily_decision_report",
+    "list_daily_decision_reports",
+    "ticket_publication",
+    "tracked_ticket_symbols",
+]

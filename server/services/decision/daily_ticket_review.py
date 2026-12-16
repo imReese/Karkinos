@@ -1,0 +1,182 @@
+"""Post-publication stock marks and immutable, diagnostic close observations."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import Counter
+from collections.abc import Callable
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from server.contracts.financial_values import decimal_from_mapping
+from server.projections.quote_status import (
+    parse_quote_timestamp,
+    quote_valuation_status,
+)
+from server.services.decision import daily_decision_report
+from server.services.decision.daily_decision_evidence_contracts import SHANGHAI_TZ
+from server.services.decision.daily_decision_evidence_identity import fingerprint_json
+from server.services.market.calendar import POST_CLOSE_INGESTION_TIME
+from server.services.market.hours import is_cn_trading_session
+from server.services.strategy_scan.outcomes import evaluate_daily_candidate_outcomes
+
+logger = logging.getLogger(__name__)
+_CLOSE_RUN = "daily_ticket_close_review"
+
+
+def execution_state(candidate: dict[str, Any]) -> str:
+    review = candidate.get("account_review")
+    if not review:
+        return "unavailable"
+    actual = review["actual"]
+    if actual["status"] != "fills_linked":
+        return actual["status"]
+    quantity = Decimal(actual["quantity"])
+    planned = review["plan"]["quantity"]
+    if quantity > planned:
+        return "over_plan"
+    return "filled" if quantity == planned else "partial"
+
+
+def _last_mark(
+    db: Any, candidate: dict[str, Any], published: datetime, now: datetime
+) -> dict[str, Any] | None:
+    row = db.get_latest_quote_sync(candidate["symbol"], "stock")
+    if (
+        not row
+        or row.get("symbol") != candidate["symbol"]
+        or row.get("asset_type") != "stock"
+        or row.get("provider_status") not in {"live", "persisted_verified"}
+        or row.get("quote_status") not in {"live", "confirmed"}
+        or row.get("stale_reason")
+        or quote_valuation_status(row) != "complete"
+    ):
+        return None
+    at = parse_quote_timestamp(row.get("quote_timestamp"))
+    if (
+        not at
+        or not published < at <= now
+        or at.date() != now.date()
+        or not is_cn_trading_session(at)
+        or not row.get("provider_name")
+    ):
+        return None
+    price = decimal_from_mapping(row, "price")
+    if price <= 0:
+        return None
+    limit = Decimal(candidate["account_review"]["plan"]["limit_price"])
+    return {
+        "timestamp": at.isoformat(),
+        "price": str(price),
+        "provider": row["provider_name"],
+        "change_from_limit_pct": float((price / limit - 1) * 100),
+    }
+
+
+def add_ticket_observations(db: Any, report: dict[str, Any], now: datetime) -> None:
+    """Only show a same-day observation later than publication, never a new limit."""
+    if report.get("status") != "formal_candidate" or now.utcoffset() is None:
+        return
+    now = now.astimezone(SHANGHAI_TZ)
+    day = report["report_date"]
+    published = daily_decision_report.ticket_publication(report)
+    if published and day == now.date().isoformat():
+        report["tracking_active"] = is_cn_trading_session(now)
+        for candidate in report["candidates"]:
+            if (
+                not candidate.get("account_review")
+                or not candidate["report_authoritative"]
+            ):
+                continue
+            try:
+                candidate["last_observation"] = _last_mark(
+                    db, candidate, published, now
+                )
+            except Exception:
+                logger.warning("Ticket quote unavailable", exc_info=True)
+
+    # The snapshot describes what was known at the close. Current fill links
+    # and revised bars are always evaluated separately in the daily detail.
+    try:
+        saved = db.get_automation_run_sync(f"{_CLOSE_RUN}:{day}")
+        if not saved:
+            return
+        payload = json.loads(saved["payload_json"])
+        digest = payload.pop("fingerprint")
+        if (
+            saved["run_type"] == _CLOSE_RUN
+            and saved["status"] == "completed"
+            and saved["execution_mode"] == "read_only_review"
+            and saved["run_date"] == payload["report_date"] == day
+            and payload["authorizes_execution"] is False
+            and digest == fingerprint_json(payload)
+            and payload["source_refs"]
+            == [
+                c["source_ref"]
+                for c in report["candidates"]
+                if c["report_authoritative"]
+            ]
+        ):
+            report["close_review"] = payload
+    except Exception:
+        logger.warning("Ticket close snapshot unavailable", exc_info=True)
+
+
+def capture_ticket_close(db: Any, now: datetime, clock: Callable[[], datetime]) -> None:
+    """Retry missing daily receipts later. Never persist a partial total."""
+    if now.utcoffset() is None:
+        return
+    now = now.astimezone(SHANGHAI_TZ)
+    day = now.date()
+    run_id = f"{_CLOSE_RUN}:{day}"
+    if now.time() < POST_CLOSE_INGESTION_TIME or db.get_automation_run_sync(run_id):
+        return
+    report = daily_decision_report.get_daily_decision_report(
+        db, day.isoformat(), formal_only=True
+    )
+    published = daily_decision_report.ticket_publication(report)
+    if not published or published > now:
+        return
+    outcomes = evaluate_daily_candidate_outcomes(db, report, as_of=day)
+    if outcomes["limit_close_difference"] is None:
+        return
+    finished = clock()
+    if (
+        finished.utcoffset() is None
+        or finished < now
+        or finished.astimezone(SHANGHAI_TZ).date() != day
+    ):
+        return
+    payload = {
+        "report_date": day.isoformat(),
+        "as_of": finished.astimezone(SHANGHAI_TZ).isoformat(),
+        "source_refs": [row["source_ref"] for row in outcomes["items"]],
+        "close_receipts": sorted(
+            {
+                row["decision_quote"]["close_receipt_fingerprint"]
+                for row in outcomes["items"]
+            }
+        ),
+        "quote_runs": sorted(
+            {row["decision_quote"]["run_id"] for row in outcomes["items"]}
+        ),
+        "execution_counts": dict(
+            Counter(execution_state(c) for c in report["candidates"])
+        ),
+        "limit_close_difference": outcomes["limit_close_difference"],
+        "authorizes_execution": False,
+    }
+    db.insert_automation_run_if_absent_sync(
+        {
+            "run_id": run_id,
+            "run_type": _CLOSE_RUN,
+            "run_date": day.isoformat(),
+            "status": "completed",
+            "execution_mode": "read_only_review",
+            "started_at": now.isoformat(),
+            "finished_at": finished.isoformat(),
+            "payload": {**payload, "fingerprint": fingerprint_json(payload)},
+        }
+    )

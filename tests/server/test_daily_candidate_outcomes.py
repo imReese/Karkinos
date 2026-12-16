@@ -777,6 +777,15 @@ def test_limit_close_comparison_uses_ticket_cash_and_requires_every_formal_close
     result = evaluate()
     assert Decimal(result["limit_close_difference"]) == Decimal("19.99")
     assert result["items"][0]["price_move_is_execution_pnl"] is False
+    # A missing next-year calendar affects forward horizons, not today's mark.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "server.services.strategy_scan.outcomes._verified_sessions",
+            lambda *_: {"sessions": [], "refs": [], "error": None},
+        )
+        closed = evaluate()
+        assert closed["limit_close_difference"] == result["limit_close_difference"]
+        assert closed["items"][0]["horizons"]["T+1"]["status"] == "unavailable"
     candidate["direction"] = "sell"
     plan["net_cash_impact"] = "994.49"
     assert Decimal(evaluate()["limit_close_difference"]) == Decimal("-30.51")
@@ -940,3 +949,209 @@ def test_paired_ranking_uses_only_bound_history_and_the_same_last_slot(monkeypat
     assert result["liquidity"]["T+20"] == {"status": "pending"}
     reader.fingerprint = "revised"
     assert replay() is None
+
+
+def test_ticket_close_retries_until_verified_then_keeps_snapshot_after_restart(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    from server.db import AppDatabase
+    from server.services.decision.daily_decision_evidence_automation import (
+        run_daily_decision_evidence_automation_loop,
+    )
+    from server.services.decision.daily_decision_evidence_identity import (
+        daily_candidate_input_fingerprint,
+        daily_candidate_record_fingerprint,
+        manual_ticket_candidate_fingerprint,
+    )
+    from server.services.decision.daily_ticket_review import add_ticket_observations
+    from server.services.decision.recommendation_scorecard import (
+        recommendation_scorecard,
+    )
+    from tests.server.test_daily_decision_report import _attempt, _evidence, _scan
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    store = DataStore(tmp_path)
+    monkeypatch.setattr(
+        db,
+        "get_market_calendar_snapshot_sync",
+        _DB(db.path).get_market_calendar_snapshot_sync,
+    )
+
+    def ingest(day, price):
+        bars = _bar(day, open_price=22, close=price)
+        reference = _bar(day, open_price=22, close=22).assign(symbol="600999")
+        return store.ingest_market_daily_batch(
+            trade_date=day,
+            provider_name="tushare",
+            bars=pd.concat([bars, reference], ignore_index=True),
+        )
+
+    anchor = ingest("2026-09-23", 22.03)
+    scan = _scan(
+        account_blocked_buys=[
+            dict(
+                symbol="600123",
+                board="main",
+                strategy_id="strategy:one",
+                reason="budget",
+            )
+        ]
+    )
+    content = json.loads(scan.pop("payload_json"))
+    content.pop("output_fingerprint")
+    content.update(
+        receipt_fingerprints=[anchor["receipt_fingerprint"]],
+        portfolio_binding={"valuation_snapshot_id": "fixture"},
+    )
+    scan["payload"] = {
+        **content,
+        "output_fingerprint": "sha256:" + content_fingerprint(content),
+    }
+    evidence = _evidence(outcome="manual_order_ticket_candidate", action_ids=[91])
+    payload = json.loads(evidence.pop("payload_json"))
+    ticket = payload["manual_order_ticket_candidates"][0]
+    ticket.update(
+        plan_date="2026-09-24",
+        symbol="600869",
+        side="buy",
+        quantity=100,
+        limit_price=22,
+        estimated_gross_amount=2200,
+        estimated_total_fee=5,
+        estimated_net_cash_impact=-2205,
+        manual_confirmation_required=True,
+        authorizes_execution=False,
+        broker_submission_enabled=False,
+        order_type="limit",
+        risk_gate_status="passed",
+    )
+    ticket["ticket_candidate_fingerprint"] = manual_ticket_candidate_fingerprint(ticket)
+    payload["input_fingerprint"] = daily_candidate_input_fingerprint(payload)
+    payload["production_record_fingerprint"] = daily_candidate_record_fingerprint(
+        payload
+    )
+    evidence["payload"] = payload
+    attempt = _attempt()
+    attempt["payload"] = json.loads(attempt.pop("payload_json"))
+    for row in (attempt, scan, evidence):
+        db.insert_automation_run_if_absent_sync(
+            {**row, "execution_mode": "paper_shadow"}
+        )
+
+    monkeypatch.setattr(
+        "server.services.strategy_scan.outcomes.read_frozen_stock_quotes",
+        lambda *_: {"600869": {"price": "22", "run_id": "freeze"}},
+    )
+    now = datetime.fromisoformat("2026-09-24T16:05:00+08:00")
+
+    async def stop(_):
+        raise asyncio.CancelledError
+
+    def tick(at):
+        state = SimpleNamespace(db=db)
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(
+                run_daily_decision_evidence_automation_loop(
+                    state=state, interval_seconds=60, clock=lambda: at, sleep=stop
+                )
+            )
+        assert "last_exception" not in state.daily_candidate_schedule_state
+        return db.list_automation_runs_sync(run_type="daily_ticket_close_review")
+
+    assert tick(now) == []
+    ingest("2026-09-24", 23)
+    assert tick(now - timedelta(minutes=10)) == []
+    saved = tick(now + timedelta(minutes=15))
+    assert len(saved) == 1 and tick(now + timedelta(minutes=20)) == saved
+    report = daily_decision_report.get_daily_decision_report(
+        db, "2026-09-24", formal_only=True
+    )
+    add_ticket_observations(db, report, now + timedelta(minutes=21))
+    close = report["close_review"]
+    assert float(close["limit_close_difference"]) == 95
+    assert close["execution_counts"] == {"unavailable": 1}
+    assert close["authorizes_execution"] is False
+    ingest("2026-09-25", 23.1)
+    score = recommendation_scorecard(db, SimpleNamespace(), as_of=date(2026, 9, 25))
+    assert score["ticket_count"] == 1 and score["sessions"] == {
+        "formal_candidate": 1,
+        "missing_run": 39,
+    }
+    assert score["authorizes_execution"] is False
+    (strategy,) = score["strategies"]
+    first = strategy["horizons"]["T+1"]
+    assert (
+        first["observed_count"]
+        == first["directional_hit_count"]
+        == first["buy_net_count"]
+        == 1
+    )
+    assert 0 < first["buy_mean_net_pct"] < 5
+    assert first["buy_mean_excess_pp"] == pytest.approx(2.5)
+    assert first["buy_payoff_ratio"] is None
+    assert strategy["horizons"]["T+5"]["pending"] == 1
+    assert score["ranking"]["T+5"]["mean_delta_pp"] is None
+    assert db.list_automation_runs_sync(run_type="daily_ticket_close_review") == saved
+
+
+def test_scorecard_compares_only_observed_pairs_and_keeps_cost_denominators():
+    from server.services.decision.recommendation_scorecard import (
+        _ranking_pairs,
+        _strategy_results,
+    )
+
+    def pair(base, alt):
+        def periods(value):
+            return {
+                "T+5": {"status": "observed", "net_pct": value}
+                if value is not None
+                else {"status": "unavailable"},
+                "T+20": {"status": "pending"},
+            }
+
+        return {"liquidity": periods(base), "risk_adjusted_momentum": periods(alt)}
+
+    pairs = _ranking_pairs([pair(-1, 2), pair(1, 0), pair(0, None)])
+    assert pairs["T+5"] == {"paired_days": 2, "mean_delta_pp": 1}
+    assert pairs["T+20"] == {"paired_days": 0, "mean_delta_pp": None}
+
+    def item(direction, move, net):
+        first = {"status": "observed", "price_move_pct": move}
+        if net is not None:
+            first["quote_cost_scenario"] = {"net_move_pct": net}
+        return dict(
+            kind="formal_signal",
+            report_authoritative=True,
+            direction=direction,
+            horizons={
+                "T+1": first,
+                "T+5": {"status": "pending"},
+                "T+20": {"status": "unavailable"},
+            },
+        )
+
+    results = _strategy_results(
+        [
+            item("buy", 5, 4),
+            item("buy", -1, -2),
+            item("buy", 0, None),
+            item("sell", -10, None),
+        ]
+    )
+    first = results["T+1"]
+    assert first["directional_hit_rate"] == 0.5
+    assert (
+        first["buy_net_count"],
+        first["buy_mean_net_pct"],
+        first["buy_payoff_ratio"],
+    ) == (2, 1, 2)
+    assert (
+        first["buy_mean_excess_pp"] is None and first["worst_buy_drawdown_pct"] is None
+    )
+    assert (
+        results["T+5"]["directional_hit_rate"] is None
+        and results["T+20"]["unavailable"] == 4
+    )

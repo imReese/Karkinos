@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -887,6 +887,12 @@ def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
 
     assert comparison()["plan"]["quantity"] == 400
     assert comparison()["actual"] == {"status": "no_linked_record"}
+    morning = datetime.fromisoformat("2026-09-24T09:38:00+08:00")
+    assert report.tracked_ticket_symbols(db, morning) == {"600869"}
+    assert report.tracked_ticket_symbols(db, morning - timedelta(minutes=2)) == set()
+    assert report.tracked_ticket_symbols(db, morning.replace(hour=12)) == set()
+    assert report.tracked_ticket_symbols(db, morning.replace(hour=15)) == set()
+    assert report.tracked_ticket_symbols(db, morning + timedelta(days=1)) == set()
 
     def locked(**_):
         raise sqlite3.OperationalError("database is locked")
@@ -952,3 +958,45 @@ def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
     ticket["quantity"] = 100
     seal()
     assert comparison() is None
+    assert report.tracked_ticket_symbols(db, morning) == set()
+
+
+def test_post_publication_observation_excludes_early_future_and_unhealthy_prices():
+    from types import SimpleNamespace
+
+    from server.services.decision.daily_ticket_review import add_ticket_observations
+
+    quote = {
+        "symbol": "600869",
+        "asset_type": "stock",
+        "quote_status": "live",
+        "provider_name": "fixture",
+        "provider_status": "live",
+        "price": 22,
+    }
+    db = SimpleNamespace(
+        get_latest_quote_sync=lambda *_: quote, get_automation_run_sync=lambda _: None
+    )
+    now = datetime.fromisoformat("2026-09-24T10:00:00+08:00")
+
+    def mark(at):
+        quote["quote_timestamp"] = at
+        ticket = {
+            "report_authoritative": True,
+            "symbol": "600869",
+            "account_review": {"plan": {"limit_price": "20"}},
+        }
+        daily = {
+            "attempts": [_attempt()],
+            "status": "formal_candidate",
+            "report_date": "2026-09-24",
+            "candidates": [ticket],
+        }
+        add_ticket_observations(db, daily, now)
+        return ticket["last_observation"]
+
+    assert mark("2026-09-24T09:36:59+08:00") is None
+    assert mark("2026-09-24T10:00:01+08:00") is None
+    assert mark("2026-09-24T01:38:00+00:00")["change_from_limit_pct"] == 10
+    quote["quote_status"] = "stale"
+    assert mark("2026-09-24T09:59:59+08:00") is None

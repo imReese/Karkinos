@@ -109,6 +109,26 @@ def create_router() -> APIRouter:
         except Exception as exc:
             _raise_decision_quality_http_error(exc)
 
+    @router.get("/recommendation-scorecard")
+    async def get_recommendation_scorecard() -> dict[str, Any]:
+        from server.dependencies import get_app_state
+        from server.persistence.daily_candidate_outcome_store import (
+            CandidateOutcomeStoreUnavailable,
+        )
+        from server.services.decision.recommendation_scorecard import (
+            recommendation_scorecard,
+        )
+
+        state = get_app_state()
+        try:
+            return await asyncio.to_thread(
+                recommendation_scorecard, state.db, state.config
+            )
+        except (LookupError, ValueError, CandidateOutcomeStoreUnavailable) as exc:
+            raise HTTPException(
+                status_code=503, detail="recommendation_scorecard_unavailable"
+            ) from exc
+
     @router.get("/daily-reports")
     async def list_daily_reports(
         limit: int = 20, offset: int = 0, summary_only: bool = False
@@ -144,6 +164,7 @@ def create_router() -> APIRouter:
         from server.services.decision.daily_decision_report import (
             get_daily_decision_report,
         )
+        from server.services.decision.daily_ticket_review import add_ticket_observations
         from server.services.strategy_scan.daily_candidate_outcomes import (
             evaluate_daily_candidate_outcomes,
         )
@@ -164,6 +185,9 @@ def create_router() -> APIRouter:
                 report,
                 config=getattr(state, "config", None),
                 compare_priority=compare_priority,
+            )
+            await asyncio.to_thread(
+                add_ticket_observations, db, report, datetime.now(timezone.utc)
             )
             return {**report, "candidate_outcomes": outcomes}
         except ValueError as exc:

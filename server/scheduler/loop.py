@@ -13,6 +13,7 @@ from core.types import AssetClass, InstrumentType, Symbol
 from domain.instrument import Instrument
 from domain.portfolio import Portfolio
 from server.contracts.quote_ingestion import QuoteIngestionCommand
+from server.services.decision.daily_decision_report import tracked_ticket_symbols
 from server.services.market.quotes import (
     resolve_daily_close_evidence,
     validated_previous_close_date,
@@ -242,6 +243,11 @@ class SchedulerLoop:
             self._restore_quotes()
             self._restore_portfolio()
             if not state.watchlist:
+                if (
+                    dependencies.is_market_open()
+                    and not state.scheduler_activation_guarded()
+                ):
+                    self._poll_tickets(feed)
                 state.mark_scheduler_initialized()
                 logger.warning("No watchlist configured; scheduler initialized idle")
                 self._close_feed(feed)
@@ -469,8 +475,26 @@ class SchedulerLoop:
             runtime.fallback_source,
         )
         self._poll_and_process(runtime)
+        self._poll_tickets(runtime.feed)
         state.mark_scheduler_iteration_completed()
         return True
+
+    def _poll_tickets(self, feed: SchedulerFeed) -> None:
+        """Persist off-watchlist observations without feeding the live strategy."""
+        try:
+            symbols = tracked_ticket_symbols(
+                self._dependencies.database, self._dependencies.now()
+            )
+            symbols.difference_update(
+                str(symbol) for symbol, _ in self._state.watchlist
+            )
+            if symbols:
+                batch = [
+                    (Symbol(symbol), AssetClass.STOCK) for symbol in sorted(symbols)
+                ]
+                self._poll_batch(feed, batch, observation_only=True)
+        except Exception:
+            logger.exception("Daily ticket quote tracking unavailable")
 
     def _poll_and_process(self, runtime: SchedulerRuntime) -> None:
         state = self._state
@@ -488,7 +512,7 @@ class SchedulerLoop:
 
         events: list[MarketEvent] = []
         for batch in batches.values():
-            events.extend(self._poll_batch(runtime, batch))
+            events.extend(self._poll_batch(runtime.feed, batch))
         # Publication is independent. Strategy inputs still require the entire
         # current watchlist, including all holdings, to be eligible.
         if not events or not is_complete_quote_batch(state.watchlist, events):
@@ -509,14 +533,18 @@ class SchedulerLoop:
         event_bus.drain()
 
     def _poll_batch(
-        self, runtime: SchedulerRuntime, watchlist: list[tuple[Symbol, AssetClass]]
+        self,
+        feed: SchedulerFeed,
+        watchlist: list[tuple[Symbol, AssetClass]],
+        *,
+        observation_only: bool = False,
     ) -> list[MarketEvent]:
         dependencies = self._dependencies
         quote_fetch_run_id = None
         staged_quotes: list[StagedSchedulerQuote] = []
         try:
             events, quote_fetch_run_id = dependencies.poll_watchlist_quotes(
-                runtime.feed, watchlist
+                feed, watchlist
             )
             events = [self._bind_market_event_identity(event) for event in events]
             requested = set(watchlist)
@@ -525,8 +553,10 @@ class SchedulerLoop:
                 raise ValueError("scheduler quote batch identity mismatch")
             capture_time = dependencies.now()
             for market_event in events:
+                if market_event.asset_class is None:
+                    raise ValueError("scheduler quote lacks an asset class")
                 snapshot = (
-                    runtime.feed.get_last_snapshot(
+                    feed.get_last_snapshot(
                         market_event.symbol,
                         market_event.asset_class,
                     )
@@ -551,7 +581,7 @@ class SchedulerLoop:
             logger.exception("Scheduler quote batch rejected")
             return []
 
-        if not completed:
+        if not completed or observation_only:
             return []
         self._publish_runtime_batch(staged_quotes)
         if not all(quote.strategy_eligible for quote in staged_quotes):
@@ -663,6 +693,10 @@ class SchedulerLoop:
         previous_close_date = validated_previous_close_date(
             reported_previous_close_date, quote_timestamp=evidence.quote_timestamp
         )
+        if market_event.instrument_type is None:
+            raise RuntimeError(
+                f"scheduler quote instrument type is unresolved: {market_event.symbol}"
+            )
         daily_close_price, daily_close_date, daily_close_source = (
             resolve_daily_close_evidence(
                 asset_type=market_event.instrument_type.value,
@@ -690,10 +724,6 @@ class SchedulerLoop:
                         "not_strictly_before_quote_trade_date"
                     ),
                 }
-            )
-        if market_event.instrument_type is None:
-            raise RuntimeError(
-                f"scheduler quote instrument type is unresolved: {market_event.symbol}"
             )
         return QuoteIngestionCommand(
             symbol=str(market_event.symbol),

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -40,6 +41,7 @@ def evaluate_daily_candidate_outcomes(
     as_of: date | None = None,
     config: Any = None,
     compare_priority: bool = False,
+    receipt_reader: CandidateOutcomeReceiptReader | None = None,
 ) -> dict[str, Any]:
     """Evaluate one report's frozen candidates without writing or fetching data."""
     report_date = _date(report.get("report_date"))
@@ -84,7 +86,13 @@ def evaluate_daily_candidate_outcomes(
         ]
     else:
         try:
-            with read_candidate_outcome_receipts(market_path) as receipts:
+            # A multi-day review can verify overlapping sessions once inside
+            # the same read transaction. Never share a reader across requests.
+            with (
+                nullcontext(receipt_reader)
+                if receipt_reader is not None
+                else read_candidate_outcome_receipts(market_path)
+            ) as receipts:
                 snapshot_replays: dict[str, bool] = {}
                 quotes = {
                     key: read_frozen_stock_quotes(
@@ -146,16 +154,20 @@ def evaluate_daily_candidate_outcomes(
         for row in evaluated
         if row["kind"] == "formal_signal" and row["report_authoritative"]
     ]
-    differences = [row.get("limit_close_difference") for row in formal]
+    differences = [
+        Decimal(row["limit_close_difference"])
+        for row in formal
+        if row.get("limit_close_difference") is not None
+    ]
     total = None
     if (
         formal
         and len(formal) == report.get("authoritative_candidate_count")
         and len({row["source_ref"] for row in formal}) == len(formal)
         and len({row["symbol"] for row in formal}) == len(formal)
-        and None not in differences
+        and len(differences) == len(formal)
     ):
-        total = str(sum(Decimal(value) for value in differences))
+        total = str(sum(differences, Decimal(0)))
     return {
         "schema_version": "karkinos.decision.candidate_outcomes.v1",
         "report_date": report_date.isoformat(),
@@ -166,7 +178,7 @@ def evaluate_daily_candidate_outcomes(
         "limit_close_difference": total,
         **({"ranking_review": comparison} if compare_priority else {}),
         "observed_horizon_count": observed,
-        "formal_authoritative_directional_hits": _formal_directional_hits(evaluated),
+        "formal_authoritative_directional_hits": formal_directional_hits(evaluated),
         "research_preview_buy_candidate_directional_hits": (
             _research_preview_buy_candidate_directional_hits(items, evaluated, previews)
         ),
@@ -228,11 +240,9 @@ def _evaluate_item(
 
     future_sessions = [day for day in calendar["sessions"] if day > decision_day]
     entry_date = future_sessions[0] if future_sessions else None
-    if entry_date is None:
-        return _unavailable_item(item, "next_verified_session_unavailable")
     entry, entry_reason = (
         receipts.bar(entry_date, symbol=symbol, provider=anchor["provider"])
-        if entry_date <= as_of
+        if entry_date is not None and entry_date <= as_of
         else (None, "entry_session_not_reached")
     )
     horizons: dict[str, dict[str, Any]] = {}
@@ -249,7 +259,7 @@ def _evaluate_item(
                 "session_date": target_date.isoformat(),
             }
             continue
-        if entry_reason is not None or entry is None:
+        if entry_reason is not None or entry is None or entry_date is None:
             horizons[key] = _horizon_unavailable(
                 entry_reason or "entry_bar_unavailable"
             )
@@ -325,7 +335,6 @@ def _add_price_review(
     """Review actual frozen marks and later daily bars on separate clocks."""
     provider = result["anchor"]["provider"]
     symbol = result["symbol"]
-    entry = sessions[0]
     close, reason = receipts.bar(day, symbol=symbol, provider=provider)
     decision_close = _positive_decimal(close["close"]) if close else None
     if quote:
@@ -356,6 +365,9 @@ def _add_price_review(
                 )
         result["decision_quote"] = marked
 
+    if not sessions:
+        return
+    entry = sessions[0]
     for n in _HORIZONS:
         horizon = result["horizons"][f"T+{n}"]
         if horizon["status"] != "observed":
@@ -561,7 +573,7 @@ def _verified_sessions(db: Any, start: date, end: date) -> dict[str, Any]:
         reader = getattr(db, "get_market_calendar_snapshot_sync", None)
         row = reader(exchange="SSE", year=year) if callable(reader) else None
         validation = validate_verified_market_calendar(row)
-        if not validation.verified:
+        if row is None or not validation.verified:
             return {
                 "sessions": [],
                 "refs": refs,
@@ -603,7 +615,7 @@ def _horizon_unavailable(reason: str) -> dict[str, Any]:
     return {"status": "unavailable", "reason_code": reason}
 
 
-def _formal_directional_hits(items: list[dict[str, Any]]) -> dict[str, Any]:
+def formal_directional_hits(items: list[dict[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for n in _HORIZONS:
         key = f"T+{n}"
@@ -689,4 +701,4 @@ def _positive_decimal(value: Any) -> Decimal | None:
     return result if result.is_finite() and result > 0 else None
 
 
-__all__ = ["evaluate_daily_candidate_outcomes"]
+__all__ = ["evaluate_daily_candidate_outcomes", "formal_directional_hits"]

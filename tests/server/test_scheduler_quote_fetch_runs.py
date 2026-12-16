@@ -254,6 +254,7 @@ def _run_scheduler_once(
     data_source: str = "akshare",
     watchlist: list[tuple[Symbol, AssetClass]] | None = None,
     events: list[MarketEvent] | None = None,
+    expected_ticket_batch: list[tuple[Symbol, AssetClass]] | None = None,
     snapshots: dict[tuple[str, AssetClass], dict] | None = None,
     poll_error: Exception | None = None,
     strategy_factory=None,
@@ -310,7 +311,8 @@ def _run_scheduler_once(
             self.prefer_fallback_asset_classes = prefer_fallback_asset_classes
 
         def poll_all(self, current_watchlist):
-            assert set(current_watchlist) <= set(watchlist)
+            if current_watchlist != expected_ticket_batch:
+                assert set(current_watchlist) <= set(watchlist)
             if poll_error is not None:
                 raise poll_error
             return [
@@ -367,6 +369,36 @@ def _run_scheduler_once(
     if observe_scheduler is not None:
         observe_scheduler(scheduler)
     return db
+
+
+def test_ticket_quotes_are_persisted_separately_from_watchlist_strategy(
+    monkeypatch, tmp_path
+):
+    from server.scheduler import loop
+
+    strategy = FakeStrategy()
+    observed = {}
+    watched = Symbol("600519")
+    extra = Symbol("600869")
+    monkeypatch.setattr(
+        loop, "tracked_ticket_symbols", lambda db, now: {watched, extra}
+    )
+    db = _run_scheduler_once(
+        monkeypatch,
+        tmp_path,
+        events=[_market_event(watched), _market_event(extra)],
+        strategy_factory=lambda _: strategy,
+        expected_ticket_batch=[(extra, AssetClass.STOCK)],
+        observe_scheduler=lambda scheduler: observed.update(scheduler.latest_quotes),
+    )
+    assert [event.symbol for event in strategy.market_events] == [watched]
+    assert strategy.initialized_symbols == [watched]
+    assert set(observed) == {watched}
+    assert db.list_watchlist_assets_sync() == []
+    quotes = db.get_latest_quotes_sync()
+    assert {q["symbol"] for q in quotes} == {watched, extra}
+    assert len({q["fetch_run_id"] for q in quotes}) == 2
+    assert len(db.list_quote_fetch_runs()) == 2
 
 
 def test_scheduler_poll_success_records_quote_fetch_run(monkeypatch, tmp_path):

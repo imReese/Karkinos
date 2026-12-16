@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any, Callable, Protocol
+from typing import Any, Protocol
 
+from core.event_bus import EventBus as SchedulerEventBus
 from core.events import Event, MarketEvent
 from core.types import AssetClass, InstrumentType, Symbol
 from domain.instrument import Instrument
@@ -21,19 +22,6 @@ class SchedulerConfig(Protocol):
 
     @property
     def initial_cash(self) -> Decimal: ...
-
-
-class SchedulerEventBus(Protocol):
-    def publish(self, event: Event) -> None: ...
-
-    def subscribe(
-        self,
-        event_type: type[Event],
-        handler: Callable[[Any], None],
-        priority: int = 0,
-    ) -> None: ...
-
-    def drain(self) -> int: ...
 
 
 class SchedulerStrategyPublisher(Protocol):
