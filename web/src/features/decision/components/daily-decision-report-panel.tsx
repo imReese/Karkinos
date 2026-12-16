@@ -6,7 +6,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { apiClient } from '../../../shared/api/client';
-import { formatCurrency } from '../../../shared/format';
+import { RecommendationScorecard } from './recommendation-scorecard';
 import { formatPublicCode } from '../../../shared/public-labels';
 import { formatInstrumentDisplayLabel } from '../../../shared/instrument-display';
 import { StatusBadge } from '../../../shared/ui/workbench';
@@ -16,6 +16,9 @@ import {
   TicketComparison,
   type AccountReview,
   RankingComparison,
+  CloseReview,
+  type TicketMark,
+  type CloseSnapshot,
   OUTCOME_HORIZONS,
   outcomeReason,
   type CandidateOutcome,
@@ -25,6 +28,7 @@ import {
 const PAGE_SIZE = 20;
 const BLOCKED_PAGE_SIZE = 25;
 export type DailyReportCandidate = {
+  last_observation?: TicketMark | null;
   account_review?: AccountReview | null;
   kind: 'formal_signal';
   decision_date: string;
@@ -70,6 +74,8 @@ export type DailyReportResearchOperation = {
 };
 
 export type DailyDecisionReport = {
+  tracking_active?: boolean;
+  close_review?: CloseSnapshot;
   schema_version: 'karkinos.decision.daily_report.v1';
   report_date: string;
   status:
@@ -438,6 +444,8 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
       ),
     enabled: expandedDate !== null,
     staleTime: 15_000,
+    refetchInterval: (query) =>
+      query.state.data?.tracking_active ? 60_000 : false,
   });
   const labels = reportLabels(locale);
 
@@ -445,6 +453,7 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
     <section data-testid="daily-decision-report-panel" className="min-w-0">
       <div className="app-product-mark">{labels.title}</div>
       <p className="app-muted mt-1 text-xs leading-5">{labels.detail}</p>
+      <RecommendationScorecard locale={locale} />
       {reportsQuery.isLoading ? (
         <p role="status" className="app-muted mt-3 text-sm">
           {labels.loading}
@@ -535,28 +544,13 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                         </details>
                       </div>
                       <DecisionRunEvidence report={visible} locale={locale} />
-                      {visible.candidate_outcomes?.limit_close_difference !=
-                        null && (
-                        <div className="my-3 border-l-2 border-[var(--app-accent)] pl-3 tabular-nums">
-                          <p className="font-semibold text-[var(--app-text)]">
-                            {locale === 'zh'
-                              ? '假设全部按限价成交，收盘较原仓位'
-                              : 'All at limit vs. unchanged holdings at close'}{' '}
-                            {formatCurrency(
-                              Number(
-                                visible.candidate_outcomes
-                                  .limit_close_difference,
-                              ),
-                              { signDisplay: 'exceptZero' },
-                            )}
-                          </p>
-                          <p className="text-xs">
-                            {locale === 'zh'
-                              ? '已扣本次预计费用，仅供复盘。实际盈亏以账户账本为准。'
-                              : 'Includes estimated fees for these trades. See the ledger for actual P/L.'}
-                          </p>
-                        </div>
-                      )}
+                      <CloseReview
+                        snapshot={visible.close_review}
+                        difference={
+                          visible.candidate_outcomes?.limit_close_difference
+                        }
+                        locale={locale}
+                      />
                       {visible.candidates.length === 0 ? (
                         <p>{labels.noCandidate}</p>
                       ) : (
@@ -584,6 +578,7 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                               candidate.account_review ? (
                                 <TicketComparison
                                   review={candidate.account_review}
+                                  observation={candidate.last_observation}
                                   difference={
                                     outcomes.get(candidate.source_ref)
                                       ?.limit_close_difference

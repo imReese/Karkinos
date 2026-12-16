@@ -240,6 +240,18 @@ separate next-open observations at 1, 5 and 20 sessions. The matched reference
 averages stocks trading at both endpoints on the same feed. Close drawdown
 requires a complete path. Cost scenarios use current fees and, where no reserved
 quantity was recorded, one lot. Blocked observations never enter formal hit rates.
+During trading hours, the scheduler tracks formal tickets outside the watchlist
+in a separate batch until the close. These observations leave the watchlist and
+strategy inputs unchanged. Starting at 16:00 Shanghai time, a check each quarter
+hour saves one review when all ticket closing marks can be verified that day.
+The hypothetical difference at the original limits includes estimated ticket
+fees. Daily details show current fill links. Missing links leave execution unknown.
+
+**Strategy scorecard** covers the last 40 verified sessions. It separates
+observed tickets from pending and unavailable outcomes. The modeled buy payoff
+ratio divides the mean gain by the absolute mean loss. Overlapping ticket
+windows cannot be compounded into portfolio returns.
+
 **Compare rankings** compares liquidity with 20-session risk-adjusted momentum
 under identical book constraints. This measures hypothetical new entries against
 available cash, excluding dividends and actual fill constraints. Historical

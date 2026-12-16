@@ -288,11 +288,22 @@ test('shows observed denominator beside all formal candidates and explains legac
     ...missing,
     report_date: '2026-09-22',
     status: 'formal_candidate',
+    close_review: {
+      as_of: '2026-09-22T16:12:00+08:00',
+      limit_close_difference: '12.13',
+      execution_counts: { no_linked_record: 2 },
+    },
     candidates: [
       {
         ...missing.candidates[0],
         source_ref: 'scan:one:signal:41',
         report_authoritative: true,
+        last_observation: {
+          timestamp: '2026-09-22T10:05:00+08:00',
+          price: '22.22',
+          change_from_limit_pct: 1,
+          provider: 'fixture',
+        },
         account_review: {
           plan: {
             quantity: 400,
@@ -304,6 +315,7 @@ test('shows observed denominator beside all formal candidates and explains legac
             status: 'fills_linked',
             quantity: '300',
             average_price: '21.9',
+            commission: '5.00',
             fill_count: 2,
           },
         },
@@ -417,7 +429,12 @@ test('shows observed denominator beside all formal candidates and explains legac
 
   expect(await screen.findByText(/正式候选 2 · 已评估 1/)).toBeTruthy();
   expect(screen.getByText(/计划 · 400 股/)).toBeVisible();
-  expect(screen.getByText(/已关联成交 300 股 · 均价 .*21\.90/)).toBeVisible();
+  expect(screen.getByText(/部分成交 300 股 · 均价 .*21\.90/)).toBeVisible();
+  expect(screen.getByText(/记录佣金 .*5\.00/)).toBeVisible();
+  expect(
+    screen.getByText(/发布后观察价 .*10:05.*较原限价 \+1\.00%/),
+  ).toBeVisible();
+  expect(screen.getByText(/自动收盘复盘 .*暂无关联记录 2/)).toBeVisible();
   expect(screen.getByText(/账户 · 暂无关联记录/)).toBeVisible();
   expect(screen.queryByText(/人工确认未操作/)).not.toBeInTheDocument();
   expect(screen.queryByText(/假设全部按限价成交/)).not.toBeInTheDocument();
@@ -425,4 +442,90 @@ test('shows observed denominator beside all formal candidates and explains legac
   expect(
     screen.getAllByText(/旧版行情收据缺少价格基准证明/).length,
   ).toBeGreaterThan(0);
+});
+
+test('scorecard separates missing evidence from losses and shows paired ranking dates on demand', async () => {
+  const pending = {
+    observed_count: 0,
+    directional_hit_rate: null,
+    directional_hit_count: 0,
+    pending: 2,
+    unavailable: 0,
+    buy_net_count: 0,
+    buy_mean_net_pct: null,
+    buy_excess_count: 0,
+    buy_mean_excess_pp: null,
+    buy_payoff_ratio: null,
+    buy_drawdown_count: 0,
+    worst_buy_drawdown_pct: null,
+  };
+  const result = {
+    status: 'complete',
+    start_date: '2026-08-01',
+    as_of_date: '2026-09-24',
+    session_count: 40,
+    sessions: {
+      formal_candidate: 1,
+      completed_no_signal: 2,
+      blocked: 4,
+      failed: 3,
+      missing_run: 30,
+    },
+    ticket_count: 2,
+    execution_counts: { no_linked_record: 1, partial: 1 },
+    strategies: [
+      {
+        strategy_id: 'example',
+        tickets: 2,
+        horizons: {
+          'T+1': {
+            ...pending,
+            pending: 0,
+            observed_count: 2,
+            directional_hit_rate: 0.5,
+            directional_hit_count: 1,
+            buy_mean_net_pct: -0.38,
+            buy_net_count: 1,
+          },
+          'T+5': pending,
+          'T+20': { ...pending, pending: 0, unavailable: 2 },
+        },
+      },
+    ],
+    ranking: {
+      'T+5': { paired_days: 1, mean_delta_pp: 0.42 },
+      'T+20': { paired_days: 0, mean_delta_pp: null },
+    },
+  };
+  const scoreUrl = '/api/decision/recommendation-scorecard';
+  const fetchMock = vi.fn(
+    async (url: RequestInfo | URL) =>
+      new Response(
+        JSON.stringify(
+          String(url) === scoreUrl
+            ? result
+            : { status: 'complete', reports: [missing] },
+        ),
+      ),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <DailyDecisionReportPanel locale="zh" />
+    </QueryClientProvider>,
+  );
+  await screen.findByText('2026-09-23');
+  expect(fetchMock).not.toHaveBeenCalledWith(scoreUrl, expect.anything());
+  fireEvent.click(screen.getByRole('button', { name: /策略成绩单/ }));
+  expect(
+    await screen.findByText(
+      /正式候选日 1 · 无信号 2 · 阻断 4 · 失败 3 · 无记录 30/,
+    ),
+  ).toBeVisible();
+  expect(screen.getByText(/暂无关联记录 1 · 部分成交 1/)).toBeVisible();
+  expect(screen.getByText('1 / 2 · 50.0%')).toBeVisible();
+  expect(screen.getByText('-0.38% (1)')).toBeVisible();
+  expect(screen.getByText(/T\+5 · 1 个配对日 · \+0.42 个百分点/)).toBeVisible();
+  expect(screen.getByText(/T\+20 · 0 个配对日 · 暂无到期配对/)).toBeVisible();
+  expect(screen.queryByText('0.00%')).not.toBeInTheDocument();
 });

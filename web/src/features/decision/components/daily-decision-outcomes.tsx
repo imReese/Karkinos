@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { apiClient } from '../../../shared/api/client';
-import { formatCurrency } from '../../../shared/format';
+import { formatCurrency, formatTimestamp } from '../../../shared/format';
 import { formatPublicCode } from '../../../shared/public-labels';
 
 export const OUTCOME_HORIZONS = ['T+1', 'T+5', 'T+20'] as const;
@@ -61,6 +61,7 @@ export type AccountReview = {
         quantity: string;
         average_price: string;
         fill_count: number;
+        commission?: string | null;
       }
     | {
         status:
@@ -72,11 +73,101 @@ export type AccountReview = {
       };
 };
 
+const executionLabels: Record<string, [string, string]> = {
+  filled: ['全部成交', 'Filled'],
+  partial: ['部分成交', 'Partial'],
+  over_plan: ['超计划成交', 'Over plan'],
+  order_recorded_no_fill: ['有订单未关联成交', 'Orders without linked fills'],
+  confirmed_not_executed: ['确认未操作', 'Confirmed skipped'],
+  no_linked_record: ['暂无关联记录', 'No linked records'],
+  review_changed: ['证据变化', 'Review changed'],
+  unavailable: ['待核验', 'Unverified'],
+};
+
+export function executionSummary(
+  counts: Record<string, number>,
+  locale: 'zh' | 'en',
+) {
+  return Object.entries(counts)
+    .map(
+      ([key, n]) =>
+        (executionLabels[key] ?? executionLabels.unavailable)[
+          locale === 'zh' ? 0 : 1
+        ] +
+        ' ' +
+        n,
+    )
+    .join(' · ');
+}
+
+export type CloseSnapshot = {
+  as_of: string;
+  limit_close_difference: string;
+  execution_counts: Record<string, number>;
+};
+export type TicketMark = {
+  price: string;
+  timestamp: string;
+  change_from_limit_pct: number;
+  provider: string;
+};
+
+export function CloseReview({
+  snapshot,
+  difference,
+  locale,
+}: {
+  snapshot?: CloseSnapshot;
+  difference?: string | null;
+  locale: 'zh' | 'en';
+}) {
+  const zh = locale === 'zh';
+  return (
+    <>
+      {snapshot && (
+        <p className="app-muted text-xs tabular-nums">
+          {zh ? '自动收盘复盘' : 'Automatic close review'} ·{' '}
+          {formatTimestamp(snapshot.as_of)} ·{' '}
+          {executionSummary(snapshot.execution_counts, locale)}
+          {snapshot.limit_close_difference !== difference && (
+            <>
+              {' '}
+              · {zh
+                ? '当时的假设差额'
+                : 'Hypothetical difference at capture'}{' '}
+              {formatCurrency(Number(snapshot.limit_close_difference), {
+                signDisplay: 'exceptZero',
+              })}
+            </>
+          )}
+        </p>
+      )}
+      {difference != null && (
+        <div className="my-3 border-l-2 border-[var(--app-accent)] pl-3 tabular-nums">
+          <p className="font-semibold text-[var(--app-text)]">
+            {zh
+              ? '假设全部按限价成交，收盘较原仓位'
+              : 'All at limit vs. unchanged holdings at close'}{' '}
+            {formatCurrency(Number(difference), { signDisplay: 'exceptZero' })}
+          </p>
+          <p className="text-xs">
+            {zh
+              ? '已扣本次预计费用，仅供复盘。实际盈亏以账户账本为准。'
+              : 'Includes estimated fees for these trades. See the ledger for actual P/L.'}
+          </p>
+        </div>
+      )}
+    </>
+  );
+}
+
 export function TicketComparison({
+  observation,
   review,
   difference,
   locale,
 }: {
+  observation?: TicketMark | null;
   review: AccountReview;
   difference?: string | null;
   locale: 'zh' | 'en';
@@ -109,16 +200,52 @@ export function TicketComparison({
         {zh ? '账户' : 'Account'} ·{' '}
         {actual.status === 'fills_linked' ? (
           <span>
-            {zh ? '已关联成交' : 'Linked fills'} {Number(actual.quantity)}{' '}
-            {zh ? '股' : 'shares'} · {zh ? '均价' : 'Avg.'}{' '}
+            {Number(actual.quantity) < plan.quantity
+              ? zh
+                ? '部分成交'
+                : 'Partially filled'
+              : Number(actual.quantity) > plan.quantity
+                ? zh
+                  ? '成交超出计划'
+                  : 'Filled above plan'
+                : zh
+                  ? '已关联成交'
+                  : 'Linked fills'}{' '}
+            {Number(actual.quantity)} {zh ? '股' : 'shares'} ·{' '}
+            {zh ? '均价' : 'Avg.'}{' '}
             {formatCurrency(Number(actual.average_price), {
               maximumFractionDigits: 4,
             })}
+            {actual.commission != null && (
+              <>
+                {' '}
+                · {zh ? '记录佣金' : 'Recorded commission'}{' '}
+                {formatCurrency(Number(actual.commission))}
+              </>
+            )}
           </span>
         ) : (
           labels[actual.status]
         )}
       </div>
+      {observation !== undefined && (
+        <p className="app-muted text-xs">
+          {observation ? (
+            <>
+              {zh ? '发布后观察价' : 'Post-publication mark'} ·{' '}
+              {formatTimestamp(observation.timestamp)} ·{' '}
+              {formatCurrency(Number(observation.price))} ·{' '}
+              {zh ? '较原限价' : 'vs. original limit'}{' '}
+              {displayReturn(observation.change_from_limit_pct)} ·{' '}
+              {observation.provider}
+            </>
+          ) : zh ? (
+            '暂无发布后可核验报价'
+          ) : (
+            'No verified post-publication quote'
+          )}
+        </p>
+      )}
       <div className="flex flex-wrap justify-between gap-x-3 text-xs">
         <span>
           {zh ? '预计费用' : 'Est. fees'}{' '}
@@ -204,7 +331,7 @@ export function outcomeReason(code: string | undefined, locale: 'zh' | 'en') {
   return formatPublicCode(code ?? 'candidate_outcome_unavailable', locale);
 }
 
-function displayReturn(value: number | undefined | null, suffix = '%') {
+export function displayReturn(value: number | undefined | null, suffix = '%') {
   if (value == null || !Number.isFinite(value)) return '—';
   return (value > 0 ? '+' : '') + value.toFixed(2) + suffix;
 }
