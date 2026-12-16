@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
@@ -886,6 +887,13 @@ def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
 
     assert comparison()["plan"]["quantity"] == 400
     assert comparison()["actual"] == {"status": "no_linked_record"}
+
+    def locked(**_):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "list_fills_sync", locked)
+        assert comparison()["actual"] == {"status": "unavailable"}
     linked = dict(timestamp=signal["timestamp"], symbol=signal["symbol"], side="buy")
 
     def order(key, mode, source):

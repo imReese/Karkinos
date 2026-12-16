@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import sqlite3
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from server.contracts.financial_values import decimal_from_mapping
 from server.persistence.database_identity import optional_database_path
-from server.persistence.decision_outcome_reviews import DecisionOutcomeReviewStore
+from server.persistence.decision_outcome_reviews import (
+    DecisionOutcomeReviewStore,
+    DecisionReviewDatabaseError,
+)
 from server.services.decision.daily_decision_evidence_identity import (
     manual_ticket_candidate_fingerprint,
 )
@@ -64,7 +66,13 @@ def account_execution_review(
     }
     try:
         actual = _account_facts(db, candidate)
-    except (LookupError, ValueError, TypeError, InvalidOperation, sqlite3.Error):
+    except (
+        LookupError,
+        ValueError,
+        TypeError,
+        InvalidOperation,
+        DecisionReviewDatabaseError,
+    ):
         # Missing or conflicting account records never imply a missed trade.
         actual = {"status": "unavailable"}
     return {"plan": plan, "actual": actual}

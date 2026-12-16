@@ -20,6 +20,9 @@ from server.contracts.idempotency import IdempotencyConflict
 from server.persistence.connection import connect_sqlite
 from server.persistence.event_log import insert_event_sync
 
+# Public read boundary for the journal, fills and review audit store.
+DecisionReviewDatabaseError = sqlite3.DatabaseError
+
 
 class DecisionOutcomeReviewStore:
     """Transactional review records plus a tamper-evident event chain."""
