@@ -50,6 +50,7 @@ BSE_DAILY_DESCRIPTOR = MarketDataProviderDescriptor(
     supported_stock_prefixes=("920",),
 )
 _FORMAT = "bse.companyEcharts.original_jsonp"
+_ENDPOINT = "bse_official.dayKline"
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
@@ -57,9 +58,9 @@ def _close(day: date) -> datetime:
     return datetime.combine(day, time(15), _SHANGHAI).astimezone(timezone.utc)
 
 
-def _read_http(request):
+def _read_http(session, request, *, initial):
     with provider_network_env():
-        response = requests.get(
+        response = session.get(
             request["url"],
             params=request["params"],
             headers=request["headers"],
@@ -67,6 +68,15 @@ def _read_http(request):
             allow_redirects=False,
         )
         response.raise_for_status()
+        # The exchange can set a session cookie and redirect to the exact
+        # same URL. Never follow a server-supplied destination.
+        if (
+            initial
+            and response.status_code == 302
+            and response.cookies
+            and response.headers.get("Location") == response.url
+        ):
+            return None
         if response.status_code != 200:
             raise DailyBarProviderUnavailableError("bse_history_http_unavailable")
         return response.content.decode("utf-8")
@@ -93,9 +103,18 @@ def _observations(call, symbol, start, end):
 class BseDailyBarProvider:
     descriptor = BSE_DAILY_DESCRIPTOR
 
-    def __init__(self, *, fetch=_read_http, clock=None):
+    def __init__(self, *, fetch=None, clock=None):
         self._fetch = fetch
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def _request(self, session, params):
+        if self._fetch is not None:
+            return provider_call(_ENDPOINT, self._fetch, params)
+        body = provider_call(_ENDPOINT, _read_http, session, params, initial=True)
+        if body is None:
+            # Admission and lease checks apply to each HTTP request.
+            return provider_call(_ENDPOINT, _read_http, session, params, initial=False)
+        return body
 
     def fetch_daily_bars(self, request: DailyBarRequest) -> ProviderDailyBarBatch:
         now = self._clock()
@@ -105,6 +124,10 @@ class BseDailyBarProvider:
             if not self.descriptor.supports_daily_bar_instrument(key):
                 raise ValueError("bse_daily_instrument_unsupported")
             request_for("bse_official", key.symbol)
+        with requests.Session() as session:
+            return self._fetch_batch(request, now, session)
+
+    def _fetch_batch(self, request, now, session):
         progress = BatchProgress(self.descriptor, now)
         calls, bars = {}, []
         for key in request.instruments:
@@ -114,7 +137,7 @@ class BseDailyBarProvider:
             if call is None:
                 params = request_for("bse_official", symbol)
                 try:
-                    body = provider_call("bse_official.dayKline", self._fetch, params)
+                    body = self._request(session, params)
                 except (OSError, ProviderRequestDeferred) as exc:
                     raise DailyBarProviderUnavailableError(
                         "bse_daily_fetch_failed"

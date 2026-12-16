@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+import requests
 
 from core.types import InstrumentKey, InstrumentType
 from data.dataset.reader import read_daily_bar_dataset
@@ -206,6 +207,93 @@ def test_exchange_provider_preflights_entire_batch_and_rejects_active_day():
             )
     with pytest.raises(ValueError, match="session_not_closed"):
         provider.fetch_daily_bars(DailyBarRequest((KEY,), DAYS[0], date(2026, 9, 21)))
+
+
+def _exchange_http(monkeypatch, *, location=None, repeat=False, cookie=True):
+    calls = []
+
+    def get(session, url, *, params, headers, timeout, allow_redirects):
+        assert allow_redirects is False
+        address = requests.Request("GET", url, params=params).prepare().url
+        calls.append((session, address))
+        response = requests.Response()
+        response.url = address
+        if len(calls) == 1 or repeat:
+            response.status_code = 302
+            response.headers["Location"] = location or address
+            if cookie:
+                response.cookies.set("session", "private-session-value")
+        else:
+            response.status_code = 200
+            response._content = _body().encode()
+        return response
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    return calls
+
+
+def test_exchange_session_start_is_metered_once_and_reused_only_within_batch(
+    monkeypatch,
+):
+    calls = _exchange_http(monkeypatch)
+    admitted = []
+
+    def budget(endpoint, call):
+        admitted.append(endpoint)
+        return call()
+
+    keys = (KEY, InstrumentKey("920002", InstrumentType.STOCK))
+    provider = BseDailyBarProvider(clock=lambda: NOW)
+    with bind_provider_requests(budget):
+        batch = provider.fetch_daily_bars(DailyBarRequest(keys, *DAYS))
+    assert admitted == ["bse_official.dayKline"] * 3
+    assert len(calls) == 3 and calls[0] == calls[1]
+    assert calls[2][0] is calls[0][0] and calls[2][1] != calls[0][1]
+    assert len(batch.rows) == 4
+    assert b"private-session-value" not in batch.raw_payload
+    provider.fetch_daily_bars(DailyBarRequest((KEY,), *DAYS))
+    assert calls[3][0] is not calls[0][0]
+
+
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ({"location": "https://example.org/"}, 1),
+        ({"location": "https://www.bse.cn/other"}, 1),
+        ({"cookie": False}, 1),
+        ({"repeat": True}, 2),
+    ],
+)
+def test_exchange_rejects_other_destinations_and_redirect_loops(
+    monkeypatch, options, expected
+):
+    calls = _exchange_http(monkeypatch, **options)
+    with pytest.raises(DailyBarProviderUnavailableError, match="http_unavailable"):
+        BseDailyBarProvider(clock=lambda: NOW).fetch_daily_bars(
+            DailyBarRequest((KEY,), *DAYS)
+        )
+    assert len(calls) == expected
+
+
+def test_exchange_deferral_between_session_start_and_data_prevents_second_get(
+    monkeypatch,
+):
+    calls = _exchange_http(monkeypatch)
+
+    def budget(endpoint, call):
+        if calls:
+            raise ProviderRequestDeferred(endpoint, "sdk_minute_limit", NOW)
+        return call()
+
+    with (
+        bind_provider_requests(budget),
+        pytest.raises(DailyBarProviderUnavailableError) as failure,
+    ):
+        BseDailyBarProvider(clock=lambda: NOW).fetch_daily_bars(
+            DailyBarRequest((KEY,), *DAYS)
+        )
+    assert isinstance(failure.value.__cause__, ProviderRequestDeferred)
+    assert len(calls) == 1
 
 
 def test_transport_groups_keep_all_original_members_and_do_not_mix_bse():
