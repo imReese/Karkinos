@@ -21,6 +21,10 @@ from server.contracts.ai_shadow_research_qualification import (
     manual_qualification_source_id,
     qualification_source_binding,
 )
+from server.contracts.daily_strategy_artifacts import (
+    PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
+    PROMOTED_STRATEGY_UNIVERSE_SCAN_SCHEMA_VERSION,
+)
 from server.contracts.recommendation_publication import publication_source_blocker
 from server.services.account.valuation import (
     portfolio_stock_valuation_from_snapshot,
@@ -73,10 +77,6 @@ from server.services.strategy_scan.universe.validation import (
     portfolio_stock_symbols,
 )
 
-PROMOTED_STRATEGY_UNIVERSE_SCAN_SCHEMA_VERSION = (
-    "karkinos.promoted_strategy_universe_scan.v1"
-)
-PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE = "promoted_strategy_universe_scan"
 StrategyGateResolver = Callable[..., tuple[dict[str, Any], list[str]]]
 StrategyLoader = Callable[..., dict[str, Any]]
 SafetyGateReader = Callable[[], Mapping[str, Any]]

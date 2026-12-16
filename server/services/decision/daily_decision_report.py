@@ -9,6 +9,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from server.contracts.content_identity import content_fingerprint
+from server.contracts.daily_strategy_artifacts import (
+    PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
+)
 from server.persistence.database_identity import optional_database_path
 from server.services.ai_shadow.ai_shadow_research_daily_artifacts import (
     DailyStrategyArtifactStore,
@@ -35,9 +38,6 @@ from server.services.decision.daily_execution_review import (
 )
 from server.services.market.calendar import validate_verified_market_calendar
 from server.services.market.hours import get_shanghai_now, is_cn_trading_session
-from server.services.strategy_scan.promoted_strategy_universe_scan import (
-    PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
-)
 
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _RUN_TYPES = (

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE = "promoted_strategy_universe_scan"
+PROMOTED_STRATEGY_UNIVERSE_SCAN_SCHEMA_VERSION = (
+    "karkinos.promoted_strategy_universe_scan.v1"
+)
 DAILY_STRATEGY_SELECTION_SCHEMA = "karkinos.ai.daily_strategy_selection.v1"
 DAILY_STRATEGY_BACKUP_SCHEMA = "karkinos.ai.daily_strategy_backup.v1"
 DAILY_STRATEGY_BACKUP_RECEIPT_SCHEMA = "karkinos.ai.daily_strategy_backup_receipt.v1"

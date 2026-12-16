@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING, Any, Callable
 from zoneinfo import ZoneInfo
 
 from server.contracts.content_identity import content_fingerprint
+from server.contracts.daily_strategy_artifacts import (
+    PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
+    PROMOTED_STRATEGY_UNIVERSE_SCAN_SCHEMA_VERSION,
+)
 
 if TYPE_CHECKING:
     from data.dataset.reader import DailyBarDatasetReadResult
@@ -20,10 +24,6 @@ if TYPE_CHECKING:
 ACCOUNT_ACTION_RECOMMENDATION_SCHEMA_VERSION = (
     "karkinos.decision.account_action_recommendation.v1"
 )
-PROMOTED_STRATEGY_UNIVERSE_SCAN_SCHEMA_VERSION = (
-    "karkinos.promoted_strategy_universe_scan.v1"
-)
-PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE = "promoted_strategy_universe_scan"
 
 _SCAN_INPUT_KEYS = (
     "schema_version",
