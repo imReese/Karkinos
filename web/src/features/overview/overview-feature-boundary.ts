@@ -3,6 +3,7 @@ export {
   MorningTicketReview,
   NotificationChannel,
   currentTicket,
+  publishedTicket,
   quoteTime,
 } from '../decision/components/ticket-review';
 export {
@@ -33,11 +34,12 @@ export {
 export {
   useDailyTradingPlanQuery,
   useResearchSimulationPreviewQuery,
-  useTodayDecisionQuery,
+  usePublishedTicketsQuery,
 } from '../decision/api';
 export type {
   DailyTradingPlanResponse,
   DecisionResponse,
+  PublishedTicketSummary,
   ResearchSimulationPreview,
 } from '../decision/api';
 export {

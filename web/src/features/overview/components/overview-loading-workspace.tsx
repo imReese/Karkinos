@@ -1,5 +1,45 @@
 import type { AppCopy } from '../../../shared/i18n/context';
+import { formatDate } from '../../../shared/format';
+import { usePreferences } from '../../../shared/preferences/context';
 import { EvidenceState } from '../../../shared/ui/workbench';
+import {
+  MorningTicketReview,
+  NotificationChannel,
+  type PublishedTicketSummary,
+} from '../overview-feature-boundary';
+
+export function PendingTicketReview({
+  ticket,
+  channel,
+}: {
+  ticket: NonNullable<PublishedTicketSummary['ticket_review']>;
+  channel: PublishedTicketSummary['notification'];
+}) {
+  const { locale } = usePreferences();
+  return (
+    <section
+      className="mx-auto max-w-xl py-4"
+      data-testid="overview-published-tickets"
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+        <h2 className="font-semibold">
+          {locale === 'zh' ? '早盘记录 · 只读' : 'Morning review · Read only'}
+        </h2>
+        <span className="app-muted tabular-nums">{formatDate(ticket.day)}</span>
+      </div>
+      <p
+        role="status"
+        className="mt-1 text-xs text-[var(--app-text-secondary)]"
+      >
+        {locale === 'zh'
+          ? '当前账户与行情尚未核验，暂不可人工复核。'
+          : 'Current account and quote checks are pending. Manual review is unavailable.'}
+      </p>
+      <MorningTicketReview ticket={ticket} locale={locale} />
+      <NotificationChannel channel={channel} locale={locale} />
+    </section>
+  );
+}
 
 export function OverviewLoadingWorkspace({ copy }: { copy: AppCopy }) {
   return (

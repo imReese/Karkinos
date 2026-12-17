@@ -9,6 +9,7 @@ import type {
   AccountStateResponse,
   DailyTradingPlanResponse,
   DecisionResponse,
+  PublishedTicketSummary,
 } from '../overview-feature-boundary';
 import { OverviewPage } from './overview-page';
 
@@ -247,7 +248,13 @@ function installFetch(
       return curveFailure
         ? new Response('unavailable', { status: 503 })
         : Response.json(curve);
-    if (url.includes('/api/decision/today')) return Response.json(decision);
+    if (url.includes('/api/decision/ticket-review'))
+      return Response.json({
+        decision_date: decision.decision_date,
+        generation: decision.generation,
+        read_only: true,
+        authorizes_execution: false,
+      });
     if (url.includes('/api/decision/trading-plan'))
       return Response.json(tradingPlan);
     if (url.includes('/api/portfolio/explainability'))
@@ -353,7 +360,7 @@ test('reads one coherent account projection and a separate canonical history', a
     [
       '/api/portfolio/state',
       '/api/portfolio/equity-curve/series?range=all',
-      '/api/decision/today',
+      '/api/decision/ticket-review',
       '/api/decision/trading-plan',
     ].sort(),
   );
@@ -446,11 +453,12 @@ test.each(['zh', 'en'] as const)(
     expect(
       within(recommendation).queryByTestId('overview-recommendation-evidence'),
     ).not.toBeInTheDocument();
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
     expect(fetch.mock.calls.map(([url]) => String(url)).sort()).toEqual(
       [
         '/api/portfolio/state',
         '/api/portfolio/equity-curve/series?range=all',
+        '/api/decision/ticket-review',
         '/api/decision/trading-plan',
       ].sort(),
     );
@@ -509,7 +517,7 @@ test('does not surface cached trading actions or stale quote warnings during a v
   ];
   await act(async () => {
     client.setQueryData(['decision', 'trading-plan'], plan);
-    client.setQueryData(['decision', 'today'], decisionFixture());
+    client.setQueryData(['decision', 'ticket-review'], decisionFixture());
   });
 
   const recommendation = screen.getByTestId('overview-strategy-recommendation');
@@ -554,7 +562,7 @@ test('resumes reading recommendations when the verified session changes to a tra
   const fetch = installFetch(state);
   const { client } = renderPage('zh');
   await screen.findByTestId('overview-recommendation-market-closed');
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
 
   state.overview.market_session.status = 'pre_open';
   await act(async () => {
@@ -562,10 +570,17 @@ test('resumes reading recommendations when the verified session changes to a tra
   });
   const recommendation = screen.getByTestId('overview-strategy-recommendation');
   expect(await within(recommendation).findByText('无操作')).toBeVisible();
+  await waitFor(() =>
+    expect(
+      fetch.mock.calls.filter(([url]) =>
+        String(url).endsWith('/api/decision/ticket-review'),
+      ),
+    ).toHaveLength(2),
+  );
   expect(recommendation).not.toHaveTextContent('今日休市');
   expect(fetch.mock.calls.map(([url]) => String(url))).toEqual(
     expect.arrayContaining([
-      '/api/decision/today',
+      '/api/decision/ticket-review',
       '/api/decision/trading-plan',
     ]),
   );
@@ -857,30 +872,10 @@ test('labels scan with promoted_daily_candidate_strategy_missing as configuratio
   ).toBeNull();
 });
 
-test('keeps the signal close, published limit and observation separate when review is blocked', async () => {
-  const plan = tradingPlanFixture();
-  plan.notification = { type: 'console', configured: true };
-  plan.conclusion_status = 'review_blocked';
-  const recommendation = plan.account_action_recommendation!;
-  recommendation.status = 'blocked';
-  recommendation.reason_codes = ['market_quote_too_old_for_decision'];
-  recommendation.promoted_scan.status = 'completed';
-  recommendation.presentation = {
-    level: 'signal',
-    actions: [
-      {
-        action_id: null,
-        symbol: '600001',
-        display_name: '合成股票',
-        strategy_id: 'alpha',
-        side: 'buy',
-        asset_class: 'stock',
-        estimated_price: 20.1,
-        frozen_market_date: '2026-09-11',
-      },
-    ],
-  };
-  plan.ticket_review = {
+function morningFixture(): NonNullable<
+  DailyTradingPlanResponse['ticket_review']
+> {
+  return {
     day: '2026-09-14',
     scan_run_id: 'scan-1',
     published_at: '2026-09-14T09:37:24+08:00',
@@ -907,10 +902,179 @@ test('keeps the signal close, published limit and observation separate when revi
       },
     ],
   };
+}
+
+test('renders a read-only publication even when account state stalls and then fails', async () => {
+  const fetch = installFetch();
+  let finishAccount!: (response: Response) => void;
+  const accountRead = new Promise<Response>((resolve) => {
+    finishAccount = resolve;
+  });
+  fetch.mockImplementation(async (input) => {
+    if (String(input).endsWith('/api/portfolio/state')) return accountRead;
+    if (String(input).endsWith('/api/decision/ticket-review'))
+      return Response.json({
+        decision_date: '2026-09-14',
+        generation: {
+          run_date: '2026-09-14',
+          status: 'completed_with_candidates',
+          scan_run_id: 'scan-1',
+        },
+        ticket_review: morningFixture(),
+        read_only: true,
+        authorizes_execution: false,
+      } satisfies PublishedTicketSummary);
+    throw new Error('Account-dependent read attempted');
+  });
+  const { client } = renderPage('zh');
+  const early = await screen.findByTestId('overview-published-tickets');
+  expect(early).toHaveTextContent(/只读.*2026.09.14.*暂不可人工复核/);
+  expect(early).toHaveTextContent('20.50');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    finishAccount(new Response('unavailable', { status: 503 }));
+  });
+  await waitFor(() =>
+    expect(client.getQueryState(['account-state'])?.status).toBe('error'),
+  );
+  expect(early).toBeVisible();
+  expect(screen.queryByRole('link', { name: '复核交易队列' })).toBeNull();
+  await act(async () => {
+    client.setQueryData(['decision', 'ticket-review'], {
+      decision_date: '2026-09-15',
+      generation: {
+        run_date: '2026-09-15',
+        status: 'completed_with_candidates',
+        scan_run_id: 'scan-1',
+      },
+      ticket_review: morningFixture(),
+      read_only: true,
+      authorizes_execution: false,
+    });
+  });
+  await waitFor(() =>
+    expect(screen.queryByTestId('morning-ticket-review')).toBeNull(),
+  );
+});
+
+test.each(['failed', 'blocked', 'other scan'])(
+  'shows a verified ticket before account replay completes and keeps it read only when %s',
+  async (outcome) => {
+    const fetch = installFetch();
+    const normalRead = fetch.getMockImplementation()!;
+    let finishPlan!: (response: Response) => void;
+    const planRead = new Promise<Response>((resolve) => {
+      finishPlan = resolve;
+    });
+    const summary: PublishedTicketSummary = {
+      decision_date: '2026-09-14',
+      generation: {
+        run_date: '2026-09-14',
+        status: 'completed_with_candidates',
+        scan_run_id: 'scan-1',
+      },
+      ticket_review: morningFixture(),
+      notification: { type: 'console', configured: true },
+      read_only: true,
+      authorizes_execution: false,
+    };
+    fetch.mockImplementation(async (input) => {
+      if (String(input).endsWith('/api/decision/ticket-review'))
+        return Response.json(summary);
+      if (String(input).endsWith('/api/decision/trading-plan')) return planRead;
+      return normalRead(input);
+    });
+    renderPage('zh');
+    const ticket = await screen.findByTestId('morning-ticket-review');
+    expect(ticket).toHaveTextContent('20.50');
+    expect(screen.getByText(/正在核验当前账户与行情/)).toBeVisible();
+    expect(screen.queryByRole('link', { name: '复核交易队列' })).toBeNull();
+    const plan = tradingPlanFixture();
+    const recommendation = plan.account_action_recommendation!;
+    if (outcome === 'other scan') {
+      plan.conclusion_status = 'manual_confirmation_ready';
+      plan.manual_ready_count = 1;
+      plan.review_expires_at = new Date(Date.now() + 120_000).toISOString();
+      recommendation.status = 'manual_review_required';
+      recommendation.promoted_scan.run_id = 'other';
+      recommendation.actions = [
+        {
+          symbol: '600001',
+          action_id: 11,
+          side: 'buy',
+          asset_class: 'stock',
+          estimated_quantity: 400,
+        },
+      ];
+    } else {
+      plan.conclusion_status = 'review_blocked';
+      recommendation.status = 'blocked';
+      recommendation.reason_codes = [
+        'promoted_strategy_scan_current_cash_insufficient',
+      ];
+    }
+    await act(async () => {
+      finishPlan(
+        outcome === 'failed'
+          ? new Response('unavailable', { status: 503 })
+          : Response.json(plan),
+      );
+    });
+    await waitFor(() =>
+      expect(screen.queryByText(/正在核验当前账户与行情/)).toBeNull(),
+    );
+    expect(screen.getByTestId('morning-ticket-review')).toBeVisible();
+    expect(screen.queryByRole('link', { name: '复核交易队列' })).toBeNull();
+    expect(screen.queryByText(/400 股/)).toBeNull();
+    if (outcome === 'blocked')
+      expect(screen.getByText(/买入组合未通过资金校验/)).toBeVisible();
+    if (outcome === 'other scan')
+      expect(screen.getByText(/早盘记录与当前计划不一致/)).toBeVisible();
+  },
+);
+
+test('keeps the signal close, published limit and observation separate when review is blocked', async () => {
+  const plan = tradingPlanFixture();
+  plan.notification = { type: 'console', configured: true };
+  plan.conclusion_status = 'review_blocked';
+  const recommendation = plan.account_action_recommendation!;
+  recommendation.status = 'blocked';
+  recommendation.reason_codes = ['market_quote_too_old_for_decision'];
+  recommendation.promoted_scan.status = 'completed';
+  recommendation.presentation = {
+    level: 'signal',
+    actions: [
+      {
+        action_id: null,
+        symbol: '600001',
+        display_name: '合成股票',
+        strategy_id: 'alpha',
+        side: 'buy',
+        asset_class: 'stock',
+        estimated_price: 20.1,
+        frozen_market_date: '2026-09-11',
+      },
+    ],
+  };
+  plan.ticket_review = morningFixture();
+  plan.ticket_review.entries[0]!.last_observation!.within_limit = true;
+  plan.ticket_review.entries[0]!.last_observation!.valid_until = new Date(
+    Date.now() + 60_000,
+  ).toISOString();
+  plan.blockers = [
+    {
+      symbol: '600001',
+      action_id: 11,
+      reason: 'no_buy_capacity_or_target_delta',
+      target: 'portfolio',
+    },
+  ];
   installFetch(accountFixture(), false, plan);
   const { client } = renderPage('zh');
   const review = await screen.findByTestId('morning-ticket-review');
   expect(review).toBeVisible();
+  expect(review).toHaveTextContent('当前分配 0 股');
+  expect(review).toHaveTextContent('在原限价内');
   expect(review).toHaveTextContent(
     /合成股票.*20\.10.*09-11.*20\.50.*09:36:02.*20\.25.*10:05:10.*-1\.22%/,
   );
@@ -1285,7 +1449,7 @@ test('keeps cached historical research inspectable during closure while hiding c
   expect(
     within(recommendation).queryByTestId('overview-recommendation-item'),
   ).not.toBeInTheDocument();
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(4);
 });
 
 test('keeps explicit research what-if visible during closure without publishing formal actions', async () => {
@@ -1319,6 +1483,7 @@ test('keeps explicit research what-if visible during closure without publishing 
   expect(fetch.mock.calls.map(([url]) => String(url))).not.toContain(
     '/api/decision/today',
   );
+  expect(screen.queryByTestId('morning-ticket-review')).toBeNull();
 });
 
 test('loads research separately when expanded while account recommendations remain available', async () => {

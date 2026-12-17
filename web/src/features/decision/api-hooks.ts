@@ -10,6 +10,7 @@ import type {
   DecisionQualityCaptureResult,
   DecisionQualityView,
   DecisionResponse,
+  PublishedTicketSummary,
   ResearchSimulationPreview,
   SignalJournalEntry,
 } from './api-contracts';
@@ -39,6 +40,23 @@ function decisionQuery(path: string, key: readonly string[], enabled = true) {
 
 export function useTodayDecisionQuery(enabled = true) {
   return decisionQuery('/api/decision/today', ['decision', 'today'], enabled);
+}
+
+export function usePublishedTicketsQuery(enabled: boolean) {
+  return useQuery({
+    queryKey: ['decision', 'ticket-review'],
+    queryFn: ({ signal }) =>
+      requestJson<PublishedTicketSummary>('/api/decision/ticket-review', {
+        signal,
+      }),
+    enabled,
+    // Until account state arrives only the server knows the current session.
+    // Do not restore another visit's tickets while waiting for that first read.
+    gcTime: 0,
+    staleTime: 0,
+    refetchInterval: liveRefetchInterval,
+    refetchOnWindowFocus: true,
+  });
 }
 
 export function useIntradayDecisionQuery(enabled = true) {

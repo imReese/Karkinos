@@ -708,6 +708,13 @@ fills. For notifications, distinguish local logging, missing configuration,
 provider acceptance and failure. Provider acceptance alone cannot prove
 that the user received or read a message.
 
+The daily candidate list represents screening only. A zero allocation is
+visible but cannot be confirmed. Match the current plan to the same date,
+scan, action, instrument, side and positive quantity before showing a
+manual review link. A sampled return inside the original limit is a
+read-only observation. Its freshness ends at the earlier of quote expiry
+and the session break, independently of portfolio eligibility.
+
 ### 12.4 Fail-Closed Boundary
 
 Fail-closed requirements apply to:

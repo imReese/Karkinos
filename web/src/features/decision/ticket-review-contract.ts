@@ -25,6 +25,8 @@ export type AccountReview = {
 };
 
 export type TicketMark = {
+  within_limit?: boolean;
+  valid_until?: string;
   price: string;
   timestamp: string;
   change_from_limit_pct: number;
@@ -40,6 +42,7 @@ export type TicketReview = {
   authorizes_execution: false;
   entries: Array<{
     symbol: string;
+    display_name?: string | null;
     side: 'buy' | 'sell';
     strategy_id: string;
     action_id: number;

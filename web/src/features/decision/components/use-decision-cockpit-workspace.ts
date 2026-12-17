@@ -27,27 +27,75 @@ import { primaryExecutionReconciliationItemForRun } from './decision-execution-e
 import { decisionGateMatrixItems } from './decision-gate-model';
 import { usePlanReview } from './decision-trading-plan-model';
 
+function reviewedActionIds(
+  lane: DecisionResponse | undefined,
+  plan: DailyTradingPlanResponse | undefined,
+) {
+  const ids = new Set<number>();
+  if (!lane || !plan || plan.plan_date !== lane.decision_date) return ids;
+  if (
+    lane.generation?.scan_run_id &&
+    lane.generation.scan_run_id !==
+      plan.account_action_recommendation?.promoted_scan?.run_id
+  )
+    return ids;
+  for (const intent of plan.order_intents) {
+    if (
+      intent.submission_status !== 'manual_confirmation_required' ||
+      intent.action_id == null ||
+      !(intent.estimated_quantity > 0)
+    )
+      continue;
+    const matches = lane.candidates.filter(
+      (candidate) =>
+        candidate.action_id === intent.action_id &&
+        candidate.symbol === intent.symbol &&
+        candidate.action === intent.side &&
+        candidate.asset_class === intent.asset_class &&
+        (lane.review_stage === 'screening'
+          ? candidate.manual_confirmation_status === 'awaiting_plan_review' &&
+            candidate.allocation_quantity === intent.estimated_quantity
+          : candidate.manual_confirmation_status ===
+            'ready_for_manual_confirmation'),
+    );
+    if (matches.length === 1) ids.add(intent.action_id);
+  }
+  return ids;
+}
+
 function dailyLaneForReview(
   lane: DecisionResponse,
-  plan?: DailyTradingPlanResponse,
+  ids: ReadonlySet<number>,
+  pending: boolean,
 ) {
-  const intents =
-    plan && plan.plan_date === lane.decision_date ? plan.order_intents : [];
   const candidates = lane.candidates.map((candidate) => {
+    const status = candidate.manual_confirmation_status;
     if (
-      candidate.manual_confirmation_status !==
-        'ready_for_manual_confirmation' ||
-      (candidate.action_id != null &&
-        intents.some(
-          (intent) =>
-            intent.action_id === candidate.action_id &&
-            intent.symbol === candidate.symbol &&
-            intent.side === candidate.action &&
-            intent.submission_status === 'manual_confirmation_required',
-        ))
+      status !== 'awaiting_plan_review' &&
+      status !== 'ready_for_manual_confirmation'
     )
       return candidate;
-    return { ...candidate, manual_confirmation_status: 'blocked' };
+    const ready = candidate.action_id != null && ids.has(candidate.action_id);
+    const current = ready
+      ? 'ready_for_manual_confirmation'
+      : status === 'awaiting_plan_review' && pending
+        ? status
+        : 'blocked';
+    return {
+      ...candidate,
+      manual_confirmation_status: current,
+      evidence: {
+        ...candidate.evidence,
+        manual_confirmation: {
+          ...candidate.evidence.manual_confirmation,
+          status: current,
+          reason:
+            current === status
+              ? candidate.evidence.manual_confirmation?.reason
+              : null,
+        },
+      },
+    };
   });
   const count = candidates.filter(
     (candidate) =>
@@ -55,6 +103,7 @@ function dailyLaneForReview(
   ).length;
   return {
     ...lane,
+    requires_manual_confirmation: count > 0,
     candidates,
     summary: {
       ...lane.summary,
@@ -77,6 +126,16 @@ export function useDecisionCockpitWorkspace() {
   const { ready } = usePlanReview(tradingPlan.data);
   const reviewPlan =
     ready && !tradingPlan.isError ? tradingPlan.data : undefined;
+  const ids = useMemo(
+    () => reviewedActionIds(today.data, reviewPlan),
+    [today.data, reviewPlan],
+  );
+  const reviewMismatch = Boolean(
+    reviewPlan &&
+    (today.isError ||
+      (today.data?.review_stage === 'screening' &&
+        ids.size !== reviewPlan.manual_ready_count)),
+  );
   const operationsToday = useOperationsTodayQuery(primaryDecisionReady);
   const automationCockpit = useAutomationCockpitQuery(primaryDecisionReady);
   const brokerGatewayStatus = useBrokerGatewayStatusQuery(primaryDecisionReady);
@@ -131,10 +190,15 @@ export function useDecisionCockpitWorkspace() {
   const lanes = useMemo(
     () =>
       [
-        today.data && dailyLaneForReview(today.data, reviewPlan),
+        today.data &&
+          dailyLaneForReview(
+            today.data,
+            reviewMismatch ? new Set<number>() : ids,
+            tradingPlan.isLoading,
+          ),
         intraday.data,
       ].filter((item): item is DecisionResponse => Boolean(item)),
-    [intraday.data, today.data, reviewPlan],
+    [intraday.data, today.data, ids, reviewMismatch, tradingPlan.isLoading],
   );
   const denseCandidateCount = useMemo(
     () =>
@@ -165,6 +229,7 @@ export function useDecisionCockpitWorkspace() {
     today,
     intraday,
     tradingPlan,
+    reviewMismatch,
     operationsToday,
     automationCockpit,
     brokerGatewayStatus,

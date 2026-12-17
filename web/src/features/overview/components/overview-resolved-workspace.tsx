@@ -184,7 +184,8 @@ export function OverviewResolvedWorkspace({
             planQuery={controller.tradingPlan}
             researchPreviewQuery={controller.researchPreview}
             onResearchPreviewToggle={controller.setResearchPreviewOpen}
-            todayQuery={controller.todayDecision}
+            marketDate={state.overview.market_session.market_date}
+            publicationQuery={controller.publication}
             positions={state.snapshot.positions}
             currentWeightBySymbol={weightBySymbol}
             className="h-full"

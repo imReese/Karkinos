@@ -82,6 +82,7 @@ export function DecisionCockpitContent({
   const tradingPlanPanel = (
     <DailyTradingPlanPanel
       plan={tradingPlan.data}
+      reviewMismatch={model.reviewMismatch}
       candidates={today.data?.candidates ?? []}
       operationsToday={operationsToday.data}
       loading={tradingPlan.isLoading}

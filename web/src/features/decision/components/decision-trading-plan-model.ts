@@ -20,9 +20,7 @@ import {
   numericCostSummaryValue,
 } from './decision-status-model';
 
-export function usePlanReview(plan?: DailyTradingPlanResponse | null) {
-  const recommendation = plan?.account_action_recommendation;
-  const expiry = Date.parse(plan?.review_expires_at ?? '');
+export function useQuoteExpired(expiry: number) {
   const [elapsed, setElapsed] = useState<number>();
   // A slow refresh must never extend the last successful review window.
   useEffect(() => {
@@ -33,8 +31,15 @@ export function usePlanReview(plan?: DailyTradingPlanResponse | null) {
     );
     return () => window.clearTimeout(timer);
   }, [expiry]);
-  const expired =
-    Number.isFinite(expiry) && (elapsed === expiry || Date.now() >= expiry);
+  return (
+    Number.isFinite(expiry) && (elapsed === expiry || Date.now() >= expiry)
+  );
+}
+
+export function usePlanReview(plan?: DailyTradingPlanResponse | null) {
+  const recommendation = plan?.account_action_recommendation;
+  const expiry = Date.parse(plan?.review_expires_at ?? '');
+  const expired = useQuoteExpired(expiry);
   const ready =
     plan?.conclusion_status === 'manual_confirmation_ready' &&
     Number.isFinite(expiry) &&
@@ -43,7 +48,13 @@ export function usePlanReview(plan?: DailyTradingPlanResponse | null) {
     recommendation?.decision_date === plan.plan_date &&
     recommendation?.status === 'manual_review_required' &&
     recommendation.presentation?.manual_review_status !== 'blocked' &&
-    !recommendation.reason_codes.includes('market_quote_too_old_for_decision');
+    !recommendation.reason_codes.some((reason) =>
+      [
+        'market_quote_too_old_for_decision',
+        'reserved_buy_unallocated',
+        'promoted_strategy_scan_current_cash_insufficient',
+      ].includes(reason),
+    );
   return { ready, expired };
 }
 
@@ -80,6 +91,16 @@ export function tradingPlanConclusionLabel(
 }
 
 export function tradingPlanBlockerLabel(reason: string, locale: Locale) {
+  if (reason === 'reserved_buy_unallocated') {
+    return locale === 'zh'
+      ? '有候选分配为 0 股，请核对资金和目标持仓。'
+      : 'A reserved buy has zero shares allocated. Basket review is paused. Check available cash and target holdings.';
+  }
+  if (reason === 'promoted_strategy_scan_current_cash_insufficient') {
+    return locale === 'zh'
+      ? '当前买入组合未通过资金校验，请核对可用现金、整手数量和费用。'
+      : 'The buy basket failed its cash check. Review available cash, lot sizes and costs.';
+  }
   if (reason === 'market_quote_too_old_for_decision') {
     return locale === 'zh'
       ? '报价已超过 5 分钟，请等行情更新后重新核验。'

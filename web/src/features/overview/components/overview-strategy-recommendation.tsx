@@ -11,16 +11,16 @@ import {
   quoteTime,
   tradingPlanBlockerLabel,
   usePlanReview,
-  currentTicket,
   MorningTicketReview,
   NotificationChannel,
 } from '../overview-feature-boundary';
 import type {
   AccountStateResponse,
   DailyTradingPlanResponse,
-  DecisionResponse,
+  PublishedTicketSummary,
   ResearchSimulationPreview,
 } from '../overview-feature-boundary';
+import { overviewReview } from '../model/overview-page-model';
 import { OverviewResearchSimulationPreview } from './overview-research-simulation-preview';
 import {
   RecommendationActionItem,
@@ -373,58 +373,38 @@ function RecommendationList({
   );
 }
 
-export function OverviewStrategyRecommendation({
-  marketClosed,
-  nextTradingDate,
-  planQuery,
-  researchPreviewQuery,
-  onResearchPreviewToggle,
-  todayQuery,
-  positions,
-  currentWeightBySymbol,
-  className,
-}: {
-  marketClosed: boolean;
-  nextTradingDate?: string | null;
-  planQuery: QueryState<DailyTradingPlanResponse>;
-  researchPreviewQuery: QueryState<ResearchSimulationPreview>;
-  onResearchPreviewToggle: (open: boolean) => void;
-  todayQuery: QueryState<DecisionResponse>;
-  positions: AccountStateResponse['snapshot']['positions'];
-  currentWeightBySymbol: Record<string, number>;
-  className?: string;
-}) {
-  const copy = useCopy();
-  const { locale } = usePreferences();
-  const dashboard = copy.overview.dashboard;
-
-  const plan = planQuery.isError ? undefined : planQuery.data;
-  const { ready, expired } = usePlanReview(plan);
-  const ticket = plan && currentTicket(plan);
-  const recommendation = plan?.account_action_recommendation;
-  const generation = todayQuery.data?.generation;
-  const currentGeneration =
-    plan &&
-    todayQuery.data?.decision_date === plan.plan_date &&
-    generation?.run_date === plan.plan_date
-      ? generation
-      : null;
-  const quoteTooOldForReview =
-    expired ||
-    recommendation?.reason_codes.includes('market_quote_too_old_for_decision');
+function reviewNotices(
+  recommendation: DailyTradingPlanResponse['account_action_recommendation'],
+  conflict: boolean,
+  expired: boolean,
+  locale: 'zh' | 'en',
+  reasonLabels: Record<string, string>,
+) {
+  const codes = new Set(recommendation?.reason_codes);
+  const stale = 'market_quote_too_old_for_decision';
+  const cash = 'promoted_strategy_scan_current_cash_insufficient';
+  const unallocated = 'reserved_buy_unallocated';
+  const alerts: string[] = [];
+  if (conflict)
+    alerts.push(
+      locale === 'zh'
+        ? '早盘记录与当前计划不一致，暂停复核。'
+        : 'Morning tickets and the current plan differ. Review paused.',
+    );
+  if (codes.delete(stale) || expired) {
+    alerts.push(tradingPlanBlockerLabel(stale, locale));
+    codes.delete('promoted_strategy_scan_current_inputs_not_replayed');
+  }
+  if (codes.delete(cash)) alerts.push(tradingPlanBlockerLabel(cash, locale));
+  if (codes.delete(unallocated)) {
+    alerts.push(tradingPlanBlockerLabel(unallocated, locale));
+    codes.delete('promoted_strategy_scan_current_inputs_not_replayed');
+  }
   const blockedReasons =
     recommendation?.status === 'blocked' ||
     recommendation?.status === 'unavailable'
-      ? [...new Set(recommendation.reason_codes)].filter(
-          (code) =>
-            code !== 'market_quote_too_old_for_decision' &&
-            !(
-              quoteTooOldForReview &&
-              code === 'promoted_strategy_scan_current_inputs_not_replayed'
-            ),
-        )
+      ? [...codes]
       : [];
-  const reasonLabels = dashboard.decisionReasonLabels as Record<string, string>;
   const blockedReasonSummary = [
     ...new Set(
       blockedReasons.map(
@@ -436,11 +416,59 @@ export function OverviewStrategyRecommendation({
       ),
     ),
   ].join(locale === 'zh' ? '；' : '; ');
+  return { warning: alerts.join(' '), blockedReasons, blockedReasonSummary };
+}
+
+export function OverviewStrategyRecommendation({
+  marketClosed,
+  nextTradingDate,
+  planQuery,
+  researchPreviewQuery,
+  onResearchPreviewToggle,
+  publicationQuery,
+  marketDate,
+  positions,
+  currentWeightBySymbol,
+  className,
+}: {
+  marketClosed: boolean;
+  nextTradingDate?: string | null;
+  planQuery: QueryState<DailyTradingPlanResponse>;
+  researchPreviewQuery: QueryState<ResearchSimulationPreview>;
+  onResearchPreviewToggle: (open: boolean) => void;
+  publicationQuery: QueryState<PublishedTicketSummary>;
+  marketDate: string | null;
+  positions: AccountStateResponse['snapshot']['positions'];
+  currentWeightBySymbol: Record<string, number>;
+  className?: string;
+}) {
+  const copy = useCopy();
+  const { locale } = usePreferences();
+  const dashboard = copy.overview.dashboard;
+
+  const { plan, ticket, conflict, currentGeneration, channel } = overviewReview(
+    marketClosed ? (planQuery.data?.plan_date ?? null) : marketDate,
+    planQuery.isError ? undefined : planQuery.data,
+    marketClosed || publicationQuery.isError
+      ? undefined
+      : publicationQuery.data,
+  );
+  const { ready, expired } = usePlanReview(conflict ? undefined : plan);
+  const recommendation = plan?.account_action_recommendation;
+  const { warning, blockedReasons, blockedReasonSummary } = reviewNotices(
+    recommendation,
+    conflict,
+    expired,
+    locale,
+    dashboard.decisionReasonLabels,
+  );
   const requestedLevel: PresentationLevel =
     recommendation?.presentation?.level ??
     fallbackPresentationLevel(recommendation);
   const presentationLevel =
-    requestedLevel === 'manual_review' && !ready ? 'blocked' : requestedLevel;
+    conflict || (requestedLevel === 'manual_review' && !ready)
+      ? 'blocked'
+      : requestedLevel;
   const presentationActions =
     presentationLevel === 'manual_review'
       ? (recommendation?.actions ?? [])
@@ -463,20 +491,20 @@ export function OverviewStrategyRecommendation({
     'signal_selection_changed_after_quote_freeze',
   );
   const recommendationDate = formatDate(
-    plan?.plan_date ?? recommendation?.decision_date,
+    ticket?.day ?? plan?.plan_date ?? recommendation?.decision_date,
   );
   const evidence =
     !marketClosed &&
     plan &&
     (currentGeneration ||
-      !todayQuery.isLoading ||
-      quoteTooOldForReview ||
+      !publicationQuery.isLoading ||
+      warning ||
       blockedReasons.length > 0) ? (
       <div
         data-testid="overview-recommendation-evidence"
         className="space-y-1 app-type-compact text-[var(--app-text-secondary)]"
       >
-        {currentGeneration || !todayQuery.isLoading ? (
+        {currentGeneration || !publicationQuery.isLoading ? (
           <p>
             {currentGeneration
               ? dashboard.strategyDailyGeneration[currentGeneration.status]
@@ -533,19 +561,23 @@ export function OverviewStrategyRecommendation({
           {quoteTime(plan?.review_expires_at)}
         </p>
       )}
-      {!marketClosed && quoteTooOldForReview && (
+      {!marketClosed && warning && (
         <p
           role="status"
           className="mb-1 text-xs leading-5 text-[var(--app-warning-text)]"
         >
-          {tradingPlanBlockerLabel('market_quote_too_old_for_decision', locale)}
+          {warning}
         </p>
       )}
-      {!marketClosed && plan && ticket && (
-        <MorningTicketReview ticket={ticket} plan={plan} locale={locale} />
+      {!marketClosed && ticket && (
+        <MorningTicketReview
+          ticket={ticket}
+          plan={conflict ? undefined : plan}
+          locale={locale}
+        />
       )}
-      {!marketClosed && plan && (
-        <NotificationChannel plan={plan} locale={locale} />
+      {!marketClosed && (
+        <NotificationChannel channel={channel} locale={locale} />
       )}
       {marketClosed ? (
         <div
@@ -644,17 +676,21 @@ export function OverviewStrategyRecommendation({
         <div className="flex items-center gap-2.5 rounded-xl border border-[var(--app-divider)] bg-[var(--app-surface-raised)]/40 px-4 py-2.5 text-[var(--app-text-secondary)]">
           <span className="inline-block h-2 w-2 rounded-full bg-[var(--app-accent)] opacity-70" />
           <span className="app-type-compact font-medium">
-            {locale === 'zh'
-              ? '正在读取账户级推荐...'
-              : 'Loading account recommendations...'}
+            {ticket
+              ? zh
+                ? '早盘票据仅供查看，正在核验当前账户与行情。'
+                : 'Morning tickets are read only while account and quotes are checked.'
+              : locale === 'zh'
+                ? '正在读取账户级推荐...'
+                : 'Loading account recommendations...'}
           </span>
         </div>
-      ) : planQuery.isError && !plan ? (
+      ) : !plan ? (
         <ExceptionBoundary
           tone="warning"
           title={dashboard.accountRecommendationUnavailable}
         />
-      ) : plan ? (
+      ) : (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-[var(--app-divider)] bg-[var(--app-surface-raised)]/40 px-4 py-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <span
@@ -664,7 +700,7 @@ export function OverviewStrategyRecommendation({
               ).trim()}
             />
             <p className="app-type-body font-semibold text-[var(--app-text)]">
-              {requestedLevel === 'manual_review' && !ready
+              {conflict || (requestedLevel === 'manual_review' && !ready)
                 ? copy.decision.tradingPlanReviewBlocked
                 : recommendationHeading(plan, copy)}
             </p>
@@ -677,7 +713,7 @@ export function OverviewStrategyRecommendation({
             {dashboard.viewDecision}
           </a>
         </div>
-      ) : null}
+      )}
 
       {plan ? (
         <ResearchSimulationSection

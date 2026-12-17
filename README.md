@@ -244,6 +244,10 @@ Check **Notifications** before the session. The default `console` channel writes
 only to the local log. For phone alerts, choose Telegram or WeChat in the service
 configuration, set the credentials shown in Settings, restart the service and
 confirm a test message on the device. Provider acceptance cannot prove delivery.
+An observed return inside the original limit generates a local alert at most
+once per ticket per day. [Opt in separately](docs/guides/configuration.md#个人通知)
+for at most one external intraday reminder per trading day. Sampled prices
+may miss brief moves between polls and never confirm execution.
 
 Open **Decision → Daily decision history and review** for frozen quotes and
 separate next-open observations at 1, 5 and 20 sessions. The matched reference

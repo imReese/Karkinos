@@ -1,8 +1,9 @@
 import { formatCurrency, formatPercent } from '../../../shared/format';
+import { useQuoteExpired } from './decision-trading-plan-model';
 import { handleClientNavigation } from '../../../shared/routing/client-navigate';
 import type { Locale } from '../../../shared/preferences/context';
-import type { DailyTradingPlanResponse } from '../api';
-import type { TicketReview } from '../ticket-review-contract';
+import type { DailyTradingPlanResponse, PublishedTicketSummary } from '../api';
+import type { TicketMark, TicketReview } from '../ticket-review-contract';
 
 const receipts: Record<string, [string, string]> = {
   console_only: ['仅写入本机日志', 'Logged locally only'],
@@ -24,13 +25,12 @@ export function notificationReceiptLabel(status: string, locale: Locale) {
 }
 
 export function NotificationChannel({
-  plan,
+  channel,
   locale,
 }: {
-  plan: DailyTradingPlanResponse;
+  channel: DailyTradingPlanResponse['notification'];
   locale: Locale;
 }) {
-  const channel = plan.notification;
   if (!channel) return null;
   const localOnly = channel.type === 'console';
   const zh = locale === 'zh';
@@ -42,7 +42,16 @@ export function NotificationChannel({
             ? '当前仅写本机日志，未开启手机推送'
             : 'Local log only. Phone notifications are off.'
           : channel.configured
-            ? (zh ? '当前通知渠道 · ' : 'Current channel · ') + channel.type
+            ? [
+                channel.type,
+                channel.intraday_ticket_alerts
+                  ? zh
+                    ? '盘中提醒已开启'
+                    : 'Intraday alerts on'
+                  : zh
+                    ? '盘中提醒仅本机'
+                    : 'Intraday alerts local only',
+              ].join(' · ')
             : zh
               ? '当前推送缺少凭据'
               : 'Push credentials missing'}
@@ -63,16 +72,42 @@ export function NotificationChannel({
   );
 }
 
-export function currentTicket(plan: DailyTradingPlanResponse) {
-  const review = plan.ticket_review;
-  const recommendation = plan.account_action_recommendation;
+function boundTicket(
+  review: TicketReview | null | undefined,
+  day: string | null,
+  scanId?: string | null,
+) {
   return review?.read_only === true &&
     review.authorizes_execution === false &&
-    review.day === plan.plan_date &&
-    review.day === recommendation?.decision_date &&
-    review.scan_run_id === recommendation.promoted_scan.run_id &&
+    review.day === day &&
+    review.scan_run_id === scanId &&
     review.entries.length
     ? review
+    : null;
+}
+
+export function publishedTicket(summary?: PublishedTicketSummary) {
+  const generation = summary?.generation;
+  return summary?.read_only === true &&
+    summary.authorizes_execution === false &&
+    generation?.status === 'completed_with_candidates' &&
+    generation.run_date === summary.decision_date
+    ? boundTicket(
+        summary.ticket_review,
+        summary.decision_date,
+        generation.scan_run_id,
+      )
+    : null;
+}
+
+export function currentTicket(plan: DailyTradingPlanResponse) {
+  const recommendation = plan.account_action_recommendation;
+  return recommendation?.decision_date === plan.plan_date
+    ? boundTicket(
+        plan.ticket_review,
+        plan.plan_date,
+        recommendation.promoted_scan?.run_id,
+      )
     : null;
 }
 
@@ -96,18 +131,44 @@ function markChange(value: number) {
   });
 }
 
+function LimitObservation({
+  mark,
+  locale,
+}: {
+  mark: TicketMark;
+  locale: Locale;
+}) {
+  const until = Date.parse(mark.valid_until ?? '');
+  const expired = useQuoteExpired(until);
+  if (!Number.isFinite(until) || mark.within_limit == null) return null;
+  const zh = locale === 'zh';
+  if (expired) return <span>{zh ? '仅历史观察' : 'Past quote'} · </span>;
+  return (
+    <span className="font-medium">
+      {mark.within_limit
+        ? zh
+          ? '在原限价内'
+          : 'Within original limit'
+        : zh
+          ? '超出原限价'
+          : 'Outside original limit'}{' '}
+      ·{' '}
+    </span>
+  );
+}
+
 export function MorningTicketReview({
   ticket,
   plan,
   locale,
 }: {
   ticket: TicketReview;
-  plan: DailyTradingPlanResponse;
+  plan?: DailyTradingPlanResponse;
   locale: Locale;
 }) {
   const zh = locale === 'zh';
   const actions =
-    plan.account_action_recommendation?.presentation?.actions ?? [];
+    plan?.account_action_recommendation?.presentation?.actions ?? [];
   const noLinks = ticket.entries.every(
     (item) => item.actual.status === 'no_linked_record',
   );
@@ -145,6 +206,15 @@ export function MorningTicketReview({
               action.strategy_id === item.strategy_id &&
               (action.action_id == null || action.action_id === item.action_id),
           );
+          const name = item.display_name || match?.display_name;
+          const unallocated =
+            item.side === 'buy' &&
+            plan?.blockers?.some(
+              (blocker) =>
+                blocker.action_id === item.action_id &&
+                blocker.symbol === item.symbol &&
+                blocker.reason === 'no_buy_capacity_or_target_delta',
+            );
           return (
             <tbody
               key={item.action_id}
@@ -153,7 +223,7 @@ export function MorningTicketReview({
               <tr className="align-top [&>*]:pt-1.5">
                 <th className="text-left font-normal" scope="row">
                   <span className="block truncate text-sm font-semibold text-[var(--app-text)]">
-                    {match?.display_name || item.symbol}
+                    {name || item.symbol}
                   </span>
                   {item.side === 'buy'
                     ? zh
@@ -162,7 +232,7 @@ export function MorningTicketReview({
                     : zh
                       ? '卖'
                       : 'Sell'}{' '}
-                  {match?.display_name ? item.symbol : null}
+                  {name && name !== item.symbol ? item.symbol : null}
                 </th>
                 <td>
                   <span className="block">
@@ -187,9 +257,18 @@ export function MorningTicketReview({
               </tr>
               <tr>
                 <td colSpan={4} className="pb-1">
+                  {unallocated && (
+                    <span className="mr-2 inline-block font-medium text-[var(--app-warning-text)]">
+                      {zh ? '当前分配 0 股' : '0 shares allocated'}
+                    </span>
+                  )}
                   {mark ? (
-                    <span>
-                      {mark.provider} ·{' '}
+                    <span className="inline-block">
+                      <LimitObservation mark={mark} locale={locale} />
+                      {zh && mark.provider === 'tencent'
+                        ? '腾讯'
+                        : mark.provider}{' '}
+                      ·{' '}
                       {zh
                         ? item.side === 'buy'
                           ? '较买入限价'

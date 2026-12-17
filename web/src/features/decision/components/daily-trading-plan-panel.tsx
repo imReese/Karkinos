@@ -41,6 +41,7 @@ import {
 import { TradingPlanWhatIfSandbox } from './trading-plan-what-if-sandbox';
 
 type DailyTradingPlanPanelProps = {
+  reviewMismatch?: boolean;
   plan: DailyTradingPlanResponse | undefined;
   candidates: DecisionCandidate[];
   operationsToday: OperationsTodayResponse | undefined;
@@ -85,7 +86,10 @@ function DailyTradingPlanContent(
 ) {
   return (
     <div className="mt-4 grid min-w-0 gap-x-6 gap-y-4 xl:grid-cols-[0.9fr_1.1fr]">
-      <TradingPlanSummary plan={props.plan} />
+      <TradingPlanSummary
+        plan={props.plan}
+        reviewMismatch={props.reviewMismatch}
+      />
       <TradingPlanOrderIntentPreview plan={props.plan} />
       <TradingPlanWhatIfSandbox plan={props.plan} />
       <TradingPlanCandidateSignals
@@ -103,11 +107,18 @@ function DailyTradingPlanContent(
   );
 }
 
-function TradingPlanSummary({ plan }: { plan: DailyTradingPlanResponse }) {
+function TradingPlanSummary({
+  plan,
+  reviewMismatch,
+}: {
+  plan: DailyTradingPlanResponse;
+  reviewMismatch?: boolean;
+}) {
   const labels = useCopy().decision;
   const { locale } = usePreferences();
   const ticket = currentTicket(plan);
-  const { ready, expired } = usePlanReview(plan);
+  const { ready: reviewed, expired } = usePlanReview(plan);
+  const ready = reviewed && !reviewMismatch;
   const blocked =
     plan.conclusion_status === 'review_blocked' ||
     (plan.conclusion_status === 'manual_confirmation_ready' && !ready);
@@ -133,7 +144,17 @@ function TradingPlanSummary({ plan }: { plan: DailyTradingPlanResponse }) {
           {quoteTime(plan.review_expires_at)}
         </p>
       )}
-      {blocked && blocker && (
+      {reviewMismatch && (
+        <p
+          role="status"
+          className="mt-1 text-sm text-[var(--app-warning-text)]"
+        >
+          {locale === 'zh'
+            ? '候选与当前计划未能核对一致，等待重新核验。'
+            : 'Candidates and plan do not match. Waiting for verification.'}
+        </p>
+      )}
+      {blocked && !reviewMismatch && blocker && (
         <p
           role="status"
           className="mt-1 text-sm text-[var(--app-warning-text)]"
@@ -155,7 +176,7 @@ function TradingPlanSummary({ plan }: { plan: DailyTradingPlanResponse }) {
       {ticket && (
         <MorningTicketReview plan={plan} ticket={ticket} locale={locale} />
       )}
-      <NotificationChannel plan={plan} locale={locale} />
+      <NotificationChannel channel={plan.notification} locale={locale} />
       {ready ? (
         <div className="mt-3">
           <a

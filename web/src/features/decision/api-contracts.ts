@@ -119,6 +119,8 @@ export type StrategyAttributionGateEvidence = {
 };
 
 export type DecisionCandidate = {
+  allocation_quantity?: number | null;
+  allocation_status?: string | null;
   action_id: number | null;
   action: DecisionAction;
   symbol: string;
@@ -216,6 +218,7 @@ export type DecisionCandidate = {
 };
 
 export type DecisionResponse = {
+  review_stage?: 'screening';
   lane: DecisionLane;
   decision_date: string;
   generated_at: string;
@@ -337,10 +340,27 @@ export type ResearchOperationInstruments = {
   authority_effect: 'none';
 };
 
+export type PublishedTicketSummary = Pick<
+  DailyTradingPlanResponse,
+  'ticket_review' | 'notification'
+> & {
+  decision_date: string;
+  generation: Pick<
+    NonNullable<DecisionResponse['generation']>,
+    'run_date' | 'status' | 'scan_run_id'
+  >;
+  read_only: true;
+  authorizes_execution: false;
+};
+
 export type DailyTradingPlanResponse = {
   review_expires_at?: string | null;
   ticket_review?: TicketReview | null;
-  notification?: { type: string; configured: boolean };
+  notification?: {
+    type: string;
+    configured: boolean;
+    intraday_ticket_alerts?: boolean;
+  };
   schema_version: string;
   plan_date: string | null;
   generated_at: string | null;

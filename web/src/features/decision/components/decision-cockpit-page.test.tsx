@@ -6238,6 +6238,47 @@ test('links decision candidates to holding attribution review', async () => {
   );
 });
 
+test.each([0, 100, 600])(
+  'matches the screened quantity of %i against the current reviewed intent',
+  async (quantity) => {
+    renderDecisionCockpit({
+      todayResponse: {
+        ...dailyDecision,
+        review_stage: 'screening',
+        requires_manual_confirmation: false,
+        summary: {
+          ...dailyDecision.summary,
+          ready_for_manual_confirmation_count: 0,
+        },
+        candidates: [
+          {
+            ...dailyDecision.candidates[0]!,
+            allocation_quantity: quantity,
+            manual_confirmation_status:
+              quantity > 0 ? 'awaiting_plan_review' : 'allocation_unavailable',
+          },
+        ],
+      },
+    });
+    const panel = await findDailyTradingPlanWith(
+      quantity === 600
+        ? 'Manual confirmation ready'
+        : 'Candidates and plan do not match',
+    );
+    expect(panel.querySelectorAll('a[href="/trading"]')).toHaveLength(
+      quantity === 600 ? 1 : 0,
+    );
+    await expandDecisionCandidates();
+    const card = await screen.findByTestId('decision-candidate-card-600519');
+    const link = within(card).queryByRole('link', {
+      name: /Open trading review/,
+    });
+    if (quantity === 600) expect(link?.getAttribute('href')).toBe('/trading');
+    else expect(link).toBeNull();
+    if (!quantity) expect(card.textContent).toContain('No eligible quantity');
+  },
+);
+
 test('keeps decision cockpit candidates accessible on narrow responsive layouts', async () => {
   renderDecisionCockpit();
 

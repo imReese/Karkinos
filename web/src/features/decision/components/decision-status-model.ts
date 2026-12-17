@@ -75,6 +75,14 @@ export function validationLabel(candidate: DecisionCandidate, locale: Locale) {
 }
 
 export function manualStatus(candidate: DecisionCandidate, locale: Locale) {
+  if (candidate.manual_confirmation_status === 'allocation_unavailable') {
+    return locale === 'zh' ? '无可分配数量' : 'No eligible quantity';
+  }
+  if (candidate.manual_confirmation_status === 'awaiting_plan_review') {
+    return locale === 'zh'
+      ? '初筛通过，须核验当前计划'
+      : 'Screened, current plan verification required';
+  }
   if (
     candidate.manual_confirmation_status === 'ready_for_manual_confirmation'
   ) {

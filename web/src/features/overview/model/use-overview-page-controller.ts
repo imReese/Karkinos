@@ -8,7 +8,8 @@ import {
   useMarketCalendarQuery,
   useDailyTradingPlanQuery,
   useResearchSimulationPreviewQuery,
-  useTodayDecisionQuery,
+  usePublishedTicketsQuery,
+  publishedTicket,
   type EquityCurveRange,
 } from '../overview-feature-boundary';
 
@@ -40,13 +41,17 @@ export function useOverviewPageController() {
     'SSE',
     accountReady && analysisView === 'calendar',
   );
+  const publication = usePublishedTicketsQuery(!marketClosed);
+  const earlyTicket =
+    !accountReady && !publication.isError
+      ? publishedTicket(publication.data)
+      : null;
   const tradingPlan = useDailyTradingPlanQuery(accountReady);
   const researchPreview = useResearchSimulationPreviewQuery(
     accountReady &&
       researchPreviewOpen &&
       !tradingPlan.data?.research_simulation_preview,
   );
-  const todayDecision = useTodayDecisionQuery(accountReady && !marketClosed);
   return {
     copy,
     account,
@@ -56,7 +61,8 @@ export function useOverviewPageController() {
     tradingPlan,
     researchPreview,
     setResearchPreviewOpen,
-    todayDecision,
+    publication,
+    earlyTicket,
     marketClosed,
     analysisView,
     setAnalysisView,
