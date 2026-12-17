@@ -290,11 +290,7 @@ def test_existing_get_adds_only_a_nullable_history_sibling(monkeypatch):
         "resolve_latest_verified_research_operation_preview",
         lambda *_args, **_kwargs: {},
     )
-    monkeypatch.setattr(
-        "server.services.decision.plan.build_daily_trading_plan",
-        lambda **_kwargs: {},
-    )
-    monkeypatch.setattr(decision, "_trading_plan_positions", lambda *_a, **_k: [])
+    monkeypatch.setattr(decision, "_trading_plan_positions", lambda *_a, **_k: {})
     monkeypatch.setattr(
         decision, "_current_account_action_evidence", lambda *_a, **_k: ([], "")
     )
@@ -319,7 +315,12 @@ def test_existing_get_adds_only_a_nullable_history_sibling(monkeypatch):
             "server.projections.account_action_recommendation.resolve_historical_research_comparison",
             lambda *_a, **_k: value,
         )
-        result = decision._build_daily_trading_plan_for_state(SimpleNamespace(), {}, {})
+        result = decision._build_daily_trading_plan_for_state(
+            SimpleNamespace(), {"decision_date": "2026-06-12", "candidates": []}, {}
+        )
+        assert result["manual_ready_count"] == 0
+        assert result["review_expires_at"] is None
+        assert result["ticket_review"] is None
         assert result["historical_research_comparison"] is value
         assert result["account_action_recommendation"] is recommendation
         assert (
