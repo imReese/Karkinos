@@ -326,13 +326,18 @@ def _daily_report(
     if formal_only:
         candidates = [item for item in candidates if item["report_authoritative"]]
     if include_receipts or formal_only:
+        published = (
+            aware_datetime(completed_attempts[0]["finished_at"])
+            if len(completed_attempts) == 1
+            else None
+        )
         for candidate in candidates:
             if candidate["report_authoritative"]:
                 matches = tickets[(candidate["action_id"], candidate["scan_run_id"])]
                 if len(matches) == 1:
                     if include_receipts:
                         candidate["account_review"] = account_execution_review(
-                            db, candidate, matches[0]
+                            db, candidate, matches[0], published=published
                         )
                     else:
                         candidate["plan"] = verified_ticket_plan(candidate, matches[0])
@@ -564,8 +569,22 @@ def _preparation_summary(row: dict[str, Any]) -> dict[str, Any]:
 def _attempt_summary(row: dict[str, Any]) -> dict[str, Any]:
     payload = _payload(row)
     failure_code = payload.get("failure_code") or payload.get("error_type")
+    notification = payload.get("notification")
+    delivery = notification.get("status") if isinstance(notification, dict) else None
     return {
         **_run_identity(row),
+        # Older "sent" values include console writes. Do not infer a channel.
+        "notification_status": delivery
+        if delivery
+        in (
+            "console_only",
+            "provider_accepted",
+            "not_configured",
+            "failed",
+            "skipped_duplicate_evidence",
+            "notifier_unavailable",
+        )
+        else "unverified",
         "decision_outcome": payload.get("decision_outcome"),
         "result_run_id": payload.get("result_run_id"),
         "result_plan_date": payload.get("result_plan_date"),

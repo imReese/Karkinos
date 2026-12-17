@@ -18,6 +18,7 @@ from data.market_daily_store import (
     stock_receipt_uses_provider_units,
 )
 from data.meta_store_connection import connect_meta_sqlite
+from server.contracts.quote_ingestion import quote_timestamp_instant
 from server.persistence.connection import connect_sqlite
 
 
@@ -67,14 +68,46 @@ def replay_research_dataset_snapshot(
         raise CandidateOutcomeStoreUnavailable from exc
 
 
-def read_frozen_stock_quotes(
-    app_path: Path, day: date, valuation_id: str
-) -> dict[str, dict]:
-    """Bind observations to one completed decision refresh, never the latest tick."""
+def _completion_digest(
+    meta: dict,
+    finished: str,
+    count: int,
+    cached: int,
+    error: str | None,
+    *,
+    scheduler: bool,
+) -> str:
+    """Recreate the completion before publication added the requested scope."""
     from server.persistence.financial_facts_quote_ingestion_uow import (
         quote_completion_fingerprint,
     )
 
+    derived = {
+        "quote_publication_completion_fingerprint",
+        "valuation_snapshot_id",
+        "valuation_snapshot_status",
+        "requested_symbols",
+        "instrument_types",
+        "quote_ingestion_contract",
+    }
+    # The scheduler includes asset_types in its original completion.
+    if not scheduler:
+        derived.add("asset_types")
+    return quote_completion_fingerprint(
+        finished_at=finished,
+        status="success",
+        success_count=count,
+        failure_count=0,
+        cache_hit_count=cached,
+        error_message=error,
+        metadata={k: v for k, v in meta.items() if k not in derived},
+    )
+
+
+def read_frozen_stock_quotes(
+    app_path: Path, day: date, valuation_id: str
+) -> dict[str, dict]:
+    """Bind observations to one completed decision refresh, never the latest tick."""
     try:
         with closing(connect_sqlite(app_path, readonly=True)) as conn:
             conn.execute("BEGIN")
@@ -88,29 +121,8 @@ def read_frozen_stock_quotes(
             matches = []
             for run_id, raw, finished, count, cached, error in runs:
                 meta = json.loads(raw)
-                # The writer adds publication and request scope after hashing
-                # the fetch completion. Recompute its exact original payload.
-                digest = quote_completion_fingerprint(
-                    finished_at=finished,
-                    status="success",
-                    success_count=count,
-                    failure_count=0,
-                    cache_hit_count=cached,
-                    error_message=error,
-                    metadata={
-                        k: v
-                        for k, v in meta.items()
-                        if k
-                        not in {
-                            "quote_publication_completion_fingerprint",
-                            "valuation_snapshot_id",
-                            "valuation_snapshot_status",
-                            "requested_symbols",
-                            "instrument_types",
-                            "asset_types",
-                            "quote_ingestion_contract",
-                        }
-                    },
+                digest = _completion_digest(
+                    meta, finished, count, cached, error, scheduler=False
                 )
                 if (
                     meta.get("valuation_snapshot_id") == valuation_id
@@ -175,6 +187,55 @@ def read_frozen_stock_quotes(
         OverflowError,
     ):
         return {}
+
+
+def verified_ticket_quote_run(
+    app_path: Path,
+    *,
+    symbol: str,
+    stamp: datetime,
+    source: str,
+    price: Decimal,
+    published: datetime,
+) -> str | None:
+    """Match a later ticket quote to one completed stock poll before publication."""
+    instant = quote_timestamp_instant(stamp)
+    try:
+        with closing(connect_sqlite(app_path, readonly=True)) as conn:
+            rows = conn.execute(
+                """SELECT q.price, q.timestamp, q.quote_source, r.finished_at, r.run_id,
+                          r.metadata_json, r.success_count, r.cache_hit_count, r.error_message
+                   FROM quote_snapshots q JOIN quote_fetch_runs r ON q.fetch_run_id=r.run_id
+                   WHERE q.symbol=? AND q.instrument_type='stock' AND q.asset_class='stock'
+                     AND q.quote_instant_utc=? AND q.quote_status='live' AND q.provider_status='live'
+                     AND q.stale_reason IS NULL AND q.captured_reason='scheduler_poll'
+                     AND q.provider_name=r.provider AND r.asset_type='stock'
+                     AND r.trigger='scheduler_poll' AND r.status='success'
+                     AND r.success_count>0 AND r.failure_count=0""",
+                (symbol, instant.isoformat(timespec="microseconds")),
+            ).fetchall()
+        if len(rows) != 1:
+            return None
+        value, timestamp, origin, finished, run_id, raw, count, cached, error = rows[0]
+        meta = json.loads(raw)
+        if not isinstance(meta, dict):
+            return None
+        if (
+            origin == source
+            and meta.get("trigger") == "scheduler_poll"
+            and isinstance(meta.get("success_symbols"), list)
+            and meta["success_symbols"].count(symbol) == 1
+            and count == len(meta["success_symbols"])
+            and meta.get("quote_publication_completion_fingerprint")
+            == _completion_digest(meta, finished, count, cached, error, scheduler=True)
+            and quote_timestamp_instant(timestamp) == instant
+            and instant <= quote_timestamp_instant(finished) <= published
+            and _positive_decimal(value) == price
+        ):
+            return str(run_id)
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return None
+    return None
 
 
 class CandidateOutcomeReceiptReader:

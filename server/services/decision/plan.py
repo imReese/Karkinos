@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from decimal import Decimal
 from typing import Any
 
 from execution.manual_trade_fees import (
@@ -50,6 +51,7 @@ from server.services.decision.daily_trading_plan_support import int_value as _in
 from server.services.decision.daily_trading_plan_support import mapping as _dict
 from server.services.decision.daily_trading_plan_support import side as _side
 from server.services.decision.daily_trading_plan_support import status as _status
+from server.services.decision.daily_trading_plan_support import ticket_amounts
 from server.services.research.daily_research_operation_preview import (
     project_daily_research_operation_preview,
     unavailable_daily_research_operation_preview,
@@ -177,6 +179,44 @@ def build_daily_trading_plan(
     }
 
 
+def apply_account_review(plan: dict[str, Any], reasons: list[str]) -> dict[str, Any]:
+    """Project review eligibility after checking the current account and scan.
+
+    The original plan remains the input to evidence fingerprints and paper
+    evaluation. Keep the calculated estimates available for inspection.
+    """
+    if not plan["manual_ready_count"] or not reasons:
+        return plan
+    target = (
+        "market"
+        if any(reason.startswith("market_quote_") for reason in reasons)
+        else "decision"
+    )
+    blockers = list(plan["blockers"])
+    intents = []
+    for intent in plan["order_intents"]:
+        if intent["submission_status"] == "manual_confirmation_required":
+            intent = {
+                **intent,
+                "submission_status": "blocked_by_account_review",
+                "manual_confirmation_status": "blocked",
+            }
+            blockers.append(
+                {**_blocker(intent, reasons[0], target), "reasons": reasons}
+            )
+        intents.append(intent)
+    return {
+        **plan,
+        "conclusion_status": "review_blocked",
+        "primary_target": target,
+        "manual_ready_count": 0,
+        "order_intents": intents,
+        "blockers": blockers,
+        "blocked_count": len(blockers),
+        "blocker_summary": _blocker_summary(blockers),
+    }
+
+
 def _candidate_blocker(
     candidate: dict[str, Any],
     *,
@@ -251,7 +291,6 @@ def _order_intent_preview(
     if side is None or price <= 0 or quantity <= 0:
         return None
 
-    gross_amount = quantity * price
     fee = resolve_manual_trade_fee_breakdown(
         config,
         asset_class=str(candidate.get("asset_class") or "stock"),
@@ -262,10 +301,12 @@ def _order_intent_preview(
     )
     fee_breakdown = fee.fee_breakdown_json if fee is not None else {}
     total_fee = float(fee.total_fee) if fee is not None else 0.0
-    net_cash_impact = (
-        -(gross_amount + total_fee) if side == "buy" else gross_amount - total_fee
+    gross, net = ticket_amounts(
+        side, Decimal(str(quantity)), Decimal(str(price)), Decimal(str(total_fee))
     )
-    available_cash_after = available_cash + net_cash_impact
+    gross_amount = float(gross)
+    net_cash_impact = float(net)
+    available_cash_after = float(Decimal(str(available_cash)) + net)
     cash_shortfall = max(-available_cash_after, 0.0) if side == "buy" else 0.0
     cash_status = "insufficient_cash" if cash_shortfall > 0 else "sufficient"
     constraint_checks = _constraint_checks(

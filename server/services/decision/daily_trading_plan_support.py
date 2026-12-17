@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 _BLOCKER_CATEGORY_ORDER = {
@@ -12,6 +13,14 @@ _BLOCKER_CATEGORY_ORDER = {
     "evidence_not_ready": 4,
     "other": 9,
 }
+
+
+def ticket_amounts(
+    side: str, quantity: Decimal, price: Decimal, fee: Decimal
+) -> tuple[Decimal, Decimal]:
+    """Use the quoted price and the fee owner's precision for both plan and review."""
+    gross = quantity * price
+    return gross, (gross if side == "sell" else -gross) - fee
 
 
 def blocker_summary(blockers: list[dict[str, Any]]) -> list[dict[str, Any]]:

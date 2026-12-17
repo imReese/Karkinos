@@ -794,6 +794,15 @@ def test_limit_close_comparison_uses_ticket_cash_and_requires_every_formal_close
     report["authoritative_candidate_count"] = 1
     quote["price"] = "9.99"
     assert evaluate()["limit_close_difference"] is None
+    quote["timestamp"] = "2026-09-23T09:36:03+08:00"
+    plan["quote_timestamp"] = "2026-09-23T09:36:27+08:00"
+    assert evaluate()["limit_close_difference"] is None
+    plan["poll_run_id"] = "verified-later-poll"
+    assert Decimal(evaluate()["limit_close_difference"]) == Decimal("-30.51")
+    plan["quote_timestamp"] = quote["timestamp"]
+    assert evaluate()["limit_close_difference"] is None
+    plan["quote_timestamp"] = "invalid"
+    assert evaluate()["limit_close_difference"] is None
     quote["price"] = "10"
     candidate["report_authoritative"] = False
     assert "limit_close_difference" not in evaluate()["items"][0]

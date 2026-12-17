@@ -124,6 +124,69 @@ def add_ticket_observations(db: Any, report: dict[str, Any], now: datetime) -> N
         logger.warning("Ticket close snapshot unavailable", exc_info=True)
 
 
+def current_ticket_review(
+    db: Any, day: str, scan: dict[str, Any], now: datetime
+) -> dict[str, Any] | None:
+    """Join a published ticket to today's verified scan, never by ticker alone."""
+    if not (
+        db
+        and scan.get("verified") is True
+        and scan.get("status") == "completed"
+        and scan.get("run_id")
+        and scan.get("output_fingerprint")
+        and now.astimezone(SHANGHAI_TZ).date().isoformat() == day
+    ):
+        return None
+    try:
+        report = daily_decision_report.get_daily_decision_report(
+            db, day, formal_only=True
+        )
+        published = daily_decision_report.ticket_publication(report)
+        if (
+            not published
+            or published > now
+            or not any(
+                s["integrity_valid"]
+                and s["run_id"] == scan["run_id"]
+                and s["output_fingerprint"] == scan["output_fingerprint"]
+                for s in report["scans"]
+            )
+        ):
+            return None
+        add_ticket_observations(db, report, now)
+        entries = []
+        for c in report["candidates"]:
+            review = c.get("account_review")
+            if not review or not c["strategy_id"] or c["scan_run_id"] != scan["run_id"]:
+                continue
+            entries.append(
+                {
+                    "symbol": c["symbol"],
+                    "side": c["direction"],
+                    "strategy_id": c["strategy_id"],
+                    "action_id": c["action_id"],
+                    "reference_date": c["frozen_market_date"],
+                    "reference_close": c["frozen_price"],
+                    "limit_price": review["plan"]["limit_price"],
+                    "limit_quote_at": review["plan"].get("quote_timestamp"),
+                    "last_observation": c.get("last_observation"),
+                    "actual": review["actual"],
+                }
+            )
+        return {
+            "day": day,
+            "scan_run_id": scan["run_id"],
+            "published_at": published.astimezone(SHANGHAI_TZ).isoformat(),
+            "notification_status": report["attempts"][0]["notification_status"],
+            "entries": entries,
+            "read_only": True,
+            "authorizes_execution": False,
+        }
+    except Exception:
+        logger.warning("Ticket comparison unavailable", exc_info=True)
+        return None
+
+
 def capture_ticket_close(db: Any, now: datetime, clock: Callable[[], datetime]) -> None:
     """Retry missing daily receipts later. Never persist a partial total."""
     if now.utcoffset() is None:
@@ -161,6 +224,13 @@ def capture_ticket_close(db: Any, now: datetime, clock: Callable[[], datetime]) 
         ),
         "quote_runs": sorted(
             {row["decision_quote"]["run_id"] for row in outcomes["items"]}
+            | {
+                c["account_review"]["plan"]["poll_run_id"]
+                for c in report["candidates"]
+                if c["report_authoritative"]
+                and c.get("account_review")
+                and c["account_review"]["plan"].get("poll_run_id")
+            }
         ),
         "execution_counts": dict(
             Counter(execution_state(c) for c in report["candidates"])

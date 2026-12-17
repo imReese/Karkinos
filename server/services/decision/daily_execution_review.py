@@ -2,21 +2,58 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from server.contracts.financial_values import decimal_from_mapping
+from server.persistence.daily_candidate_outcome_store import verified_ticket_quote_run
 from server.persistence.database_identity import optional_database_path
 from server.persistence.decision_outcome_reviews import (
     DecisionOutcomeReviewStore,
     DecisionReviewDatabaseError,
 )
+from server.services.decision.daily_decision_evidence_contracts import (
+    DAILY_CANDIDATE_MANUAL_TICKET_SCHEMA_VERSION,
+    DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS,
+)
 from server.services.decision.daily_decision_evidence_identity import (
     manual_ticket_candidate_fingerprint,
 )
+from server.services.decision.daily_decision_evidence_values import (
+    aware_datetime,
+    shanghai_date,
+)
+from server.services.decision.daily_trading_plan_support import ticket_amounts
 from server.services.decision.decision_outcome_review import (
     build_decision_outcome_review_target,
 )
+
+
+def _matches_legacy_arithmetic(ticket: dict[str, Any]) -> bool:
+    """Reproduce the previous writer exactly, without rounding stored differences away."""
+    fields = (
+        "quantity",
+        "limit_price",
+        "estimated_total_fee",
+        "estimated_gross_amount",
+        "estimated_net_cash_impact",
+    )
+    if (
+        ticket.get("schema_version") != DAILY_CANDIDATE_MANUAL_TICKET_SCHEMA_VERSION
+        or ticket.get("asset_class") != "stock"
+        or any(
+            type(ticket.get(k)) is not float or f"{k}_decimal" in ticket for k in fields
+        )
+    ):
+        return False
+    gross = ticket["quantity"] * ticket["limit_price"]
+    fee = ticket["estimated_total_fee"]
+    net = gross - fee if ticket["side"] == "sell" else -(gross + fee)
+    return (ticket["estimated_gross_amount"], ticket["estimated_net_cash_impact"]) == (
+        gross,
+        net,
+    )
 
 
 def verified_ticket_plan(
@@ -44,16 +81,18 @@ def verified_ticket_plan(
         fee = decimal_from_mapping(ticket, "estimated_total_fee")
         gross = decimal_from_mapping(ticket, "estimated_gross_amount")
         cash = decimal_from_mapping(ticket, "estimated_net_cash_impact")
-        sign = 1 if ticket["side"] == "sell" else -1
         if (
             quantity <= 0
             or quantity != quantity.to_integral_value()
             or price <= 0
             or fee < 0
-            or gross != quantity * price
-            or cash != sign * gross - fee
         ):
             return None
+        expected = ticket_amounts(ticket["side"], quantity, price, fee)
+        if (gross, cash) != expected:
+            if not _matches_legacy_arithmetic(ticket):
+                return None
+            gross, cash = expected
     except (KeyError, ValueError, InvalidOperation):
         return None
 
@@ -67,11 +106,46 @@ def verified_ticket_plan(
 
 
 def account_execution_review(
-    db: Any, candidate: dict[str, Any], ticket: dict[str, Any]
+    db: Any,
+    candidate: dict[str, Any],
+    ticket: dict[str, Any],
+    *,
+    published: datetime | None = None,
 ) -> dict[str, Any] | None:
     plan = verified_ticket_plan(candidate, ticket)
     if plan is None:
         return None
+    quote = ticket.get("market_quote")
+    if isinstance(quote, dict) and published:
+        stamp = aware_datetime(quote.get("timestamp"))
+        try:
+            quoted_price = decimal_from_mapping(quote, "price")
+        except (KeyError, ValueError, InvalidOperation):
+            quoted_price = None
+        if (
+            stamp
+            and quoted_price == Decimal(plan["limit_price"])
+            and shanghai_date(stamp) == candidate["decision_date"]
+            and stamp <= published
+        ):
+            plan["quote_timestamp"] = stamp.isoformat()
+            source = quote.get("source")
+            if (
+                source
+                and type(quote.get("age_seconds_at_decision")) is int
+                and 0
+                <= quote["age_seconds_at_decision"]
+                <= DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS
+                and (path := optional_database_path(db)) is not None
+            ):
+                plan["poll_run_id"] = verified_ticket_quote_run(
+                    path,
+                    symbol=candidate["symbol"],
+                    stamp=stamp,
+                    source=source,
+                    price=Decimal(plan["limit_price"]),
+                    published=published,
+                )
     try:
         actual = _account_facts(db, candidate)
     except (

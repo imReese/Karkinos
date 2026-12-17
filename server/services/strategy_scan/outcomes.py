@@ -322,6 +322,25 @@ def _evaluate_item(
     return result
 
 
+def _verified_ticket_price(plan: Mapping[str, Any], quote: Mapping[str, Any]) -> bool:
+    if Decimal(plan["limit_price"]) == Decimal(quote["price"]):
+        return True
+    # A newer scheduler poll can supersede the scan mark before publication.
+    # Only the execution review can bind that poll to the signed ticket.
+    if not plan.get("poll_run_id"):
+        return False
+    try:
+        ticket_at = datetime.fromisoformat(plan["quote_timestamp"])
+        scanned_at = datetime.fromisoformat(quote["timestamp"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return (
+        scanned_at.utcoffset() is not None
+        and ticket_at.utcoffset() is not None
+        and scanned_at < ticket_at
+    )
+
+
 def _add_price_review(
     item: Mapping[str, Any],
     result: dict[str, Any],
@@ -353,7 +372,7 @@ def _add_price_review(
             if (
                 plan
                 and result["report_authoritative"]
-                and Decimal(plan["limit_price"]) == Decimal(quote["price"])
+                and _verified_ticket_price(plan, quote)
             ):
                 units = (
                     plan["quantity"]

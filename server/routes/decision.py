@@ -266,7 +266,15 @@ def _build_daily_trading_plan_for_state(
     *,
     include_research_simulation_preview: bool = False,
 ) -> dict[str, Any]:
-    from server.services.decision.plan import build_daily_trading_plan
+    from notification.notifier import notification_configuration_status
+    from server.services.decision.daily_decision_policy_gates import (
+        manual_review_deadline,
+    )
+    from server.services.decision.daily_ticket_review import current_ticket_review
+    from server.services.decision.plan import (
+        apply_account_review,
+        build_daily_trading_plan,
+    )
     from server.services.research.daily_research_operation_preview import (
         resolve_latest_verified_research_operation_preview,
     )
@@ -305,6 +313,15 @@ def _build_daily_trading_plan_for_state(
         trading_plan=plan,
         promoted_scan=promoted_scan,
     )
+    if include_research_simulation_preview:
+        plan["research_simulation_preview"] = _research_simulation_preview_for_state(
+            state,
+            decision_payload=decision_payload,
+            trading_plan=plan,
+            portfolio_context=portfolio_context,
+        )
+    plan = apply_account_review(plan, current_blockers)
+    plan["review_expires_at"] = manual_review_deadline(plan)
     plan["account_action_recommendation"] = build_account_action_recommendation(
         decision_payload=decision_payload,
         trading_plan=plan,
@@ -321,16 +338,18 @@ def _build_daily_trading_plan_for_state(
     plan["historical_research_comparison"] = resolve_historical_research_comparison(
         getattr(state, "db", None)
     )
-    if include_research_simulation_preview:
-        plan["research_simulation_preview"] = _research_simulation_preview_for_state(
-            state,
-            decision_payload=decision_payload,
-            trading_plan=plan,
-            portfolio_context=portfolio_context,
-        )
     plan["research_operation_instruments"] = build_research_operation_instruments(
         getattr(state, "db", None),
         plan.get("research_operation_preview"),
+    )
+    plan["notification"] = notification_configuration_status(
+        getattr(getattr(state, "config", None), "notification", None) or {}
+    )
+    plan["ticket_review"] = current_ticket_review(
+        getattr(state, "db", None),
+        plan["plan_date"],
+        promoted_scan,
+        datetime.now(timezone.utc),
     )
     return plan
 
@@ -442,6 +461,7 @@ def _current_account_action_evidence(
     )
     from server.services.decision.daily_decision_policy_gates import (
         current_account_action_evidence_blockers,
+        manual_quote_blockers,
     )
 
     additional_blockers: list[str] = []
@@ -454,12 +474,19 @@ def _current_account_action_evidence(
     additional_blockers.extend(qualification_blockers)
     # A rejected saved scan cannot become actionable through a page read.
     # Keep its recorded blockers without replaying the full market to deny it again.
-    if (
-        promoted_scan.get("verified") is True
-        and promoted_scan.get("status") == "blocked"
+    if promoted_scan.get("verified") is not True and trading_plan.get(
+        "manual_ready_count"
     ):
+        additional_blockers.append("verified_promoted_strategy_scan_unavailable")
+    elif promoted_scan.get("status") == "blocked":
         additional_blockers.append("promoted_strategy_scan_current_inputs_not_replayed")
-    if promoted_scan.get("verified") is True and promoted_scan.get("status") in {
+    price_blockers = manual_quote_blockers(trading_plan, datetime.now(timezone.utc))
+    additional_blockers.extend(price_blockers)
+    if price_blockers:
+        # There is no valid review to admit. Preserve the signal, but do
+        # not claim current portfolio eligibility without a full replay.
+        additional_blockers.append("promoted_strategy_scan_current_inputs_not_replayed")
+    elif promoted_scan.get("verified") is True and promoted_scan.get("status") in {
         "completed",
         "completed_no_signal",
     }:
@@ -492,6 +519,9 @@ def _current_account_action_evidence(
             additional_blockers.append(
                 "promoted_strategy_scan_current_evidence_unavailable"
             )
+        additional_blockers.extend(
+            manual_quote_blockers(trading_plan, datetime.now(timezone.utc))
+        )
     blockers = current_account_action_evidence_blockers(
         decision_payload=decision_payload,
         trading_plan=trading_plan,

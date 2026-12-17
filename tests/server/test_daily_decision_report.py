@@ -888,6 +888,27 @@ def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
     assert comparison()["plan"]["quantity"] == 400
     assert comparison()["actual"] == {"status": "no_linked_record"}
     morning = datetime.fromisoformat("2026-09-24T09:38:00+08:00")
+    from server.services.decision.daily_ticket_review import current_ticket_review
+
+    scan = {
+        "run_id": "scan:one",
+        "verified": True,
+        "status": "completed",
+        "output_fingerprint": report._payload(runs.rows[0])["output_fingerprint"],
+    }
+    review = current_ticket_review(db, "2026-09-24", scan, morning)
+    assert review and review["authorizes_execution"] is False
+    assert review["entries"][0]["reference_close"] == 22.03
+    assert review["entries"][0]["limit_price"] == "22"
+    assert review["entries"][0]["last_observation"] is None
+    for change in (
+        {"verified": False},
+        {"output_fingerprint": "other"},
+        {"run_id": "other"},
+    ):
+        assert (
+            current_ticket_review(db, "2026-09-24", {**scan, **change}, morning) is None
+        )
     assert report.tracked_ticket_symbols(db, morning) == {"600869"}
     assert report.tracked_ticket_symbols(db, morning - timedelta(minutes=2)) == set()
     assert report.tracked_ticket_symbols(db, morning.replace(hour=12)) == set()
@@ -1000,3 +1021,141 @@ def test_post_publication_observation_excludes_early_future_and_unhealthy_prices
     assert mark("2026-09-24T01:38:00+00:00")["change_from_limit_pct"] == 10
     quote["quote_status"] = "stale"
     assert mark("2026-09-24T09:59:59+08:00") is None
+
+
+def test_only_matching_completed_stock_poll_can_verify_a_later_ticket_quote(tmp_path):
+    from decimal import Decimal
+
+    from server.contracts.quote_ingestion import QuoteIngestionCommand
+    from server.db import AppDatabase
+    from server.persistence.daily_candidate_outcome_store import (
+        verified_ticket_quote_run,
+    )
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    stamp = datetime.fromisoformat("2026-09-24T09:36:27+08:00")
+    db.create_quote_fetch_run(
+        run_id="poll",
+        started_at="2026-09-24T09:36:29",
+        trigger="scheduler_poll",
+        status="running",
+        provider="fixture",
+        asset_type="stock",
+        symbol_count=1,
+        metadata={"requested_symbols": ["600869"], "instrument_types": ["stock"]},
+    )
+    db.persist_quote_ingestion_sync(
+        QuoteIngestionCommand(
+            symbol="600869",
+            asset_type="stock",
+            price=22,
+            volume=10,
+            quote_timestamp=stamp.isoformat(),
+            captured_at="2026-09-24T09:36:29+08:00",
+            quote_source="fixture_live",
+            provider_name="fixture",
+            quote_status="live",
+            provider_status="live",
+            captured_reason="scheduler_poll",
+            fetch_run_id="poll",
+        )
+    )
+    args = dict(
+        symbol="600869",
+        stamp=stamp,
+        source="fixture_live",
+        price=Decimal("22.00"),
+        published=stamp + timedelta(seconds=35),
+    )
+    assert verified_ticket_quote_run(db.path, **args) is None
+    db.finish_quote_fetch_run(
+        run_id="poll",
+        finished_at="2026-09-24T09:36:30",
+        status="success",
+        success_count=1,
+        metadata={
+            "trigger": "scheduler_poll",
+            "success_symbols": ["600869"],
+            "asset_types": ["stock"],
+            "symbols": ["600869"],
+        },
+    )
+    assert verified_ticket_quote_run(db.path, **args) == "poll"
+    for change in (
+        {"published": stamp},
+        {"stamp": stamp + timedelta(microseconds=1)},
+        {"price": Decimal("22.01")},
+        {"source": "other"},
+        {"symbol": "600870"},
+    ):
+        assert verified_ticket_quote_run(db.path, **{**args, **change}) is None
+
+
+@pytest.mark.parametrize("side", ["sell", "buy"])
+def test_ticket_plan_replays_original_float_arithmetic_without_amount_tolerance(side):
+    from decimal import Decimal
+    from math import inf, nextafter
+
+    from server.services.decision.daily_decision_evidence_contracts import (
+        DAILY_CANDIDATE_MANUAL_TICKET_SCHEMA_VERSION,
+    )
+    from server.services.decision.daily_decision_evidence_identity import (
+        manual_ticket_candidate_fingerprint,
+    )
+    from server.services.decision.daily_execution_review import verified_ticket_plan
+
+    candidate = dict(
+        decision_date="2026-09-24", symbol="600869", direction=side, action_id=43
+    )
+    gross = 9.71 * 100.0
+    sign = 1 if side == "sell" else -1
+    cash = sign * gross - 5.5
+    ticket = dict(
+        schema_version=DAILY_CANDIDATE_MANUAL_TICKET_SCHEMA_VERSION,
+        asset_class="stock",
+        plan_date=candidate["decision_date"],
+        symbol=candidate["symbol"],
+        side=side,
+        action_id=candidate["action_id"],
+        manual_confirmation_required=True,
+        authorizes_execution=False,
+        broker_submission_enabled=False,
+        order_type="limit",
+        risk_gate_status="passed",
+        limit_price=9.71,
+        quantity=100.0,
+        estimated_total_fee=5.5,
+        estimated_gross_amount=gross,
+        estimated_net_cash_impact=cash,
+    )
+
+    def signed(**changes):
+        raw = {**ticket, **changes}
+        return {
+            **raw,
+            "ticket_candidate_fingerprint": manual_ticket_candidate_fingerprint(raw),
+        }
+
+    saved = signed()
+    plan = verified_ticket_plan(candidate, saved)
+    assert plan and Decimal(plan["gross_amount"]) == 971
+    assert Decimal(plan["net_cash_impact"]) == sign * 971 - Decimal("5.5")
+    assert saved == signed()
+    assert (
+        verified_ticket_plan(
+            candidate, {**saved, "ticket_candidate_fingerprint": "invalid"}
+        )
+        is None
+    )
+    for invalid in (
+        signed(estimated_gross_amount=nextafter(gross, inf)),
+        signed(estimated_net_cash_impact=nextafter(cash, inf)),
+        signed(estimated_net_cash_impact=cash + 0.01),
+        signed(estimated_net_cash_impact=str(cash)),
+        signed(estimated_gross_amount_decimal="971.01"),
+        signed(
+            estimated_gross_amount=971.01, estimated_net_cash_impact=sign * 971.01 - 5.5
+        ),
+    ):
+        assert verified_ticket_plan(candidate, invalid) is None

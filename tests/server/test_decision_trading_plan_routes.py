@@ -91,6 +91,67 @@ def test_blocked_scan_stays_blocked_without_replaying_market_inputs(monkeypatch)
             assert "fixture_current_replay_blocked" in blockers
 
 
+def test_expired_intent_blocks_both_plan_and_account_before_market_replay(monkeypatch):
+    from server.projections.account_action_recommendation import (
+        build_account_action_recommendation,
+    )
+    from server.services.decision.plan import apply_account_review
+
+    replays = []
+    monkeypatch.setattr(
+        "server.services.strategy_scan.promoted_strategy_universe_scan."
+        "PromotedStrategyUniverseScanService",
+        lambda **_: replays.append(True),
+    )
+    state = SimpleNamespace(db=object(), config=object(), trading_controls=None)
+    scan = {
+        "verified": True,
+        "status": "completed",
+        "strategy_bindings": [{"strategy_id": "fixture"}],
+    }
+    intent = {
+        "submission_status": "manual_confirmation_required",
+        "side": "buy",
+        "action_id": 1,
+        "symbol": "600001",
+        "estimated_price": 12,
+        "market_quote_price": 12,
+        "market_quote_source": "fixture",
+        "market_quote_timestamp": "2026-07-01T09:36:00+08:00",
+    }
+    plan = {
+        "manual_ready_count": 1,
+        "plan_date": "2026-07-01",
+        "order_intents": [intent],
+        "blockers": [],
+    }
+    clock = SimpleNamespace(
+        now=lambda _: datetime.fromisoformat("2026-07-01T09:41:01+08:00")
+    )
+    monkeypatch.setattr(decision_routes, "datetime", clock)
+    blockers, fingerprint = decision_routes._current_account_action_evidence(
+        state,
+        decision_payload={},
+        trading_plan=plan,
+        promoted_scan=scan,
+    )
+    assert not replays
+    assert "market_quote_too_old_for_decision" in blockers
+    current = apply_account_review(plan, blockers)
+    recommendation = build_account_action_recommendation(
+        decision_payload={},
+        trading_plan=current,
+        promoted_scan=scan,
+        current_evidence_blockers=blockers,
+        current_evidence_fingerprint=fingerprint,
+    )
+    assert recommendation["status"] == "blocked"
+    assert (
+        recommendation["actions"][0]["submission_status"] == "blocked_by_account_review"
+    )
+    assert current["manual_ready_count"] == 0
+
+
 class FakeDecisionDb:
     def __init__(self) -> None:
         self.manual_orders: list[dict] = []

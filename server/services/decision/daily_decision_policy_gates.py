@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.services.account.valuation_snapshot import is_asset_class_valuation_healthy
@@ -210,6 +211,46 @@ def build_daily_candidate_base_gate(
         "decision_in_window": decision_in_window,
         "plan_in_window": plan_in_window,
     }
+
+
+def manual_review_deadline(plan: dict[str, Any]) -> str | None:
+    """Earliest expiry among individually checked quotes for this review."""
+    times = [
+        aware_datetime(item.get("market_quote_timestamp"))
+        for item in object_list(plan.get("order_intents"))
+        if item.get("submission_status") == "manual_confirmation_required"
+    ]
+    if not times or None in times:
+        return None
+    first = min(stamp for stamp in times if stamp is not None)
+    return (
+        first + timedelta(seconds=DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS)
+    ).isoformat()
+
+
+def manual_quote_blockers(plan: dict[str, Any], now: datetime) -> list[str]:
+    """A recent portfolio quote cannot refresh an older individual ticket."""
+    reasons = []
+    for item in object_list(plan.get("order_intents")):
+        if item.get("submission_status") != "manual_confirmation_required":
+            continue
+        stamp = aware_datetime(item.get("market_quote_timestamp"))
+        if stamp is None:
+            reasons.append("market_quote_timestamp_missing_or_invalid")
+        elif shanghai_date(stamp) != plan.get("plan_date") or shanghai_date(
+            now
+        ) != plan.get("plan_date"):
+            reasons.append("market_quote_not_bound_to_plan_date")
+        elif stamp > now:
+            reasons.append("market_quote_after_decision_generation")
+        elif (now - stamp).total_seconds() > DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS:
+            reasons.append("market_quote_too_old_for_decision")
+        if not str(item.get("market_quote_source") or "").strip() or not (
+            item.get("market_quote_price") == item.get("estimated_price")
+            and (nonnegative_float(item.get("estimated_price")) or 0) > 0
+        ):
+            reasons.append("market_quote_not_bound_to_intent")
+    return list(dict.fromkeys(reasons))
 
 
 def current_account_action_evidence_blockers(

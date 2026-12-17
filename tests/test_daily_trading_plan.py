@@ -1,10 +1,47 @@
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
-from server.services.decision.plan import build_daily_trading_plan
+from server.services.decision.daily_decision_policy_gates import (
+    manual_quote_blockers,
+    manual_review_deadline,
+)
+from server.services.decision.plan import apply_account_review, build_daily_trading_plan
+
+
+def test_review_requires_fresh_evidence_for_every_manual_intent():
+    plan = _plan()
+    original = plan["order_intents"][0]
+    now = datetime.fromisoformat("2026-07-01T09:35:00+08:00")
+    assert manual_quote_blockers(plan, now) == []
+    plan["order_intents"].append(
+        {
+            **original,
+            "action_id": 2,
+            "market_quote_timestamp": "2026-07-01T09:29:59+08:00",
+        }
+    )
+    reasons = manual_quote_blockers(plan, now)
+    assert manual_review_deadline(plan) == "2026-07-01T09:34:59+08:00"
+    assert reasons == ["market_quote_too_old_for_decision"]
+    blocked = apply_account_review(plan, reasons)
+    assert blocked["conclusion_status"] == "review_blocked"
+    assert manual_review_deadline(blocked) is None
+    assert blocked["manual_ready_count"] == 0 and blocked["blocked_count"] == 2
+    assert all(
+        i["submission_status"] == "blocked_by_account_review"
+        for i in blocked["order_intents"]
+    )
+    assert original["submission_status"] == "manual_confirmation_required"
+    assert apply_account_review(plan, [])["manual_ready_count"] == 1
+    plan["order_intents"][1].update(market_quote_timestamp=None, market_quote_price=12)
+    assert set(manual_quote_blockers(plan, now)) == {
+        "market_quote_timestamp_missing_or_invalid",
+        "market_quote_not_bound_to_intent",
+    }
 
 
 def _fee_config() -> SimpleNamespace:
@@ -655,3 +692,22 @@ def test_trading_plan_blocks_manual_intents_when_account_truth_is_blocked() -> N
             "sample_symbols": ["600519"],
         }
     ]
+
+
+@pytest.mark.parametrize("side", ["sell", "buy"])
+def test_stock_ticket_amounts_reconcile_at_the_quoted_decimal_price(side):
+    from decimal import Decimal
+
+    candidate = _candidate(action=side, price=9.71, allocation_quantity=100.0)
+    plan = _plan(
+        candidate=candidate, positions={"600519": {"quantity": 100.0, "avg_cost": 9.0}}
+    )
+    (intent,) = plan["order_intents"]
+    assert intent["estimated_gross_amount"] == 971.0
+    fee = Decimal(str(intent["estimated_total_fee"]))
+    net = (Decimal(971) if side == "sell" else Decimal(-971)) - fee
+    assert Decimal(str(intent["estimated_net_cash_impact"])) == net
+    assert Decimal(str(intent["available_cash_after"])) == Decimal(30000) + net
+    assert all(
+        item["estimated_gross_amount"] == 971.0 for item in intent["constraint_checks"]
+    )
