@@ -6,7 +6,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -16,10 +16,13 @@ from server.projections.quote_status import (
     quote_valuation_status,
 )
 from server.services.decision import daily_decision_report
-from server.services.decision.daily_decision_evidence_contracts import SHANGHAI_TZ
+from server.services.decision.daily_decision_evidence_contracts import (
+    DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS,
+    SHANGHAI_TZ,
+)
 from server.services.decision.daily_decision_evidence_identity import fingerprint_json
 from server.services.market.calendar import POST_CLOSE_INGESTION_TIME
-from server.services.market.hours import is_cn_trading_session
+from server.services.market.hours import cn_session_close, is_cn_trading_session
 from server.services.strategy_scan.outcomes import evaluate_daily_candidate_outcomes
 
 logger = logging.getLogger(__name__)
@@ -59,7 +62,7 @@ def _last_mark(
         not at
         or not published < at <= now
         or at.date() != now.date()
-        or not is_cn_trading_session(at)
+        or (session_end := cn_session_close(at)) is None
         or not row.get("provider_name")
     ):
         return None
@@ -67,11 +70,19 @@ def _last_mark(
     if price <= 0:
         return None
     limit = Decimal(candidate["account_review"]["plan"]["limit_price"])
+    side = candidate.get("direction")
+    within_limit = (
+        price <= limit if side == "buy" else price >= limit if side == "sell" else None
+    )
+    expires = at + timedelta(seconds=DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS)
+    expires = min(expires, session_end)
     return {
         "timestamp": at.isoformat(),
         "price": str(price),
         "provider": row["provider_name"],
         "change_from_limit_pct": float((price / limit - 1) * 100),
+        "within_limit": within_limit,
+        "valid_until": expires.isoformat(),
     }
 
 
@@ -122,6 +133,41 @@ def add_ticket_observations(db: Any, report: dict[str, Any], now: datetime) -> N
             report["close_review"] = payload
     except Exception:
         logger.warning("Ticket close snapshot unavailable", exc_info=True)
+
+
+def published_ticket_summary(db: Any, now: datetime) -> dict[str, Any]:
+    """Read the morning publication independently of current portfolio replay."""
+    from server.projections.account_action_recommendation import (
+        resolve_latest_verified_promoted_strategy_scan,
+    )
+    from server.services.decision.decision_projection import (
+        daily_candidate_generation_status,
+    )
+
+    if now.utcoffset() is None:
+        raise ValueError("ticket review requires an aware timestamp")
+    day = now.astimezone(SHANGHAI_TZ).date().isoformat()
+    generation = daily_candidate_generation_status(db, day, now=now)
+    review = None
+    if (
+        generation["status"] == "completed_with_candidates"
+        and generation["generation_verified"]
+        and generation["scan_run_id"]
+    ):
+        scan = resolve_latest_verified_promoted_strategy_scan(
+            db, decision_date=day, expected_run_id=generation["scan_run_id"]
+        )
+        if scan.get("run_id") == generation["scan_run_id"]:
+            review = current_ticket_review(db, day, scan, now)
+    return {
+        "decision_date": day,
+        "generation": {
+            key: generation[key] for key in ("run_date", "status", "scan_run_id")
+        },
+        "ticket_review": review,
+        "read_only": True,
+        "authorizes_execution": False,
+    }
 
 
 def current_ticket_review(

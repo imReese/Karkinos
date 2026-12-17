@@ -111,6 +111,15 @@ def build_daily_trading_plan(
             controls=controls,
         )
         if intent is None:
+            if (
+                candidate.get("allocation_status") == "no_buy_capacity_or_target_delta"
+                and candidate.get("allocation_quantity") == 0
+                and _side(candidate) == "buy"
+            ):
+                blockers.append(
+                    _blocker(candidate, "no_buy_capacity_or_target_delta", "portfolio")
+                )
+                continue
             blockers.append(
                 _blocker(candidate, "insufficient_order_intent_inputs", "decision")
             )
@@ -185,17 +194,26 @@ def apply_account_review(plan: dict[str, Any], reasons: list[str]) -> dict[str, 
     The original plan remains the input to evidence fingerprints and paper
     evaluation. Keep the calculated estimates available for inspection.
     """
-    if not plan["manual_ready_count"] or not reasons:
-        return plan
+    blockers = [
+        {**item, "manual_confirmation_status": "blocked"}
+        if item.get("manual_confirmation_status") == _READY_MANUAL_CONFIRMATION_STATUS
+        else item
+        for item in plan["blockers"]
+    ]
+    deny_review = bool(plan["manual_ready_count"] and reasons)
     target = (
         "market"
         if any(reason.startswith("market_quote_") for reason in reasons)
+        else "portfolio"
+        if "reserved_buy_unallocated" in reasons
         else "decision"
     )
-    blockers = list(plan["blockers"])
     intents = []
     for intent in plan["order_intents"]:
-        if intent["submission_status"] == "manual_confirmation_required":
+        if (
+            deny_review
+            and intent["submission_status"] == "manual_confirmation_required"
+        ):
             intent = {
                 **intent,
                 "submission_status": "blocked_by_account_review",
@@ -204,7 +222,11 @@ def apply_account_review(plan: dict[str, Any], reasons: list[str]) -> dict[str, 
             blockers.append(
                 {**_blocker(intent, reasons[0], target), "reasons": reasons}
             )
+        elif intent["submission_status"].startswith("blocked_"):
+            intent = {**intent, "manual_confirmation_status": "blocked"}
         intents.append(intent)
+    if not deny_review:
+        return {**plan, "blockers": blockers, "order_intents": intents}
     return {
         **plan,
         "conclusion_status": "review_blocked",

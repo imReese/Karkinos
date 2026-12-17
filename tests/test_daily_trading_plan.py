@@ -333,6 +333,18 @@ def test_trading_plan_does_not_replace_missing_or_zero_allocation(
     assert plan["blockers"][0]["reason"] == "insufficient_order_intent_inputs"
 
 
+def test_zero_buy_allocation_keeps_the_portfolio_reason_in_the_public_plan():
+    candidate = _candidate(allocation_quantity=0) | {
+        "allocation_status": "no_buy_capacity_or_target_delta"
+    }
+    plan = apply_account_review(
+        _plan(candidate=candidate), ["reserved_buy_unallocated"]
+    )
+    assert plan["manual_ready_count"] == 0
+    assert plan["blockers"][0]["reason"] == "no_buy_capacity_or_target_delta"
+    assert plan["blockers"][0]["manual_confirmation_status"] == "blocked"
+
+
 def test_trading_plan_prices_allocated_quantity_with_current_quote() -> None:
     candidate = _candidate(price=10.0, allocation_quantity=800.0)
     candidate["evidence"]["data_freshness"]["price"] = 12.5

@@ -40,11 +40,14 @@ def create_router() -> APIRouter:
     async def get_today_decision() -> dict[str, Any]:
         from server.dependencies import get_app_state
         from server.services.decision.decision_projection import (
+            daily_screening_view,
             suppress_unverified_daily_scan_candidates,
         )
 
-        return suppress_unverified_daily_scan_candidates(
-            await _today_decision_payload(get_app_state())
+        return daily_screening_view(
+            suppress_unverified_daily_scan_candidates(
+                await _today_decision_payload(get_app_state())
+            )
         )
 
     @router.get("/quality")
@@ -195,6 +198,13 @@ def create_router() -> APIRouter:
         except LookupError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    @router.get("/ticket-review")
+    async def get_ticket_review() -> dict[str, Any]:
+        """Return the published ticket while account review is still pending."""
+        from server.dependencies import get_app_state
+
+        return await asyncio.to_thread(_today_ticket_review, get_app_state())
+
     @router.get("/trading-plan")
     async def get_daily_trading_plan() -> dict[str, Any]:
         from server.dependencies import get_app_state
@@ -259,6 +269,30 @@ async def _trading_plan_inputs(state: Any) -> tuple[dict[str, Any], dict[str, An
     return suppress_unverified_daily_scan_candidates(decision), context
 
 
+def _notification_status(state: Any) -> dict[str, str | bool]:
+    from notification.notifier import notification_configuration_status
+
+    config = getattr(getattr(state, "config", None), "notification", None) or {}
+    status = notification_configuration_status(config)
+    if status["type"] != "console":
+        status["intraday_ticket_alerts"] = config.get("intraday_ticket_alerts") is True
+    return status
+
+
+def _today_ticket_review(state: Any) -> dict[str, Any]:
+    from server.services.decision.daily_ticket_review import published_ticket_summary
+    from server.services.market.asset_metadata import resolve_asset_metadata
+
+    result = published_ticket_summary(state.db, datetime.now(timezone.utc))
+    result["notification"] = _notification_status(state)
+    if review := result["ticket_review"]:
+        for item in review["entries"]:
+            item["display_name"] = resolve_asset_metadata(
+                state, item["symbol"], asset_class="stock"
+            ).display_name
+    return result
+
+
 def _build_daily_trading_plan_for_state(
     state: Any,
     decision_payload: dict[str, Any],
@@ -266,7 +300,6 @@ def _build_daily_trading_plan_for_state(
     *,
     include_research_simulation_preview: bool = False,
 ) -> dict[str, Any]:
-    from notification.notifier import notification_configuration_status
     from server.services.decision.daily_decision_policy_gates import (
         manual_review_deadline,
     )
@@ -342,9 +375,7 @@ def _build_daily_trading_plan_for_state(
         getattr(state, "db", None),
         plan.get("research_operation_preview"),
     )
-    plan["notification"] = notification_configuration_status(
-        getattr(getattr(state, "config", None), "notification", None) or {}
-    )
+    plan["notification"] = _notification_status(state)
     plan["ticket_review"] = current_ticket_review(
         getattr(state, "db", None),
         plan["plan_date"],
@@ -461,6 +492,7 @@ def _current_account_action_evidence(
     )
     from server.services.decision.daily_decision_policy_gates import (
         current_account_action_evidence_blockers,
+        has_unallocated_ticket_buy,
         manual_quote_blockers,
     )
 
@@ -482,7 +514,10 @@ def _current_account_action_evidence(
         additional_blockers.append("promoted_strategy_scan_current_inputs_not_replayed")
     price_blockers = manual_quote_blockers(trading_plan, datetime.now(timezone.utc))
     additional_blockers.extend(price_blockers)
-    if price_blockers:
+    unallocated = has_unallocated_ticket_buy(decision_payload, promoted_scan)
+    if unallocated:
+        additional_blockers.append("reserved_buy_unallocated")
+    if price_blockers or unallocated:
         # There is no valid review to admit. Preserve the signal, but do
         # not claim current portfolio eligibility without a full replay.
         additional_blockers.append("promoted_strategy_scan_current_inputs_not_replayed")

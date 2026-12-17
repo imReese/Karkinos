@@ -228,6 +228,34 @@ def manual_review_deadline(plan: dict[str, Any]) -> str | None:
     ).isoformat()
 
 
+def has_unallocated_ticket_buy(decision: dict[str, Any], scan: dict[str, Any]) -> bool:
+    """A reserved buy that no longer fits cannot be dropped to admit a partial basket."""
+    generation = object_dict(decision.get("generation"))
+    if not (
+        scan.get("verified") is True
+        and scan.get("status") == "completed"
+        and generation.get("generation_verified") is True
+        and generation.get("recommendation_authoritative") is True
+        and generation.get("run_date") == decision.get("decision_date")
+        and generation.get("scan_run_id") == scan.get("run_id")
+        and scan.get("run_id")
+    ):
+        return False
+    formal_ids = generation.get("formal_candidate_action_ids") or []
+    return any(
+        row.get("action_id") in formal_ids
+        and row.get("symbol")
+        and row.get("action") == "buy"
+        and row.get("asset_class") == "stock"
+        and row.get("allocation_quantity") == 0
+        and row.get("allocation_status") == "no_buy_capacity_or_target_delta"
+        and positive_int(
+            object_dict(row.get("allocation_evidence")).get("reserved_buy_quantity")
+        )
+        for row in object_list(decision.get("candidates"))
+    )
+
+
 def manual_quote_blockers(plan: dict[str, Any], now: datetime) -> list[str]:
     """A recent portfolio quote cannot refresh an older individual ticket."""
     reasons = []

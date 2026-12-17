@@ -21,19 +21,27 @@ def get_shanghai_now(now: datetime | None = None) -> datetime:
     return now.astimezone(_SH_TZ)
 
 
-def is_cn_trading_session(now: datetime | None = None) -> bool:
-    """Check whether the given timestamp falls within standard A-share trading hours."""
+def cn_session_close(now: datetime | None = None) -> datetime | None:
+    """End of the current continuous session. A quote cannot span the lunch break."""
     current = get_shanghai_now(now)
     if current.weekday() >= 5:
-        return False
-    current_time = current.time()
-    return (
-        _MORNING_OPEN <= current_time <= _MORNING_CLOSE
-        or _AFTERNOON_OPEN <= current_time <= _AFTERNOON_CLOSE
-    )
+        return None
+    for start, end in (
+        (_MORNING_OPEN, _MORNING_CLOSE),
+        (_AFTERNOON_OPEN, _AFTERNOON_CLOSE),
+    ):
+        if start <= current.time() <= end:
+            return datetime.combine(current.date(), end, tzinfo=_SH_TZ)
+    return None
+
+
+def is_cn_trading_session(now: datetime | None = None) -> bool:
+    """Check whether the given timestamp falls within standard A-share trading hours."""
+    return cn_session_close(now) is not None
 
 
 __all__ = [
+    "cn_session_close",
     "get_shanghai_now",
     "is_cn_trading_session",
 ]

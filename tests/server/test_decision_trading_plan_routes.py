@@ -152,6 +152,115 @@ def test_expired_intent_blocks_both_plan_and_account_before_market_replay(monkey
     assert current["manual_ready_count"] == 0
 
 
+def test_screening_cannot_offer_confirmation_before_account_review(monkeypatch):
+    ready = "ready_for_manual_confirmation"
+    candidate = {
+        "action_id": 1,
+        "manual_confirmation_status": ready,
+        "allocation_quantity": 100,
+        "evidence": {"manual_confirmation": {"status": ready, "required": True}},
+    }
+    other = {
+        **candidate,
+        "action_id": 2,
+        "allocation_quantity": 0,
+        "allocation_status": "no_buy_capacity_or_target_delta",
+    }
+    payload = {
+        "lane": "daily",
+        "decision_date": "2026-07-01",
+        "requires_manual_confirmation": True,
+        "candidates": [candidate, other],
+        "summary": {
+            "ready_for_manual_confirmation_count": 2,
+            "workflow_tasks": [
+                {"id": "manual_confirmation", "status": "review_required"}
+            ],
+        },
+        "generation": {
+            "status": "completed_with_candidates",
+            "generation_verified": True,
+        },
+    }
+
+    async def today(_state, **kwargs):
+        return payload
+
+    monkeypatch.setattr(decision_routes, "_today_decision_payload", today)
+    monkeypatch.setattr("server.dependencies.get_app_state", lambda: object())
+    screen = asyncio.run(_endpoint("/api/decision/today")())
+    assert screen["review_stage"] == "screening"
+    assert not screen["requires_manual_confirmation"]
+    assert screen["summary"]["ready_for_manual_confirmation_count"] == 0
+    assert not screen["summary"]["workflow_tasks"]
+    assert [c["manual_confirmation_status"] for c in screen["candidates"]] == [
+        "awaiting_plan_review",
+        "allocation_unavailable",
+    ]
+    assert all(
+        c["manual_confirmation_status"]
+        == c["evidence"]["manual_confirmation"]["status"]
+        for c in screen["candidates"]
+    )
+    assert (
+        payload["candidates"][0]["evidence"]["manual_confirmation"]["status"] == ready
+    )
+    assert payload["summary"]["ready_for_manual_confirmation_count"] == 2
+
+
+def test_bound_zero_allocation_short_circuits_only_denials(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "server.services.strategy_scan.promoted_strategy_universe_scan.PromotedStrategyUniverseScanService",
+        lambda **_: SimpleNamespace(
+            current_input_blockers=lambda **kwargs: calls.append(True) or ["replayed"]
+        ),
+    )
+    state = SimpleNamespace(db=object(), config=object(), trading_controls=None)
+    scan = {
+        "run_id": "bound",
+        "verified": True,
+        "status": "completed",
+        "strategy_bindings": [{"strategy_id": "fixture"}],
+    }
+    candidate = {
+        "action_id": 2,
+        "symbol": "600001",
+        "action": "buy",
+        "asset_class": "stock",
+        "allocation_quantity": 0,
+        "allocation_status": "no_buy_capacity_or_target_delta",
+        "allocation_evidence": {"reserved_buy_quantity": 100},
+    }
+    generation = {
+        "generation_verified": True,
+        "recommendation_authoritative": True,
+        "run_date": "2026-07-01",
+        "scan_run_id": "bound",
+        "formal_candidate_action_ids": [2],
+    }
+    decision = {
+        "decision_date": "2026-07-01",
+        "generation": generation,
+        "candidates": [candidate],
+    }
+
+    def check():
+        return decision_routes._current_account_action_evidence(
+            state, decision_payload=decision, trading_plan={}, promoted_scan=scan
+        )[0]
+
+    blockers = check()
+    assert "reserved_buy_unallocated" in blockers and not calls
+    assert "promoted_strategy_scan_current_inputs_not_replayed" in blockers
+    generation["scan_run_id"] = "other"
+    assert "replayed" in check()
+    generation["scan_run_id"] = "bound"
+    candidate.update(allocation_quantity=100, allocation_status="allocated")
+    assert "replayed" in check()
+    assert len(calls) == 2
+
+
 class FakeDecisionDb:
     def __init__(self) -> None:
         self.manual_orders: list[dict] = []
@@ -760,6 +869,68 @@ def test_daily_generation_exposes_only_final_ticket_action_ids(monkeypatch) -> N
     assert generation["bound_scan_action_ids"] == [7, 9]
     assert generation["formal_candidate_action_ids"] == [7]
     assert generation["recommendation_authoritative"] is True
+
+
+def test_ticket_review_reads_only_the_verified_publication_before_account_replay(
+    monkeypatch,
+):
+    from server.services.decision import daily_ticket_review, decision_projection
+
+    day = "2026-07-01"
+    now = datetime.fromisoformat("2026-06-30T16:30:00+00:00")
+    state = SimpleNamespace(
+        db=object(), config=SimpleNamespace(notification={"type": "console"})
+    )
+    monkeypatch.setattr(decision_routes, "datetime", SimpleNamespace(now=lambda _: now))
+    monkeypatch.setattr("server.dependencies.get_app_state", lambda: state)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("publication must not trigger account or universe replay")
+
+    monkeypatch.setattr(decision_routes, "_trading_plan_inputs", forbidden)
+    monkeypatch.setattr(decision_routes, "_current_account_action_evidence", forbidden)
+    generation = {
+        "run_date": day,
+        "status": "completed_with_candidates",
+        "scan_run_id": "scan:bound",
+        "generation_verified": True,
+        "recommendation_authoritative": True,
+    }
+    monkeypatch.setattr(
+        decision_projection,
+        "daily_candidate_generation_status",
+        lambda *a, **kw: generation,
+    )
+
+    def resolve(db, *, decision_date, expected_run_id):
+        assert (
+            db is state.db and decision_date == day and expected_run_id == "scan:bound"
+        )
+        return {"run_id": expected_run_id}
+
+    monkeypatch.setattr(
+        "server.projections.account_action_recommendation.resolve_latest_verified_promoted_strategy_scan",
+        resolve,
+    )
+
+    def review(db, decision_date, scan, at):
+        assert db is state.db and decision_date == day and at == now
+        return {"scan_run_id": scan["run_id"], "entries": [{"symbol": "600001"}]}
+
+    monkeypatch.setattr(daily_ticket_review, "current_ticket_review", review)
+    endpoint = _endpoint("/api/decision/ticket-review")
+    result = asyncio.run(endpoint())
+    assert result["read_only"] and not result["authorizes_execution"]
+    assert result["generation"] == {
+        "run_date": day,
+        "status": "completed_with_candidates",
+        "scan_run_id": "scan:bound",
+    }
+    assert result["ticket_review"]["scan_run_id"] == "scan:bound"
+    assert result["notification"] == {"type": "console", "configured": True}
+
+    generation.update(generation_verified=False, status="blocked")
+    assert asyncio.run(endpoint())["ticket_review"] is None
 
 
 def test_unlinked_daily_evidence_is_visible_without_recommendation_authority() -> None:

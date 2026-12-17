@@ -12,6 +12,7 @@ from server.services.decision.decision_candidate_market_evidence import (
     candidate_market_evidence,
 )
 from server.services.decision.decision_contracts import (
+    READY_MANUAL_CONFIRMATION_STATUS,
     DecisionProjectionPorts,
     has_ready_manual_confirmation,
     is_intraday_action,
@@ -243,17 +244,18 @@ def daily_candidate_generation_status(
             else "production_gate_blocked",
         }
     tickets = evidence_payload.get("manual_order_ticket_candidates")
-    ticket_ids = (
-        [_action_task_id(item.get("action_id")) for item in tickets]
-        if isinstance(tickets, list) and all(isinstance(item, dict) for item in tickets)
-        else []
-    )
-    if any(item is None for item in ticket_ids):
-        return {
-            **base,
-            "status": "blocked",
-            "failure_code": "manual_ticket_action_id_invalid",
-        }
+    ticket_ids: list[int] = []
+    for item in tickets if isinstance(tickets, list) else []:
+        action_id = (
+            _action_task_id(item.get("action_id")) if isinstance(item, dict) else None
+        )
+        if action_id is None:
+            return {
+                **base,
+                "status": "blocked",
+                "failure_code": "manual_ticket_action_id_invalid",
+            }
+        ticket_ids.append(action_id)
     formal_action_ids = sorted(set(ticket_ids) & set(base["bound_scan_action_ids"]))
     if scan.get("status") == "completed" and (
         evidence_payload.get("decision_outcome") == "manual_order_ticket_candidate"
@@ -486,6 +488,59 @@ def suppress_unverified_daily_scan_candidates(
     }
 
 
+def daily_screening_view(payload: dict[str, Any]) -> dict[str, Any]:
+    """Expose screening results without granting the trading plan's review state."""
+    from server.services.decision.daily_decision_evidence_values import (
+        nonnegative_float,
+    )
+
+    candidates = []
+    for row in payload["candidates"]:
+        if row.get("manual_confirmation_status") != READY_MANUAL_CONFIRMATION_STATUS:
+            candidates.append(row)
+            continue
+        quantity = row.get("allocation_quantity")
+        allocated = (
+            not isinstance(quantity, bool) and (nonnegative_float(quantity) or 0) > 0
+        )
+        status = "awaiting_plan_review" if allocated else "allocation_unavailable"
+        evidence = row.get("evidence") or {}
+        manual = evidence.get("manual_confirmation") or {}
+        candidates.append(
+            {
+                **row,
+                "manual_confirmation_status": status,
+                "evidence": {
+                    **evidence,
+                    "manual_confirmation": {
+                        **manual,
+                        "status": status,
+                        "reason": status
+                        if allocated
+                        else row.get("allocation_status") or status,
+                    },
+                },
+            }
+        )
+    summary = payload["summary"]
+    return {
+        **payload,
+        "review_stage": "screening",
+        "requires_manual_confirmation": False,
+        "candidates": candidates,
+        "summary": {
+            **summary,
+            "ready_for_manual_confirmation_count": 0,
+            "workflow_tasks": [
+                task
+                for task in summary.get("workflow_tasks", [])
+                if task.get("id") != "manual_confirmation"
+                or not summary.get("ready_for_manual_confirmation_count")
+            ],
+        },
+    }
+
+
 def _prepare_decision_projection(
     state: Any,
     ports: DecisionProjectionPorts,
@@ -639,18 +694,16 @@ def _finish_today_decision_projection(
         == "persisted_valuation_snapshot"
         else None
     )
-    has_generation_evidence = generation is not None and not (
-        generation.get("status") == "unavailable" and not generation.get("failure_code")
-    )
-    no_action_reasons = (
-        []
-        if candidates
-        else (
-            [f"daily_generation_{generation.get('status') or 'unavailable'}"]
-            if has_generation_evidence and not generation.get("generation_verified")
-            else ["no_pending_action_tasks"]
-        )
-    )
+    no_action_reasons = [] if candidates else ["no_pending_action_tasks"]
+    if (
+        not candidates
+        and generation is not None
+        and not generation.get("generation_verified")
+    ):
+        if generation.get("status") != "unavailable" or generation.get("failure_code"):
+            no_action_reasons = [
+                f"daily_generation_{generation.get('status') or 'unavailable'}"
+            ]
     return {
         "lane": "daily",
         "decision_date": prepared["decision_date"],
