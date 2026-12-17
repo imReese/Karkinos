@@ -212,17 +212,7 @@ async def send_no_action_notification(
     if not callable(sender):
         return {"status": "notifier_unavailable", "sent": False}
     plan_date = str(result.get("plan_date") or "unknown")
-    reasons = [str(item) for item in result.get("no_action_reasons") or [] if str(item)]
-    reason_lines = "\n".join(f"- {item}" for item in reasons[:8])
-    if len(reasons) > 8:
-        reason_lines += f"\n- 其余 {len(reasons) - 8} 项请在 Web 中复核"
-    message = (
-        "每日候选运行已安全结束为 NO-ACTION。\n"
-        f"市场日期: {plan_date}\n"
-        f"阻断项:\n{reason_lines or '- no_strategy_action'}\n"
-        "请在决策窗口内查看持久化证据；未创建 OMS 订单、未提交券商订单、"
-        "未改变资金额度。"
-    )
+    message = "本次运行未生成候选票据。请在本机查看每日决策记录。未创建 OMS 订单，未提交券商订单。"
     return await send_daily_notification(
         sender,
         title=f"Karkinos 每日候选 NO-ACTION: {plan_date}",

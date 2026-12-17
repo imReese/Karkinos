@@ -69,6 +69,27 @@ notification
 未发布或无法读取对应年度官方公告时，不先请求供应商日历。服务读取和本地研究
 复用缓存，不因供应商暂时不可用而禁用无关功能。
 
+### 个人通知
+
+默认保留 `server.notification.type = "console"`，消息只写入本机服务日志。若要本人接收手机提醒，先确认接收端和消息用途，再修改现有配置中的 `server.notification`。例如选择 Telegram 并单独订阅盘中限价提醒时，使用以下字段。
+
+```json
+{
+  "type": "telegram",
+  "intraday_ticket_alerts": true
+}
+```
+
+- **Telegram**。在本人私聊中先启动机器人，设置环境变量 `KARKINOS_TELEGRAM_BOT_TOKEN` 和 `KARKINOS_TELEGRAM_CHAT_ID`。机器人不能主动建立对话。不要向未订阅的用户发消息，同一会话避免超过每秒一条。参见 [机器人使用说明](https://core.telegram.org/bots#how-do-bots-work)、[开发者条款](https://telegram.org/tos/bot-developers) 和 [频率限制](https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this)。
+- **微信**。选择 `wechat`，通过第三方 Server 酱 Turbo 发送，需要 `KARKINOS_WECHAT_SENDKEY`。核对 SendKey 实际绑定的接收渠道，避免转发到群聊。按 [Server 酱通道说明](https://sct.ftqq.com/docs/getting-started/channels/) 和 [服务额度说明](https://sct.ftqq.com/docs/getting-started/faq/)，Turbo 免费账户每天最多 5 条，消息有服务端留存。盘前、早盘、测试及其他提醒也会占用额度。该通道不授予自建公众号模板或金融内容许可。[微信公告报道](https://www.ithome.com/0/682/077.htm)说明了模板通知的营销限制。
+- **WhatsApp**。当前未接入。若将来使用 Business Platform，先取得接收方明确同意并支持撤回，主动发起对话使用已批准的消息模板。用户最近一次发消息后 24 小时的客服窗口不能当作长期订阅许可。还须核对用途、地区及受限业务资格，不能预设金融提醒一定能通过审核。参见 [WhatsApp Business 消息政策](https://business.whatsapp.com/policy)。
+
+密钥只放在当前服务的运行环境中。重启后到设置页核对渠道，只有在确认接收人后才发送测试。渠道受理不能证明手机送达或用户已读。切回 `console` 并重启可停止全部外发。关闭 `intraday_ticket_alerts` 只停止盘中限价通知，该开关默认关闭，必须使用布尔值。
+
+盘中检查仅使用当日已发布的正式票据。连续两次可核验的同源行情须在同一交易时段内，间隔不超过 5 分钟，先在限价外、后回到买入限价及以下或卖出限价及以上。午休或收盘失效。只处理没有关联操作记录的票据，价格变化不能证明成交。按轮询采样，两个采样点之间的瞬时触价可能遗漏。
+
+每张票据每天最多生成一条本机回价提醒。单独开启外发后，所有票据合计每天最多尝试发送一次盘中提醒，失败或送达不明时不自动重发。该上限仅适用于盘中回价，其他通知有各自触发条件。提醒只提示查看本机，不带股票代码、报价、方向、仓位、账户余额或内部故障引用。不要用此功能向他人分发荐股或交易指令。面向他人提供证券投资咨询涉及单独的资质要求，见 [湖北证监局风险提示](https://www.csrc.gov.cn/hubei/c105452/c7434844/content.shtml)。
+
 ## `market_data`
 
 ```text

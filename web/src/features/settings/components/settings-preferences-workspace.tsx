@@ -32,7 +32,7 @@ export function SettingsPreferencesWorkspace({
   const localOnly = notificationType === 'console';
   const localNotice =
     locale === 'zh'
-      ? '仅写入本机服务日志，不会推送到手机。'
+      ? '仅日志，未启用手机推送'
       : 'Local service log only. No phone notifications.';
 
   return (
@@ -161,18 +161,23 @@ export function SettingsPreferencesWorkspace({
               <summary className="flex cursor-pointer select-none items-center justify-between font-medium text-[var(--app-text)] outline-hidden [&::-webkit-details-marker]:hidden">
                 <span>
                   {locale === 'zh'
-                    ? '💡 如何配置消息推送密钥？'
-                    : '💡 How to configure notification credentials?'}
+                    ? '如何配置手机提醒？'
+                    : 'How do I set up notifications?'}
                 </span>
                 <ChevronDown
                   aria-hidden="true"
                   className="size-3.5 shrink-0 transition-transform duration-[var(--app-motion-fast)] ease-[var(--app-ease-standard)] motion-reduce:transition-none group-open:rotate-180 text-[var(--app-text-tertiary)]"
                 />
               </summary>
-              <p className="app-muted mt-2 border-t border-[var(--app-divider)] pt-2 leading-relaxed">
+              <p className="app-muted mt-2 border-t border-[var(--app-divider)] pt-2 leading-relaxed [overflow-wrap:anywhere]">
                 {locale === 'zh'
                   ? '将服务配置中的 server.notification.type 设为 telegram 或 wechat。Telegram 需要环境变量 KARKINOS_TELEGRAM_BOT_TOKEN 和 KARKINOS_TELEGRAM_CHAT_ID，微信需要 KARKINOS_WECHAT_SENDKEY。重启服务后发送测试通知，并在手机上确认收到。'
                   : 'Set server.notification.type to telegram or wechat. Set KARKINOS_TELEGRAM_BOT_TOKEN and KARKINOS_TELEGRAM_CHAT_ID for Telegram, or KARKINOS_WECHAT_SENDKEY for WeChat, in the service environment. Restart, send a test and confirm receipt on your phone.'}
+              </p>
+              <p className="app-muted mt-2 leading-relaxed [overflow-wrap:anywhere]">
+                {locale === 'zh'
+                  ? '微信通过第三方 Server 酱 Turbo 转发。Telegram 请先在私聊中启动机器人。只配置本人接收的渠道。盘中回到限价的提醒默认留在本机，如需外发，在 server.notification 中设置 intraday_ticket_alerts 为 true，每个交易日最多一次。关闭该项可停止盘中推送，切回 console 可停止全部外发。'
+                  : 'WeChat uses ServerChan Turbo. Start your Telegram bot in a private chat first. Use only your own destination. Set server.notification.intraday_ticket_alerts to true to opt in to at most one limit-return notification per trading day. Disable it to stop these alerts, or switch to console to stop all external messages.'}
               </p>
             </details>
           </div>

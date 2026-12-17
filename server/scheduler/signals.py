@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from core.events import SignalEvent
 from core.types import AssetClass, Symbol
-from notification.notifier import format_signal_message
 from server.scheduler.contracts import SchedulerNotifier, SchedulerSignalDatabase
 from server.services.decision.recommendation_flow import build_recommendation_cycle
 
@@ -18,7 +17,6 @@ def handle_scheduler_signal(
 ) -> None:
     """Persist a signal candidate and optionally notify without adding authority."""
 
-    direction = "买入" if event.target_weight > 0 else "卖出"
     action_direction = "buy" if event.target_weight > 0 else "sell"
     asset_class = "stock"
     for symbol, configured_asset_class in watchlist:
@@ -71,16 +69,10 @@ def handle_scheduler_signal(
 
     if notifier is None:
         return
-    message = format_signal_message(
-        symbol=str(event.symbol),
-        direction=direction,
-        target_weight=float(event.target_weight),
-        price=float(event.price) if event.price else None,
-        strategy_id=event.strategy_id,
-        asset_class=asset_class,
-        timestamp=str(event.timestamp),
+    notifier.send(
+        title="Karkinos · 本机信号更新",
+        message="请在本机查看记录并核验当前条件。未提交订单。",
     )
-    notifier.send(title=f"Karkinos 信号: {event.symbol}", message=message)
 
 
 __all__ = [

@@ -1141,8 +1141,9 @@ def test_background_no_action_notification_is_sanitized_and_non_authorizing(
     assert len(notifier.messages) == 1
     title, message = notifier.messages[0]
     assert title == "Karkinos 每日候选 NO-ACTION: 2026-07-02"
-    assert "account_truth_reconciliation_not_pass" in message
-    assert "market_quote_too_old_for_decision" in message
+    assert "本机查看每日决策记录" in message
+    assert "account_truth_reconciliation_not_pass" not in message
+    assert "market_quote_too_old_for_decision" not in message
     assert "未创建 OMS 订单" in message
     assert "balance" not in message.lower()
 

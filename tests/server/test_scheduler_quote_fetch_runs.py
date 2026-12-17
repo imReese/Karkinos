@@ -593,6 +593,33 @@ def test_scheduler_captures_quote_batch_after_provider_poll(monkeypatch, tmp_pat
     assert latest["captured_at"] == captured_at.isoformat()
 
 
+def test_scheduler_notification_leaves_signal_details_on_device():
+    from types import SimpleNamespace
+
+    from server.scheduler.signals import handle_scheduler_signal
+
+    event = _market_event("600519")
+    signal = SignalEvent(
+        timestamp=event.timestamp,
+        strategy_id="private_strategy",
+        symbol=event.symbol,
+        target_weight=Decimal("0.27"),
+        price=Decimal("22.34"),
+    )
+    notices = []
+    handle_scheduler_signal(
+        signal,
+        watchlist=[],
+        database=None,
+        notifier=SimpleNamespace(send=lambda **value: notices.append(value)),
+    )
+    assert len(notices) == 1 and "本机" in notices[0]["message"]
+    assert all(
+        value not in str(notices)
+        for value in ("600519", "private_strategy", "27%", "22.34", "买入")
+    )
+
+
 def test_scheduler_signal_persists_action_task_without_notifier(
     monkeypatch,
     tmp_path,

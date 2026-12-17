@@ -170,28 +170,9 @@ async def send_daily_candidate_preparation_notification(
     if not callable(sender):
         return {"status": "notifier_unavailable", "sent": False}
     run_date = str(preparation.get("run_date") or "unknown")
-    blockers = [str(item) for item in preparation.get("blockers") or [] if str(item)]
-    if blockers:
-        lines = "\n".join(f"- {item}" for item in blockers[:8])
-        if len(blockers) > 8:
-            lines += f"\n- 其余 {len(blockers) - 8} 项请在 Web 中复核"
-        incident_refs = [
-            str(item.get("incident_ref") or "")
-            for item in preparation.get("valuation_recovery_incidents") or []
-            if isinstance(item, dict) and str(item.get("incident_ref") or "")
-        ]
-        incident_line = (
-            f"事故引用: {', '.join(incident_refs[:4])}\n" if incident_refs else ""
-        )
-        title = f"Karkinos 盘前准备阻断: {run_date}"
-        message = (
-            "盘前持久化证据检查仍有阻断项。\n"
-            f"第一阻断门: {preparation.get('first_blocking_gate') or 'unknown'}\n"
-            f"下一安全动作: {preparation.get('first_safe_action') or 'review'}\n"
-            f"{incident_line}"
-            f"阻断项:\n{lines}\n"
-            "本检查不会联系行情或券商、不会创建订单，也不会占用今日正式尝试。"
-        )
+    if preparation.get("blockers"):
+        title = f"Karkinos · {run_date} 盘前检查未通过"
+        message = "请在本机查看每日运行诊断，核对阻断原因。本次检查未创建订单。"
     else:
         title = f"Karkinos 盘前准备完成: {run_date}"
         message = (
@@ -308,7 +289,7 @@ async def run_claimed_background_attempt(
     current_time = clock or (lambda: datetime.now(timezone.utc))
     attempt_count = 0
     retry_events: list[dict[str, Any]] = []
-    claim_payload = {
+    claim_payload: dict[str, Any] = {
         "schema_version": "karkinos.daily_candidate_background_attempt.v1",
         "schedule": schedule,
         "status": "claimed",

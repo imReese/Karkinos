@@ -336,7 +336,8 @@ def test_background_loop_records_one_preparation_reminder_without_attempt(
 
     assert projection_calls == 1
     assert len(notifications) == 1
-    assert "account_truth_not_fresh" in notifications[0][1]
+    assert "盘前检查未通过" in notifications[0][0]
+    assert "account_truth_not_fresh" not in str(notifications)
     assert not db.list_automation_runs_sync(
         run_type=DAILY_CANDIDATE_BACKGROUND_ATTEMPT_RUN_TYPE,
         run_date=RUN_DATE,
@@ -363,6 +364,7 @@ def test_background_loop_records_one_preparation_reminder_without_attempt(
     assert len(alerts) == 1
     assert alerts[0]["category"] == "daily_candidate_preparation"
     alert_payload = json.loads(alerts[0]["payload_json"])
+    assert "account_truth_not_fresh" in alert_payload["blockers"]
     assert alert_payload["changes_attempt_eligibility"] is False
     assert alert_payload["provider_contact_performed"] is False
     assert alert_payload["broker_submission_enabled"] is False
@@ -1514,7 +1516,9 @@ def test_preparation_blocks_relevant_valuation_incident_passes_after_recovery_an
             timeout_seconds=5,
         )
     )
-    assert sent_messages and incident_ref in sent_messages[0][1]
+    assert len(sent_messages) == 1 and "盘前检查未通过" in sent_messages[0][0]
+    assert "本机" in sent_messages[0][1]
+    assert incident_ref not in str(sent_messages)
     record_daily_candidate_preparation_alert(
         db=db, run_date=RUN_DATE, preparation=blocked_prep, error_type=None
     )

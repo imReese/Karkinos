@@ -336,8 +336,9 @@ async def run_daily_decision_evidence_automation_loop(
     from server.release_activation import wait_for_release_activation
     from server.services.decision.daily_decision_rehearsal import run_evening_rehearsal
     from server.services.decision.daily_ticket_review import capture_ticket_close
+    from server.services.decision.ticket_alerts import check_ticket_alerts
     from server.services.market.calendar import POST_CLOSE_INGESTION_TIME
-    from server.services.market.hours import get_shanghai_now
+    from server.services.market.hours import get_shanghai_now, is_cn_trading_session
 
     adapters = (plan_reader, risk_runner, quote_refresher)
     if any(adapter is not None for adapter in adapters) and not all(
@@ -350,6 +351,7 @@ async def run_daily_decision_evidence_automation_loop(
         schedule_state = {}
         state.daily_candidate_schedule_state = schedule_state
     last_review_slot = None
+    last_alert_check = None
     while True:
         await wait_for_release_activation(sleep=sleep)
         poll_interval = _daily_decision_poll_interval_seconds(state, interval_seconds)
@@ -478,6 +480,17 @@ async def run_daily_decision_evidence_automation_loop(
                     )
             if not schedule.get("due") and not schedule.get("preparation_check_due"):
                 now_local = get_shanghai_now(now_dt)
+                minute = now_local.replace(second=0, microsecond=0)
+                if (
+                    schedule_status == "already_attempted"
+                    and is_cn_trading_session(now_local)
+                    and minute != last_alert_check
+                ):
+                    last_alert_check = minute
+                    try:
+                        await check_ticket_alerts(state, now_local, current_time)
+                    except Exception:
+                        logger.exception("Intraday ticket checks unavailable")
                 slot = now_local.replace(
                     minute=now_local.minute // 15 * 15, second=0, microsecond=0
                 )

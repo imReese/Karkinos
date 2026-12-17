@@ -590,12 +590,14 @@ def _validate_core_runtime_values(data: dict) -> None:
 def _validate_notification_config(value: object) -> None:
     if not isinstance(value, dict):
         raise ValueError("server.notification must be an object")
-    unknown = sorted(set(value) - {"type"})
+    unknown = sorted(set(value) - {"type", "intraday_ticket_alerts"})
     if unknown:
         raise ValueError(
             "server.notification contains unsupported or credential-bearing fields: "
             + ", ".join(unknown)
         )
+    if type(value.get("intraday_ticket_alerts", False)) is not bool:
+        raise ValueError("server.notification.intraday_ticket_alerts must be a boolean")
     notification_type = value.get("type", "console")
     if notification_type not in SUPPORTED_NOTIFICATION_TYPES:
         raise ValueError(
