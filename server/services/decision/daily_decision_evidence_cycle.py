@@ -179,36 +179,25 @@ async def send_evidence_notification(
     *,
     notifier: Any,
     timeout_seconds: float,
-    plan_date: str,
-    risk_summary: dict[str, Any],
-    paper_shadow_run: dict[str, Any],
+    result: dict[str, Any],
 ) -> dict[str, Any]:
     sender = getattr(notifier, "send", None)
     if not callable(sender):
         return {"status": "notifier_unavailable", "sent": False}
-    title = f"Karkinos 自动证据链: {plan_date}"
-    message = (
-        "批量风控与 paper/shadow 模拟已自动完成。\n"
-        f"当前风控通过: {int(risk_summary.get('passed_count') or 0)}\n"
-        f"当前风控阻断: {int(risk_summary.get('blocked_count') or 0)}\n"
-        f"本轮风控跳过: {int(risk_summary.get('skipped_count') or 0)}\n"
-        f"模拟订单: {int(paper_shadow_run.get('simulated_order_count') or 0)}\n"
-        f"模拟状态: {paper_shadow_run.get('status') or 'unknown'}\n"
-        "仍需在 Web 中人工复核；未创建或提交真实订单。"
-    )
-    try:
-        await asyncio.wait_for(
-            asyncio.to_thread(sender, title=title, message=message),
-            timeout=timeout_seconds,
+    count = int(result.get("manual_ticket_candidate_count") or 0)
+    day = result["plan_date"]
+    if result.get("decision_outcome") == "manual_order_ticket_candidate" and count:
+        title = f"Karkinos · {day} 已生成 {count} 张早盘候选票据"
+        message = (
+            "请打开总览，核对早盘限价、观察价和报价时间。报价超过 5 分钟需重新核验。\n"
+            "仍需在 Web 中人工复核，未创建或提交真实订单。"
         )
-    except Exception as exc:
-        logger.warning("Automatic evidence notification failed", exc_info=True)
-        return {
-            "status": "failed",
-            "sent": False,
-            "error_type": type(exc).__name__,
-        }
-    return {"status": "sent", "sent": True}
+    else:
+        title = f"Karkinos · {day} 模拟评估完成"
+        message = "未生成可核验的人工候选票据。请在决策页查看原因。"
+    return await send_daily_notification(
+        sender, title=title, message=message, timeout_seconds=timeout_seconds
+    )
 
 
 async def send_no_action_notification(
@@ -234,20 +223,25 @@ async def send_no_action_notification(
         "请在决策窗口内查看持久化证据；未创建 OMS 订单、未提交券商订单、"
         "未改变资金额度。"
     )
+    return await send_daily_notification(
+        sender,
+        title=f"Karkinos 每日候选 NO-ACTION: {plan_date}",
+        message=message,
+        timeout_seconds=timeout_seconds,
+    )
+
+
+async def send_daily_notification(
+    sender, *, title: str, message: str, timeout_seconds: float
+) -> dict[str, Any]:
     try:
-        await asyncio.wait_for(
-            asyncio.to_thread(
-                sender,
-                title=f"Karkinos 每日候选 NO-ACTION: {plan_date}",
-                message=message,
-            ),
+        receipt = await asyncio.wait_for(
+            asyncio.to_thread(sender, title=title, message=message),
             timeout=timeout_seconds,
         )
     except Exception as exc:
-        logger.warning("Daily candidate NO-ACTION notification failed", exc_info=True)
-        return {
-            "status": "failed",
-            "sent": False,
-            "error_type": type(exc).__name__,
-        }
-    return {"status": "sent", "sent": True}
+        logger.warning("Daily notification failed (%s)", type(exc).__name__)
+        return {"status": "failed", "sent": False, "error_type": type(exc).__name__}
+    if receipt not in ("console_only", "not_configured", "provider_accepted"):
+        return {"status": "unverified", "sent": False}
+    return {"status": receipt, "sent": receipt == "provider_accepted"}

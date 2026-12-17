@@ -17,10 +17,10 @@ class WeChatNotifier(Notifier):
     def __init__(self, sendkey: str) -> None:
         self.sendkey = sendkey
 
-    def send(self, title: str, message: str) -> None:
+    def send(self, title: str, message: str) -> str:
         if not self.sendkey:
             logger.warning("Server酱 sendkey 未配置，跳过推送")
-            return
+            return "not_configured"
 
         try:
             req = Request(
@@ -38,6 +38,7 @@ class WeChatNotifier(Notifier):
                     or payload["code"] != 0
                 ):
                     raise ValueError("notification_provider_failure")
+            return "provider_accepted"
         except Exception:
             logger.error("WeChat notification delivery failed")
             raise RuntimeError("WeChat notification delivery failed") from None

@@ -270,16 +270,12 @@ class DailyDecisionEvidenceAutomationService:
     async def _send_notification(
         self,
         *,
-        plan_date: str,
-        risk_summary: dict[str, Any],
-        paper_shadow_run: dict[str, Any],
+        result: dict[str, Any],
     ) -> dict[str, Any]:
         return await send_evidence_notification(
             notifier=self._notifier,
             timeout_seconds=DAILY_CANDIDATE_NOTIFICATION_TIMEOUT_SECONDS,
-            plan_date=plan_date,
-            risk_summary=risk_summary,
-            paper_shadow_run=paper_shadow_run,
+            result=result,
         )
 
     async def _send_no_action_notification(

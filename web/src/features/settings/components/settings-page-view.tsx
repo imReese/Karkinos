@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { MetricStrip, WorkspaceHeader } from '../../../shared/ui/workbench';
 import type { SettingsPageController } from './settings-page-controller';
 import { SettingsOperationsWorkspace } from './settings-operations-workspace';
@@ -245,6 +246,14 @@ function SettingsCategoryBar({
   controller: SettingsPageController;
 }) {
   const { copy, locale, settings, trackedAssets } = controller;
+  useEffect(() => {
+    if (window.location.hash === '#settings-notifications-disclosure') {
+      jumpTo(
+        'settings-notifications-disclosure',
+        'settings-local-preferences-boundaries-disclosure',
+      );
+    }
+  }, []);
 
   const jumpTo = (targetId: string, parentDisclosureId?: string) => {
     if (parentDisclosureId) {

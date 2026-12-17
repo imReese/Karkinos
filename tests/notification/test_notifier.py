@@ -50,7 +50,7 @@ def test_configured_notifier_posts_signal_as_encoded_plain_text(monkeypatch, kin
 
     monkeypatch.setattr(f"notification.{kind}.urlopen", send)
     notifier = build_notifier({"type": kind}, environ=_ENVIRONMENT)
-    assert notifier.send(title, message) is None
+    assert notifier.send(title, message) == "provider_accepted"
 
     assert len(requests) == 1
     request = requests[0]
@@ -130,7 +130,7 @@ class TestConsoleNotifier:
 
     def test_send_prints_to_console(self, capsys):
         notifier = ConsoleNotifier()
-        notifier.send("Test Title", "Test Message")
+        assert notifier.send("Test Title", "Test Message") == "console_only"
 
         captured = capsys.readouterr()
         assert "Test Title" in captured.out
@@ -143,8 +143,7 @@ class TestTelegramNotifier:
     def test_send_skips_when_no_token(self):
         """缺少 token 时跳过推送。"""
         notifier = TelegramNotifier(bot_token="", chat_id="")
-        # 不应抛异常
-        notifier.send("Title", "Message")
+        assert notifier.send("Title", "Message") == "not_configured"
 
 
 class TestWeChatNotifier:
@@ -153,8 +152,7 @@ class TestWeChatNotifier:
     def test_send_skips_when_no_sendkey(self):
         """缺少 sendkey 时跳过推送。"""
         notifier = WeChatNotifier(sendkey="")
-        # 不应抛异常
-        notifier.send("Title", "Message")
+        assert notifier.send("Title", "Message") == "not_configured"
 
 
 class TestBuildNotifier:

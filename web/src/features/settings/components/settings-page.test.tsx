@@ -211,7 +211,7 @@ function installFetchMock({
         : jsonResponse(assetMetadataStatus);
     }
     if (url.includes('/api/settings/notification/test')) {
-      return jsonResponse({ status: 'ok', message: 'sent' });
+      return jsonResponse({ status: 'console_only', message: 'logged' });
     }
     if (url.endsWith('/api/settings')) {
       if (init?.method === 'PUT') {
@@ -762,6 +762,17 @@ test.each([null, '1970-01-01T08:00:00+08:00'])(
     expect(within(valuationMetric).queryByText(/05\/16.*22:40/)).toBeNull();
   },
 );
+
+test('local notification tests explicitly report log output only', async () => {
+  const user = userEvent.setup();
+  renderSettingsPage();
+  expect(
+    await screen.findByText(/Phone notifications|No phone notifications/),
+  ).toBeVisible();
+  await user.click(screen.getByRole('button', { name: 'Test log output' }));
+  expect(await screen.findByText(/No push was sent/)).toBeVisible();
+  expect(screen.queryByText(/Accepted by provider/)).toBeNull();
+});
 
 test('disables notification tests when environment credentials are missing', async () => {
   renderSettingsPage({

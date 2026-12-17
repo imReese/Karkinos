@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -478,10 +479,21 @@ def create_router() -> APIRouter:
             }
 
         try:
-            notifier.send(
+            receipt = await asyncio.to_thread(
+                notifier.send,
                 title="Karkinos 测试通知",
                 message="如果你看到这条消息，说明通知配置正确！",
             )
+            if receipt == "console_only":
+                return {
+                    "status": "console_only",
+                    "message": "Written to the local service log only",
+                }
+            if receipt != "provider_accepted":
+                return {
+                    "status": "error",
+                    "message": "Notification provider acceptance unconfirmed",
+                }
             return {"status": "ok", "message": "Test notification sent"}
         except Exception as e:
             return {"status": "error", "message": str(e)}

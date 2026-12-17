@@ -200,7 +200,7 @@ export const settingsCopy = {
     notificationMissingCredential: 'Required environment values are missing',
     testNotification: 'Send test notification',
     testingNotification: 'Testing notification',
-    notificationOk: 'Notification test sent',
+    notificationOk: 'Accepted by provider. Check the receiving device.',
     notificationFailed: 'Notification test failed',
     safetyCachedQuotes:
       'Cached quote labels mean the latest known price is stored locally and may not match the current market.',
@@ -400,7 +400,7 @@ export const settingsCopy = {
     notificationMissingCredential: '缺少必需的环境变量',
     testNotification: '发送测试通知',
     testingNotification: '测试中',
-    notificationOk: '测试通知已发送',
+    notificationOk: '推送渠道已受理，请在接收设备上确认。',
     notificationFailed: '测试通知失败',
     safetyCachedQuotes:
       '缓存行情表示最新已知价格来自本地存储，可能不等于当前市场价格。',

@@ -323,9 +323,7 @@ async def collect_daily_decision_evidence(
     )
     if is_new_paper_shadow_evidence(previous_run, paper_shadow_run):
         result["notification"] = await send_notification(
-            plan_date=plan_date,
-            risk_summary=result["risk"],
-            paper_shadow_run=paper_shadow_run,
+            result=result,
         )
     else:
         result["notification"] = {

@@ -29,6 +29,11 @@ export function SettingsPreferencesWorkspace({
     testNotification,
     theme,
   } = controller;
+  const localOnly = notificationType === 'console';
+  const localNotice =
+    locale === 'zh'
+      ? '仅写入本机服务日志，不会推送到手机。'
+      : 'Local service log only. No phone notifications.';
 
   return (
     <aside className="min-w-0 space-y-4">
@@ -79,6 +84,7 @@ export function SettingsPreferencesWorkspace({
                 label={copy.settings.notificationType}
                 value={notificationType}
                 tone={
+                  localOnly ||
                   notificationType === copy.settings.notificationUnavailable
                     ? 'neutral'
                     : 'success'
@@ -87,11 +93,15 @@ export function SettingsPreferencesWorkspace({
               <RegisterRow
                 label={copy.settings.notificationStatus}
                 value={
-                  notificationConfigured
-                    ? copy.settings.notificationConfigured
-                    : copy.settings.notificationMissingCredential
+                  localOnly
+                    ? localNotice
+                    : notificationConfigured
+                      ? copy.settings.notificationConfigured
+                      : copy.settings.notificationMissingCredential
                 }
-                tone={notificationConfigured ? 'success' : 'neutral'}
+                tone={
+                  notificationConfigured && !localOnly ? 'success' : 'neutral'
+                }
               />
             </div>
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -102,7 +112,7 @@ export function SettingsPreferencesWorkspace({
                 aria-busy={testNotification.isPending}
                 onClick={() => testNotification.mutate()}
               >
-                {notificationConfigured ? (
+                {notificationConfigured && !localOnly ? (
                   <BeaconDot
                     tone="success"
                     pulse={testNotification.isPending}
@@ -110,12 +120,22 @@ export function SettingsPreferencesWorkspace({
                 ) : null}
                 {testNotification.isPending
                   ? copy.settings.testingNotification
-                  : copy.settings.testNotification}
+                  : localOnly
+                    ? locale === 'zh'
+                      ? '测试日志输出'
+                      : 'Test log output'
+                    : copy.settings.testNotification}
               </button>
               {testNotification.isSuccess || testNotification.isError ? (
                 <div className="text-xs" aria-live="polite">
                   {testNotification.isSuccess ? (
-                    testNotification.data.status === 'ok' ? (
+                    testNotification.data.status === 'console_only' ? (
+                      <span>
+                        {locale === 'zh'
+                          ? '已写入本机日志，未发送手机推送。'
+                          : 'Logged locally. No push was sent.'}
+                      </span>
+                    ) : testNotification.data.status === 'ok' ? (
                       <span className="font-medium text-[var(--app-success-text)]">
                         ✓ {copy.settings.notificationOk}
                       </span>
@@ -151,8 +171,8 @@ export function SettingsPreferencesWorkspace({
               </summary>
               <p className="app-muted mt-2 border-t border-[var(--app-divider)] pt-2 leading-relaxed">
                 {locale === 'zh'
-                  ? '在本地 .env 文件中添加对应密钥（如 Telegram: KARKINOS_TELEGRAM_BOT_TOKEN，微信: KARKINOS_WECHAT_SENDKEY），重启服务后自动生效。'
-                  : 'Add credentials to your local .env file (e.g. Telegram: KARKINOS_TELEGRAM_BOT_TOKEN, WeChat: KARKINOS_WECHAT_SENDKEY), then restart.'}
+                  ? '将服务配置中的 server.notification.type 设为 telegram 或 wechat。Telegram 需要环境变量 KARKINOS_TELEGRAM_BOT_TOKEN 和 KARKINOS_TELEGRAM_CHAT_ID，微信需要 KARKINOS_WECHAT_SENDKEY。重启服务后发送测试通知，并在手机上确认收到。'
+                  : 'Set server.notification.type to telegram or wechat. Set KARKINOS_TELEGRAM_BOT_TOKEN and KARKINOS_TELEGRAM_CHAT_ID for Telegram, or KARKINOS_WECHAT_SENDKEY for WeChat, in the service environment. Restart, send a test and confirm receipt on your phone.'}
               </p>
             </details>
           </div>

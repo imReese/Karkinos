@@ -101,7 +101,7 @@ export type AssetMetadataStatusResponse = {
 };
 
 export type NotificationTestResponse = {
-  status: 'ok' | 'error';
+  status: 'ok' | 'error' | 'console_only';
   message: string;
 };
 

@@ -114,8 +114,9 @@ class RecordingNotifier:
     def __init__(self) -> None:
         self.messages: list[tuple[str, str]] = []
 
-    def send(self, *, title: str, message: str) -> None:
+    def send(self, *, title: str, message: str) -> str:
         self.messages.append((title, message))
+        return "provider_accepted"
 
 
 def _decision(*, risk_checked: bool) -> dict:
@@ -985,7 +986,7 @@ def test_automatic_evidence_chain_runs_risk_then_idempotent_paper_shadow(
     assert ticket["authorizes_execution"] is False
     assert ticket["broker_submission_enabled"] is False
     assert first["profitability_claim"] == "not_established_by_daily_run"
-    assert first["notification"] == {"status": "sent", "sent": True}
+    assert first["notification"] == {"status": "provider_accepted", "sent": True}
     assert second["notification"] == {
         "status": "skipped_duplicate_evidence",
         "sent": False,
@@ -998,6 +999,9 @@ def test_automatic_evidence_chain_runs_risk_then_idempotent_paper_shadow(
     assert state["risk_calls"] == 2
     assert len(notifier.messages) == 1
     assert "仍需在 Web 中人工复核" in notifier.messages[0][1]
+    assert "1 张早盘候选票据" in notifier.messages[0][0]
+    assert "报价超过 5 分钟" in notifier.messages[0][1]
+    assert ticket["symbol"] not in str(notifier.messages)
     assert db.latest_paper_shadow_run_sync(plan_date="2026-07-02") is not None
     assert len(db.list_orders_sync()) == 1
     assert len(db.list_fills_sync()) == 1
@@ -1133,7 +1137,7 @@ def test_background_no_action_notification_is_sanitized_and_non_authorizing(
         )
     )
 
-    assert status == {"status": "sent", "sent": True}
+    assert status == {"status": "provider_accepted", "sent": True}
     assert len(notifier.messages) == 1
     title, message = notifier.messages[0]
     assert title == "Karkinos 每日候选 NO-ACTION: 2026-07-02"

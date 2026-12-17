@@ -9,5 +9,5 @@ class Notifier(ABC):
     """Abstract delivery port for user-facing notifications."""
 
     @abstractmethod
-    def send(self, title: str, message: str) -> None:
-        """Deliver one notification."""
+    def send(self, title: str, message: str) -> str:
+        """Report what the transport confirmed, without inferring device delivery."""

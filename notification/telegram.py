@@ -19,10 +19,10 @@ class TelegramNotifier(Notifier):
         self.bot_token = bot_token
         self.chat_id = chat_id
 
-    def send(self, title: str, message: str) -> None:
+    def send(self, title: str, message: str) -> str:
         if not self.bot_token or not self.chat_id:
             logger.warning("Telegram 配置缺失，跳过推送")
-            return
+            return "not_configured"
 
         try:
             req = Request(
@@ -38,6 +38,7 @@ class TelegramNotifier(Notifier):
                 payload = json.loads(resp.read())
                 if not isinstance(payload, dict) or payload.get("ok") is not True:
                     raise ValueError("notification_provider_failure")
+            return "provider_accepted"
         except Exception:
             logger.error("Telegram notification delivery failed")
             raise RuntimeError("Telegram notification delivery failed") from None

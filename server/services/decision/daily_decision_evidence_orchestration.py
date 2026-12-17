@@ -12,6 +12,9 @@ from server.services.decision.daily_decision_evidence_contracts import (
     DAILY_CANDIDATE_PREPARATION_CHECK_RUN_TYPE,
     DAILY_CANDIDATE_PREPARATION_CHECK_SCHEMA_VERSION,
 )
+from server.services.decision.daily_decision_evidence_cycle import (
+    send_daily_notification,
+)
 from server.services.decision.daily_decision_evidence_values import (
     count,
     in_daily_candidate_decision_window,
@@ -195,19 +198,9 @@ async def send_daily_candidate_preparation_notification(
             "盘前持久化证据门已通过。仍需在 09:35-09:45 复核窗口内持久化"
             "当前行情并生成当日决策计划；本检查不代表可交易或可盈利。"
         )
-    try:
-        await asyncio.wait_for(
-            asyncio.to_thread(sender, title=title, message=message),
-            timeout=timeout_seconds,
-        )
-    except Exception as exc:
-        logger.warning("Daily candidate preparation notification failed", exc_info=True)
-        return {
-            "status": "failed",
-            "sent": False,
-            "error_type": type(exc).__name__,
-        }
-    return {"status": "sent", "sent": True}
+    return await send_daily_notification(
+        sender, title=title, message=message, timeout_seconds=timeout_seconds
+    )
 
 
 def record_daily_candidate_preparation_alert(

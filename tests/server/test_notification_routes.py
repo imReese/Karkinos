@@ -12,6 +12,34 @@ import pytest
 
 from notification.notifier import build_notifier
 from server.routes.settings import create_router
+from server.services.decision.daily_decision_evidence_cycle import (
+    send_daily_notification,
+)
+
+
+def test_console_probe_and_daily_receipt_do_not_claim_external_delivery(monkeypatch):
+    state = SimpleNamespace(
+        config=SimpleNamespace(notification={"type": "console"}),
+        notifier=build_notifier({"type": "console"}),
+    )
+    monkeypatch.setattr("server.dependencies.get_app_state", lambda: state)
+    endpoint = next(
+        route.endpoint
+        for route in create_router().routes
+        if route.path == "/api/settings/notification/test"
+    )
+    assert asyncio.run(endpoint())["status"] == "console_only"
+    for sender, expected in (
+        (state.notifier.send, "console_only"),
+        (build_notifier({"type": "wechat"}, environ={}).send, "not_configured"),
+        (lambda **kwargs: None, "unverified"),
+    ):
+        receipt = asyncio.run(
+            send_daily_notification(
+                sender, title="test", message="test", timeout_seconds=1
+            )
+        )
+        assert receipt == {"status": expected, "sent": False}
 
 
 @pytest.mark.parametrize("kind", ["telegram", "wechat"])

@@ -305,6 +305,7 @@ def test_background_loop_records_one_preparation_reminder_without_attempt(
     class Notifier:
         def send(self, *, title, message):
             notifications.append((title, message))
+            return "provider_accepted"
 
     monkeypatch.setattr(
         automation_module,
@@ -357,7 +358,7 @@ def test_background_loop_records_one_preparation_reminder_without_attempt(
     assert payload["preparation"]["qualifies_forward_trial"] is False
     assert payload["preparation"]["provider_contact_performed"] is False
     assert payload["preparation"]["broker_submission_enabled"] is False
-    assert payload["notification"] == {"status": "sent", "sent": True}
+    assert payload["notification"] == {"status": "provider_accepted", "sent": True}
     alerts = db.list_automation_alerts_sync(status="open")
     assert len(alerts) == 1
     assert alerts[0]["category"] == "daily_candidate_preparation"
