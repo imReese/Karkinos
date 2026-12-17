@@ -21,9 +21,50 @@ import {
   useSignalJournalQuery,
   useTodayDecisionQuery,
   type DecisionResponse,
+  type DailyTradingPlanResponse,
 } from '../api';
 import { primaryExecutionReconciliationItemForRun } from './decision-execution-evidence-model';
 import { decisionGateMatrixItems } from './decision-gate-model';
+import { usePlanReview } from './decision-trading-plan-model';
+
+function dailyLaneForReview(
+  lane: DecisionResponse,
+  plan?: DailyTradingPlanResponse,
+) {
+  const intents =
+    plan && plan.plan_date === lane.decision_date ? plan.order_intents : [];
+  const candidates = lane.candidates.map((candidate) => {
+    if (
+      candidate.manual_confirmation_status !==
+        'ready_for_manual_confirmation' ||
+      (candidate.action_id != null &&
+        intents.some(
+          (intent) =>
+            intent.action_id === candidate.action_id &&
+            intent.symbol === candidate.symbol &&
+            intent.side === candidate.action &&
+            intent.submission_status === 'manual_confirmation_required',
+        ))
+    )
+      return candidate;
+    return { ...candidate, manual_confirmation_status: 'blocked' };
+  });
+  const count = candidates.filter(
+    (candidate) =>
+      candidate.manual_confirmation_status === 'ready_for_manual_confirmation',
+  ).length;
+  return {
+    ...lane,
+    candidates,
+    summary: {
+      ...lane.summary,
+      ready_for_manual_confirmation_count: count,
+      workflow_tasks: lane.summary.workflow_tasks?.filter(
+        (task) => count > 0 || task.id !== 'manual_confirmation',
+      ),
+    },
+  };
+}
 
 export function useDecisionCockpitWorkspace() {
   const copy = useCopy();
@@ -33,6 +74,9 @@ export function useDecisionCockpitWorkspace() {
   const primaryDecisionReady = Boolean(today.data);
   const intraday = useIntradayDecisionQuery(primaryDecisionReady);
   const tradingPlan = useDailyTradingPlanQuery(primaryDecisionReady);
+  const { ready } = usePlanReview(tradingPlan.data);
+  const reviewPlan =
+    ready && !tradingPlan.isError ? tradingPlan.data : undefined;
   const operationsToday = useOperationsTodayQuery(primaryDecisionReady);
   const automationCockpit = useAutomationCockpitQuery(primaryDecisionReady);
   const brokerGatewayStatus = useBrokerGatewayStatusQuery(primaryDecisionReady);
@@ -86,10 +130,11 @@ export function useDecisionCockpitWorkspace() {
   const error = today.data ? null : today.error;
   const lanes = useMemo(
     () =>
-      [today.data, intraday.data].filter((item): item is DecisionResponse =>
-        Boolean(item),
-      ),
-    [intraday.data, today.data],
+      [
+        today.data && dailyLaneForReview(today.data, reviewPlan),
+        intraday.data,
+      ].filter((item): item is DecisionResponse => Boolean(item)),
+    [intraday.data, today.data, reviewPlan],
   );
   const denseCandidateCount = useMemo(
     () =>

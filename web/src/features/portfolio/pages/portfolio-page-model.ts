@@ -111,7 +111,9 @@ export function buildPortfolioPageModel(source: PortfolioPageModelSource) {
       : undefined,
     isInitialPortfolioLoad: !snapshot.data && snapshot.isLoading,
     portfolioPrimaryFailureDetail: copy.portfolio.summary.errorDetail,
-    tradingPlan: source.tradingPlan?.data ?? null,
+    tradingPlan: source.tradingPlan?.isError
+      ? null
+      : (source.tradingPlan?.data ?? null),
   };
 }
 

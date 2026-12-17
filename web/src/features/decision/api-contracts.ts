@@ -1,3 +1,4 @@
+import type { TicketReview } from './ticket-review-contract';
 import type { DailyTradingPlanBlockerSummary } from '../../shared/contracts/daily-operations';
 import type {
   AccountActionRecommendation,
@@ -258,6 +259,9 @@ export type DecisionResponse = {
 };
 
 export type DailyTradingPlanOrderIntent = {
+  market_quote_timestamp?: string | null;
+  market_quote_price?: number | null;
+  market_quote_source?: string | null;
   action_id: number | null;
   symbol: string | null;
   display_name?: string | null;
@@ -334,6 +338,9 @@ export type ResearchOperationInstruments = {
 };
 
 export type DailyTradingPlanResponse = {
+  review_expires_at?: string | null;
+  ticket_review?: TicketReview | null;
+  notification?: { type: string; configured: boolean };
   schema_version: string;
   plan_date: string | null;
   generated_at: string | null;

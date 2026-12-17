@@ -1,4 +1,6 @@
+import { useEffect, useState } from 'react';
 import { type Locale } from '../../../shared/preferences/context';
+import type { DailyTradingPlanResponse } from '../api';
 import { formatCurrency } from '../../../shared/format';
 import {
   formatPublicCode,
@@ -18,6 +20,33 @@ import {
   numericCostSummaryValue,
 } from './decision-status-model';
 
+export function usePlanReview(plan?: DailyTradingPlanResponse | null) {
+  const recommendation = plan?.account_action_recommendation;
+  const expiry = Date.parse(plan?.review_expires_at ?? '');
+  const [elapsed, setElapsed] = useState<number>();
+  // A slow refresh must never extend the last successful review window.
+  useEffect(() => {
+    if (!Number.isFinite(expiry)) return;
+    const timer = window.setTimeout(
+      () => setElapsed(expiry),
+      Math.max(0, expiry - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [expiry]);
+  const expired =
+    Number.isFinite(expiry) && (elapsed === expiry || Date.now() >= expiry);
+  const ready =
+    plan?.conclusion_status === 'manual_confirmation_ready' &&
+    Number.isFinite(expiry) &&
+    !expired &&
+    plan.manual_ready_count > 0 &&
+    recommendation?.decision_date === plan.plan_date &&
+    recommendation?.status === 'manual_review_required' &&
+    recommendation.presentation?.manual_review_status !== 'blocked' &&
+    !recommendation.reason_codes.includes('market_quote_too_old_for_decision');
+  return { ready, expired };
+}
+
 export function tradingPlanConclusionLabel(
   status: string | null | undefined,
   labels: DecisionCopy,
@@ -25,6 +54,7 @@ export function tradingPlanConclusionLabel(
   if (status === 'manual_confirmation_ready') {
     return labels.tradingPlanManualConfirmationReady;
   }
+  if (status === 'review_blocked') return labels.tradingPlanReviewBlocked;
   if (status === 'account_truth_blocked') {
     return labels.tradingPlanAccountTruthBlocked;
   }
@@ -50,6 +80,11 @@ export function tradingPlanConclusionLabel(
 }
 
 export function tradingPlanBlockerLabel(reason: string, locale: Locale) {
+  if (reason === 'market_quote_too_old_for_decision') {
+    return locale === 'zh'
+      ? '报价已超过 5 分钟，请等行情更新后重新核验。'
+      : 'Quotes are over five minutes old. Recheck after a new quote.';
+  }
   if (reason === 'awaiting_risk_gate') {
     return locale === 'zh' ? '等待风控门禁' : 'Awaiting risk gate';
   }

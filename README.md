@@ -235,6 +235,16 @@ the changed inputs, selected and excluded stocks, and source signals.
 Up to eight examples per category accompany the totals. Earlier records
 without a pre-freeze snapshot retain their original explanation.
 
+**Overview** compares the dated signal close, morning ticket limit and latest
+post-publication quote. The percentage uses the original limit as its baseline.
+A quote inside the limit does not establish a fill. Manual review expires five
+minutes after the oldest eligible quote. New quotes leave the morning ticket intact.
+
+Check **Notifications** before the session. The default `console` channel writes
+only to the local log. For phone alerts, choose Telegram or WeChat in the service
+configuration, set the credentials shown in Settings, restart the service and
+confirm a test message on the device. Provider acceptance cannot prove delivery.
+
 Open **Decision → Daily decision history and review** for frozen quotes and
 separate next-open observations at 1, 5 and 20 sessions. The matched reference
 averages stocks trading at both endpoints on the same feed. Close drawdown

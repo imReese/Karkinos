@@ -477,7 +477,7 @@ test('shows actual account evidence blockers without inventing a missing strateg
     expect.stringContaining('future_account_evidence_code'),
   );
   const recommendation = screen.getByTestId('overview-strategy-recommendation');
-  expect(recommendation).toHaveTextContent('报价距本次决策超过 5 分钟');
+  expect(recommendation).toHaveTextContent('报价已超过 5 分钟');
   expect(recommendation).not.toHaveTextContent('尚未配置');
   expect(
     within(recommendation).queryByTestId('overview-recommendation-item'),
@@ -540,7 +540,7 @@ test.each(['non_trading_day', 'unknown', 'after_close'] as const)(
       'overview-strategy-recommendation',
     );
     await waitFor(() =>
-      expect(recommendation).toHaveTextContent('报价距本次决策超过 5 分钟'),
+      expect(recommendation).toHaveTextContent('报价已超过 5 分钟'),
     );
     expect(recommendation).toHaveTextContent('账户级推荐暂不可用');
     expect(recommendation).not.toHaveTextContent('今日休市');
@@ -601,7 +601,7 @@ test('separates failed daily generation from a stale quote for current manual re
     ),
   );
   expect(recommendation).toHaveTextContent(
-    '当前人工复核：报价距本次决策超过 5 分钟，不能据此准备手工订单。',
+    '报价已超过 5 分钟，请等行情更新后重新核验。',
   );
   expect(recommendation).toHaveTextContent('账户级推荐暂不可用');
 });
@@ -632,9 +632,7 @@ test('does not show a prior day generation result as the current report', async 
     expect(recommendation).toHaveTextContent('当日生成记录：状态暂不可核验'),
   );
   expect(recommendation).not.toHaveTextContent('当日生成记录：生成失败');
-  expect(recommendation).toHaveTextContent(
-    '当前人工复核：报价距本次决策超过 5 分钟',
-  );
+  expect(recommendation).toHaveTextContent('报价已超过 5 分钟');
 });
 
 test('explains why today has no actionable recommendation when evidence gates block it', async () => {
@@ -779,7 +777,7 @@ test('shows only strategy direction when account structure is not coherent enoug
   expect(within(signal).getByTestId('recommendation-price')).toHaveTextContent(
     '¥5.68',
   );
-  expect(signal).not.toHaveTextContent('建议卖出价');
+  expect(signal).not.toHaveTextContent('本次卖出估价');
   expect(signal).not.toHaveTextContent('494.16');
   expect(signal).not.toHaveTextContent('8.93');
   expect(within(signal).queryByTestId('recommendation-amount')).toBeNull();
@@ -859,8 +857,85 @@ test('labels scan with promoted_daily_candidate_strategy_missing as configuratio
   ).toBeNull();
 });
 
+test('keeps the signal close, published limit and observation separate when review is blocked', async () => {
+  const plan = tradingPlanFixture();
+  plan.notification = { type: 'console', configured: true };
+  plan.conclusion_status = 'review_blocked';
+  const recommendation = plan.account_action_recommendation!;
+  recommendation.status = 'blocked';
+  recommendation.reason_codes = ['market_quote_too_old_for_decision'];
+  recommendation.promoted_scan.status = 'completed';
+  recommendation.presentation = {
+    level: 'signal',
+    actions: [
+      {
+        action_id: null,
+        symbol: '600001',
+        display_name: '合成股票',
+        strategy_id: 'alpha',
+        side: 'buy',
+        asset_class: 'stock',
+        estimated_price: 20.1,
+        frozen_market_date: '2026-09-11',
+      },
+    ],
+  };
+  plan.ticket_review = {
+    day: '2026-09-14',
+    scan_run_id: 'scan-1',
+    published_at: '2026-09-14T09:37:24+08:00',
+    notification_status: 'unverified',
+    read_only: true,
+    authorizes_execution: false,
+    entries: [
+      {
+        symbol: '600001',
+        strategy_id: 'alpha',
+        action_id: 11,
+        side: 'buy',
+        reference_date: '2026-09-11',
+        reference_close: 20.1,
+        limit_price: '20.50',
+        limit_quote_at: '2026-09-14T09:36:02+08:00',
+        actual: { status: 'no_linked_record' },
+        last_observation: {
+          timestamp: '2026-09-14T02:05:10Z',
+          price: '20.25',
+          provider: 'fixture',
+          change_from_limit_pct: -1.22,
+        },
+      },
+    ],
+  };
+  installFetch(accountFixture(), false, plan);
+  const { client } = renderPage('zh');
+  const review = await screen.findByTestId('morning-ticket-review');
+  expect(review).toBeVisible();
+  expect(review).toHaveTextContent(
+    /合成股票.*20\.10.*09-11.*20\.50.*09:36:02.*20\.25.*10:05:10.*-1\.22%/,
+  );
+  expect(review).toHaveTextContent('账户暂无关联记录');
+  expect(review).toHaveTextContent('通知回执未核实');
+  expect(screen.getByText(/未开启手机推送/)).toBeVisible();
+  expect(screen.getByText(/报价已超过 5 分钟/)).toBeVisible();
+  expect(screen.queryByRole('link', { name: '复核交易队列' })).toBeNull();
+  await act(async () => {
+    client.setQueryData(['decision', 'trading-plan'], {
+      ...plan,
+      ticket_review: { ...plan.ticket_review, scan_run_id: 'another-scan' },
+    });
+  });
+  await waitFor(() =>
+    expect(screen.queryByTestId('morning-ticket-review')).toBeNull(),
+  );
+  expect(screen.getByText('信号收盘价')).toBeVisible();
+  expect(screen.getByText(/参考价取自/)).toBeVisible();
+});
+
 test('shows a manual-review strategy action without implying automatic execution', async () => {
   const plan = tradingPlanFixture();
+  plan.conclusion_status = 'manual_confirmation_ready';
+  plan.review_expires_at = new Date(Date.now() + 120_000).toISOString();
   plan.manual_ready_count = 1;
   plan.order_intent_count = 1;
   plan.account_action_recommendation!.status = 'manual_review_required';
@@ -901,6 +976,8 @@ test('shows a manual-review strategy action without implying automatic execution
 
 test.each([false, true])('buy evidence pair (%s)', async (hasPair) => {
   const plan = tradingPlanFixture();
+  plan.conclusion_status = 'manual_confirmation_ready';
+  plan.review_expires_at = new Date(Date.now() + 120_000).toISOString();
   plan.manual_ready_count = 1;
   plan.order_intent_count = 1;
   plan.order_intents = [
@@ -1027,7 +1104,7 @@ test.each([false, true])('buy evidence pair (%s)', async (hasPair) => {
   expect(recommendation).toHaveTextContent('买入');
   expect(recommendation).toHaveTextContent('贵州茅台');
   expect(recommendation).toHaveTextContent('600519');
-  expect(recommendation).toHaveTextContent('建议买入价');
+  expect(recommendation).toHaveTextContent('本次买入估价');
   expect(recommendation).toHaveTextContent('¥1,688.00');
   expect(recommendation).toHaveTextContent('预计数量');
   expect(recommendation).toHaveTextContent('100 股');
@@ -1294,6 +1371,8 @@ test('loads research separately when expanded while account recommendations rema
 
 test('displays detailed sell recommendation with sell price and net cash inflow', async () => {
   const plan = tradingPlanFixture();
+  plan.conclusion_status = 'manual_confirmation_ready';
+  plan.review_expires_at = new Date(Date.now() + 120_000).toISOString();
   plan.manual_ready_count = 1;
   plan.order_intent_count = 1;
   plan.order_intents = [
@@ -1362,7 +1441,7 @@ test('displays detailed sell recommendation with sell price and net cash inflow'
   await waitFor(() => expect(recommendation).toHaveTextContent('待人工复核'));
   expect(recommendation).toHaveTextContent('卖出');
   expect(recommendation).toHaveTextContent('合成基金');
-  expect(recommendation).toHaveTextContent('建议卖出价');
+  expect(recommendation).toHaveTextContent('本次卖出估价');
   expect(recommendation).toHaveTextContent('¥2.50');
   expect(recommendation).toHaveTextContent('预计数量');
   expect(recommendation).toHaveTextContent('1,000 份');
@@ -1904,6 +1983,9 @@ test('toggles between equity curve and return calendar views', async () => {
 
 test('renders detailed strategy recommendation with buy and sell prices', async () => {
   const plan = tradingPlanFixture();
+  plan.conclusion_status = 'manual_confirmation_ready';
+  plan.review_expires_at = new Date(Date.now() + 120_000).toISOString();
+  plan.manual_ready_count = 1;
   plan.account_action_recommendation = {
     schema_version: 'karkinos.decision.account_action_recommendation.v1',
     decision_date: '2026-09-14',
@@ -1992,9 +2074,14 @@ test('renders detailed strategy recommendation with buy and sell prices', async 
   await waitFor(() => expect(recommendation).toHaveTextContent('待人工复核'));
 
   expect(recommendation).toHaveTextContent('贵州茅台');
-  expect(recommendation).toHaveTextContent('建议买入价');
+  expect(recommendation).toHaveTextContent('本次买入估价');
   expect(recommendation).toHaveTextContent('¥1,800.50');
-  expect(recommendation).toHaveTextContent('建议买入');
+  const stock = within(recommendation).getByTestId(
+    'overview-recommendation-item-600519',
+  );
+  expect(within(stock).getByText('买入')).toBeVisible();
+  expect(stock).not.toHaveTextContent('建议买入价');
+  expect(stock).not.toHaveTextContent('¥1,805.00');
   expect(recommendation).toHaveTextContent('100 股');
   expect(recommendation).toHaveTextContent('¥180,050.00');
 });

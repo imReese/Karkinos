@@ -685,6 +685,29 @@ Decision readiness may be stricter than valuation usability.
 
 A valuation may remain usable while new decision generation is blocked.
 
+#### Daily recommendation review
+
+Overview and Decision answer two separate questions. What was published
+this morning? Can the user review a new plan now? Show the current account
+gate and the blocking reason before any action. Only a current manual-review
+decision offers a link to the execution queue. Expired estimates stay read-only.
+
+Keep the following prices distinct, even when they happen to match.
+
+| Price | Source and time | Use |
+| --- | --- | --- |
+| Signal close | Verified scan, dated market session | Explain selection |
+| Morning limit | Original manual ticket, publication time | Compare subsequent prices |
+| Last observation | Dated stock quote after publication | Show movement from the limit |
+| Fill average | Account fills linked to this signal | Review actual execution |
+
+Show the basis and timestamp beside each amount at all screen sizes.
+Missing evidence leaves a gap. A tick inside the limit proves neither a
+fill nor eligibility to trade. Show modeled outcomes separately from linked
+fills. For notifications, distinguish local logging, missing configuration,
+provider acceptance and failure. Provider acceptance alone cannot prove
+that the user received or read a message.
+
 ### 12.4 Fail-Closed Boundary
 
 Fail-closed requirements apply to:

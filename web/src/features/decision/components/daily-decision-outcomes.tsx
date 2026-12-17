@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 
 import { apiClient } from '../../../shared/api/client';
 import { formatCurrency, formatTimestamp } from '../../../shared/format';
+import { quoteTime } from './ticket-review';
+import type { AccountReview, TicketMark } from '../ticket-review-contract';
 import { formatPublicCode } from '../../../shared/public-labels';
 
 export const OUTCOME_HORIZONS = ['T+1', 'T+5', 'T+20'] as const;
@@ -48,31 +50,6 @@ export type CandidateOutcome = {
   horizons: Record<(typeof OUTCOME_HORIZONS)[number], CandidateHorizon>;
 };
 
-export type AccountReview = {
-  plan: {
-    quantity: number;
-    limit_price: string;
-    gross_amount: string;
-    estimated_fee: string;
-  };
-  actual:
-    | {
-        status: 'fills_linked';
-        quantity: string;
-        average_price: string;
-        fill_count: number;
-        commission?: string | null;
-      }
-    | {
-        status:
-          | 'no_linked_record'
-          | 'order_recorded_no_fill'
-          | 'confirmed_not_executed'
-          | 'review_changed'
-          | 'unavailable';
-      };
-};
-
 const executionLabels: Record<string, [string, string]> = {
   filled: ['全部成交', 'Filled'],
   partial: ['部分成交', 'Partial'],
@@ -105,13 +82,6 @@ export type CloseSnapshot = {
   limit_close_difference: string;
   execution_counts: Record<string, number>;
 };
-export type TicketMark = {
-  price: string;
-  timestamp: string;
-  change_from_limit_pct: number;
-  provider: string;
-};
-
 export function CloseReview({
   snapshot,
   difference,
@@ -162,12 +132,16 @@ export function CloseReview({
 }
 
 export function TicketComparison({
+  referenceClose,
+  referenceDate,
   observation,
   review,
   difference,
   locale,
 }: {
   observation?: TicketMark | null;
+  referenceClose?: number | null;
+  referenceDate?: string | null;
   review: AccountReview;
   difference?: string | null;
   locale: 'zh' | 'en';
@@ -187,9 +161,17 @@ export function TicketComparison({
   };
   return (
     <div className="my-2 space-y-1 text-sm tabular-nums">
+      {referenceDate && referenceClose != null && (
+        <p className="app-muted text-xs">
+          {zh ? '信号收盘价' : 'Signal close'} · {referenceDate} ·{' '}
+          {formatCurrency(referenceClose)}
+        </p>
+      )}
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <span>
-          {zh ? '计划' : 'Plan'} · {plan.quantity} {zh ? '股' : 'shares'} ×{' '}
+          {zh ? '早盘限价' : 'Morning limit'}{' '}
+          {plan.quote_timestamp && quoteTime(plan.quote_timestamp)} ·{' '}
+          {plan.quantity} {zh ? '股' : 'shares'} ×{' '}
           {formatCurrency(Number(plan.limit_price))}
         </span>
         <b className="text-[var(--app-text)]">
@@ -233,7 +215,7 @@ export function TicketComparison({
           {observation ? (
             <>
               {zh ? '发布后观察价' : 'Post-publication mark'} ·{' '}
-              {formatTimestamp(observation.timestamp)} ·{' '}
+              {quoteTime(observation.timestamp)} ·{' '}
               {formatCurrency(Number(observation.price))} ·{' '}
               {zh ? '较原限价' : 'vs. original limit'}{' '}
               {displayReturn(observation.change_from_limit_pct)} ·{' '}
@@ -490,7 +472,8 @@ export function CandidateOutcomeView({
       {quote ? (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span>
-            {zh ? '冻结报价' : 'Frozen quote'} {quote.timestamp.slice(11, 19)}{' '}
+            {zh ? '扫描冻结报价' : 'Frozen scan quote'}{' '}
+            {quoteTime(quote.timestamp)}{' '}
             <b>¥{Number(quote.price).toFixed(2)}</b>
           </span>
           <span>

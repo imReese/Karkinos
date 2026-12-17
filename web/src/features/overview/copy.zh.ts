@@ -182,8 +182,6 @@ export const overviewCopyZh = {
       unavailable: '当日生成记录：证据暂不可核验',
     },
     strategyDailyGenerationUnavailable: '当日生成记录：状态暂不可核验',
-    strategyReviewQuoteTooOld:
-      '当前人工复核：报价距本次决策超过 5 分钟，不能据此准备手工订单。',
     strategyRecommendationRefreshForReview:
       '刷新账户事实与行情后可进入人工复核',
     strategyRecommendationSignalOnly:
@@ -193,8 +191,8 @@ export const overviewCopyZh = {
     strategyRecommendationViewAll: '查看全部',
     strategyRecommendationReadOnly:
       '只读建议 · 需要人工确认 · 不创建或提交券商订单',
-    strategyRecommendationBuyPrice: '建议买入价',
-    strategyRecommendationSellPrice: '建议卖出价',
+    strategyRecommendationBuyPrice: '本次买入估价',
+    strategyRecommendationSellPrice: '本次卖出估价',
     strategyRecommendationReferencePrice: '参考价格',
     strategyRecommendationAmount: '预估金额',
     strategyRecommendationFee: '预估费用',

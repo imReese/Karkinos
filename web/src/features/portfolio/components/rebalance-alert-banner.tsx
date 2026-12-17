@@ -1,7 +1,10 @@
 import { formatCurrency } from '../../../shared/format';
 import { handleClientNavigation } from '../../../shared/routing/client-navigate';
 import type { PortfolioCopy } from '../copy';
-import type { DailyTradingPlanResponse } from '../portfolio-feature-boundary';
+import {
+  usePlanReview,
+  type DailyTradingPlanResponse,
+} from '../portfolio-feature-boundary';
 
 export function RebalanceAlertBanner({
   copy,
@@ -11,12 +14,20 @@ export function RebalanceAlertBanner({
   tradingPlan?: DailyTradingPlanResponse | null;
 }) {
   const intents = tradingPlan?.order_intents ?? [];
+  const { ready } = usePlanReview(tradingPlan);
   const totalActions =
     intents.length > 0
       ? intents.length
       : (tradingPlan?.order_intent_count ?? 0);
 
-  if (totalActions <= 0) {
+  if (
+    totalActions <= 0 ||
+    (tradingPlan?.conclusion_status === 'manual_confirmation_ready' &&
+      !ready) ||
+    tradingPlan?.conclusion_status === 'review_blocked' ||
+    tradingPlan?.account_action_recommendation?.status === 'blocked' ||
+    tradingPlan?.account_action_recommendation?.status === 'unavailable'
+  ) {
     return null;
   }
 

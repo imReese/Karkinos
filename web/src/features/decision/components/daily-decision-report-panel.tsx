@@ -7,6 +7,8 @@ import { useQuery } from '@tanstack/react-query';
 
 import { apiClient } from '../../../shared/api/client';
 import { RecommendationScorecard } from './recommendation-scorecard';
+import { notificationReceiptLabel } from './ticket-review';
+import type { AccountReview, TicketMark } from '../ticket-review-contract';
 import { formatPublicCode } from '../../../shared/public-labels';
 import { formatInstrumentDisplayLabel } from '../../../shared/instrument-display';
 import { StatusBadge } from '../../../shared/ui/workbench';
@@ -14,10 +16,8 @@ import { StatusBadge } from '../../../shared/ui/workbench';
 import {
   CandidateOutcomeView,
   TicketComparison,
-  type AccountReview,
   RankingComparison,
   CloseReview,
-  type TicketMark,
   type CloseSnapshot,
   OUTCOME_HORIZONS,
   outcomeReason,
@@ -91,6 +91,7 @@ export type DailyDecisionReport = {
     reason_codes: string[];
   }>;
   attempts: Array<{
+    notification_status?: string;
     run_id: string;
     status: string;
     failure_stage: string | null;
@@ -356,6 +357,11 @@ function DecisionRunEvidence({
           <div>
             {labels.attempt}: {attempt.status}
           </div>
+          {attempt.notification_status && (
+            <div>
+              {notificationReceiptLabel(attempt.notification_status, locale)}
+            </div>
+          )}
           {attempt.failure_code ? (
             <div>
               {labels.failure}: {attempt.failure_stage ?? '--'} ·{' '}
@@ -577,6 +583,8 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                               {candidate.report_authoritative &&
                               candidate.account_review ? (
                                 <TicketComparison
+                                  referenceDate={candidate.frozen_market_date}
+                                  referenceClose={candidate.frozen_price}
                                   review={candidate.account_review}
                                   observation={candidate.last_observation}
                                   difference={

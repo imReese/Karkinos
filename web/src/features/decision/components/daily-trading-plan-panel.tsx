@@ -27,10 +27,17 @@ import {
   paperShadowReviewQueueSafetyText,
   paperShadowStatusLabel,
   tradingPlanBlockerLabel,
+  usePlanReview,
   tradingPlanConclusionLabel,
   tradingPlanConstraintLabel,
 } from './decision-trading-plan-model';
 import { StatusPill } from './decision-lane-panels';
+import {
+  currentTicket,
+  quoteTime,
+  MorningTicketReview,
+  NotificationChannel,
+} from './ticket-review';
 import { TradingPlanWhatIfSandbox } from './trading-plan-what-if-sandbox';
 
 type DailyTradingPlanPanelProps = {
@@ -99,15 +106,41 @@ function DailyTradingPlanContent(
 function TradingPlanSummary({ plan }: { plan: DailyTradingPlanResponse }) {
   const labels = useCopy().decision;
   const { locale } = usePreferences();
+  const ticket = currentTicket(plan);
+  const { ready, expired } = usePlanReview(plan);
+  const blocked =
+    plan.conclusion_status === 'review_blocked' ||
+    (plan.conclusion_status === 'manual_confirmation_ready' && !ready);
+  const reasons = plan.account_action_recommendation?.reason_codes ?? [];
+  const blocker =
+    expired || reasons.includes('market_quote_too_old_for_decision')
+      ? 'market_quote_too_old_for_decision'
+      : reasons[0];
   return (
     <div className="min-w-0 border-l-2 border-[var(--app-accent)] py-1 pl-3">
       <div className="text-sm font-semibold text-[var(--app-text)]">
-        {plan.order_intent_count === 0 && plan.candidate_pool_count > 0
-          ? locale === 'zh'
-            ? '有候选信号，暂无可执行订单'
-            : 'Candidate signals exist; no executable orders'
-          : tradingPlanConclusionLabel(plan.conclusion_status, labels)}
+        {blocked
+          ? labels.tradingPlanReviewBlocked
+          : plan.order_intent_count === 0 && plan.candidate_pool_count > 0
+            ? locale === 'zh'
+              ? '有候选信号，暂无可执行订单'
+              : 'Candidate signals exist; no executable orders'
+            : tradingPlanConclusionLabel(plan.conclusion_status, labels)}
       </div>
+      {ready && (
+        <p className="mt-1 text-sm tabular-nums">
+          {locale === 'zh' ? '本次报价有效至' : 'Quote validity ends'}{' '}
+          {quoteTime(plan.review_expires_at)}
+        </p>
+      )}
+      {blocked && blocker && (
+        <p
+          role="status"
+          className="mt-1 text-sm text-[var(--app-warning-text)]"
+        >
+          {tradingPlanBlockerLabel(blocker, locale)}
+        </p>
+      )}
       <div className="app-muted mt-2 text-sm">
         {labels.tradingPlanCounts(
           plan.candidate_pool_count,
@@ -119,7 +152,11 @@ function TradingPlanSummary({ plan }: { plan: DailyTradingPlanResponse }) {
         <span className="app-chip">{labels.tradingPlanDefaultManual}</span>
         <span className="app-chip">{labels.tradingPlanBrokerDisabled}</span>
       </div>
-      {plan.order_intent_count > 0 || plan.manual_ready_count > 0 ? (
+      {ticket && (
+        <MorningTicketReview plan={plan} ticket={ticket} locale={locale} />
+      )}
+      <NotificationChannel plan={plan} locale={locale} />
+      {ready ? (
         <div className="mt-3">
           <a
             href="/trading"
@@ -150,16 +187,6 @@ function TradingPlanOrderIntentPreview({
         </div>
         <div className="flex items-center gap-2">
           <span className="app-chip">{plan.order_intent_count}</span>
-          {intents.length > 0 ? (
-            <a
-              href="/trading"
-              onClick={(e) => handleClientNavigation(e, '/trading')}
-              className="app-button-primary inline-flex min-h-7 items-center justify-center rounded-[var(--app-radius-control)] px-2.5 py-1 text-xs font-semibold"
-              title={labels.tradingPlanGoToExecutionDetail}
-            >
-              {labels.tradingPlanGoToExecutionQueue} &rarr;
-            </a>
-          ) : null}
         </div>
       </div>
       {intents.length > 0 ? (
@@ -205,7 +232,15 @@ function TradingPlanOrderIntentPreview({
                     </span>
                   </div>
                   <div className="font-mono text-xs tabular-nums text-[var(--app-text-secondary)]">
-                    {labels.price}: {formatPrice(intent.estimated_price)}
+                    {locale === 'zh' ? '本次估价' : 'Estimate'} ·{' '}
+                    {formatPrice(intent.estimated_price)}
+                    {intent.market_quote_timestamp &&
+                      intent.market_quote_price === intent.estimated_price && (
+                        <span className="block">
+                          {quoteTime(intent.market_quote_timestamp)} ·{' '}
+                          {intent.market_quote_source}
+                        </span>
+                      )}
                   </div>
                 </div>
 

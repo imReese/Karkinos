@@ -7,6 +7,14 @@ import {
   StatusBadge,
 } from '../../../shared/ui/workbench';
 import { handleClientNavigation } from '../../../shared/routing/client-navigate';
+import {
+  quoteTime,
+  tradingPlanBlockerLabel,
+  usePlanReview,
+  currentTicket,
+  MorningTicketReview,
+  NotificationChannel,
+} from '../overview-feature-boundary';
 import type {
   AccountStateResponse,
   DailyTradingPlanResponse,
@@ -328,7 +336,11 @@ function RecommendationList({
         <span className="text-right">
           {showAmounts
             ? dashboard.strategyRecommendationAmount
-            : dashboard.strategyRecommendationReferencePrice}
+            : presentationActions.every((item) => item.frozen_market_date)
+              ? zh
+                ? '信号收盘价'
+                : 'Signal close'
+              : dashboard.strategyRecommendationReferencePrice}
         </span>
       </div>
       <ul
@@ -386,7 +398,9 @@ export function OverviewStrategyRecommendation({
   const { locale } = usePreferences();
   const dashboard = copy.overview.dashboard;
 
-  const plan = planQuery.data;
+  const plan = planQuery.isError ? undefined : planQuery.data;
+  const { ready, expired } = usePlanReview(plan);
+  const ticket = plan && currentTicket(plan);
   const recommendation = plan?.account_action_recommendation;
   const generation = todayQuery.data?.generation;
   const currentGeneration =
@@ -395,14 +409,19 @@ export function OverviewStrategyRecommendation({
     generation?.run_date === plan.plan_date
       ? generation
       : null;
-  const quoteTooOldForReview = recommendation?.reason_codes.includes(
-    'market_quote_too_old_for_decision',
-  );
+  const quoteTooOldForReview =
+    expired ||
+    recommendation?.reason_codes.includes('market_quote_too_old_for_decision');
   const blockedReasons =
     recommendation?.status === 'blocked' ||
     recommendation?.status === 'unavailable'
       ? [...new Set(recommendation.reason_codes)].filter(
-          (code) => code !== 'market_quote_too_old_for_decision',
+          (code) =>
+            code !== 'market_quote_too_old_for_decision' &&
+            !(
+              quoteTooOldForReview &&
+              code === 'promoted_strategy_scan_current_inputs_not_replayed'
+            ),
         )
       : [];
   const reasonLabels = dashboard.decisionReasonLabels as Record<string, string>;
@@ -417,9 +436,11 @@ export function OverviewStrategyRecommendation({
       ),
     ),
   ].join(locale === 'zh' ? '；' : '; ');
-  const presentationLevel: PresentationLevel =
+  const requestedLevel: PresentationLevel =
     recommendation?.presentation?.level ??
     fallbackPresentationLevel(recommendation);
+  const presentationLevel =
+    requestedLevel === 'manual_review' && !ready ? 'blocked' : requestedLevel;
   const presentationActions =
     presentationLevel === 'manual_review'
       ? (recommendation?.actions ?? [])
@@ -470,9 +491,6 @@ export function OverviewStrategyRecommendation({
             {dashboard.accountRecommendationReason(blockedReasonSummary)}
           </p>
         ) : null}
-        {quoteTooOldForReview ? (
-          <p>{dashboard.strategyReviewQuoteTooOld}</p>
-        ) : null}
       </div>
     ) : null;
 
@@ -509,6 +527,26 @@ export function OverviewStrategyRecommendation({
         />
       </div>
 
+      {!marketClosed && ready && (
+        <p className="text-sm font-semibold tabular-nums">
+          {zh ? '本次报价有效至' : 'Quote validity ends'}{' '}
+          {quoteTime(plan?.review_expires_at)}
+        </p>
+      )}
+      {!marketClosed && quoteTooOldForReview && (
+        <p
+          role="status"
+          className="mb-1 text-xs leading-5 text-[var(--app-warning-text)]"
+        >
+          {tradingPlanBlockerLabel('market_quote_too_old_for_decision', locale)}
+        </p>
+      )}
+      {!marketClosed && plan && ticket && (
+        <MorningTicketReview ticket={ticket} plan={plan} locale={locale} />
+      )}
+      {!marketClosed && plan && (
+        <NotificationChannel plan={plan} locale={locale} />
+      )}
       {marketClosed ? (
         <div
           data-testid="overview-recommendation-market-closed"
@@ -540,33 +578,50 @@ export function OverviewStrategyRecommendation({
         </div>
       ) : plan && showDetailedActions ? (
         <div className="min-w-0">
-          <RecommendationList
-            plan={plan}
-            presentationActions={presentationActions}
-            presentationLevel={presentationLevel}
-            positions={positions}
-            currentWeightBySymbol={currentWeightBySymbol}
-          />
-          {signalOnly ? (
-            <p className="mt-2 text-xs leading-5 text-[var(--app-text-secondary)]">
-              {selectionChanged
-                ? dashboard.strategyRecommendationSelectionChanged
-                : dashboard.strategyRecommendationSignalOnly}
-            </p>
-          ) : presentationLevel === 'portfolio_preview' ? (
-            <p className="mt-2 text-xs leading-5 text-[var(--app-text-secondary)]">
-              {dashboard.strategyRecommendationRefreshForReview}
-            </p>
-          ) : null}
-
+          <details
+            key={ticket?.scan_run_id ?? 'signals'}
+            open={!ticket || presentationLevel === 'manual_review'}
+            className="mt-1"
+          >
+            <summary
+              className={
+                ticket && presentationLevel !== 'manual_review'
+                  ? 'cursor-pointer py-2 text-xs font-medium'
+                  : 'hidden'
+              }
+            >
+              {zh ? '策略信号与选股依据' : 'Signals and selection evidence'}
+            </summary>
+            <RecommendationList
+              plan={plan}
+              presentationActions={presentationActions}
+              presentationLevel={presentationLevel}
+              positions={positions}
+              currentWeightBySymbol={currentWeightBySymbol}
+            />
+            {signalOnly && !ticket ? (
+              <p className="mt-2 text-xs leading-5 text-[var(--app-text-secondary)]">
+                {selectionChanged
+                  ? dashboard.strategyRecommendationSelectionChanged
+                  : dashboard.strategyRecommendationSignalOnly}
+              </p>
+            ) : presentationLevel === 'portfolio_preview' ? (
+              <p className="mt-2 text-xs leading-5 text-[var(--app-text-secondary)]">
+                {dashboard.strategyRecommendationRefreshForReview}
+              </p>
+            ) : null}
+          </details>
           <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-[var(--app-text-secondary)]">
-            {signalOnly && sharedDate && sharedDate !== '--' ? (
+            {!ticket &&
+            presentationLevel !== 'manual_review' &&
+            sharedDate &&
+            sharedDate !== '--' ? (
               <span className="tabular-nums">
                 {zh ? '参考价取自' : 'Reference prices from'} {sharedDate}{' '}
                 {zh ? '收盘' : 'close'}
               </span>
             ) : null}
-            {presentationLevel === 'manual_review' ? (
+            {presentationLevel === 'manual_review' && ready ? (
               <a
                 href="/trading"
                 onClick={(e) => handleClientNavigation(e, '/trading')}
@@ -609,7 +664,9 @@ export function OverviewStrategyRecommendation({
               ).trim()}
             />
             <p className="app-type-body font-semibold text-[var(--app-text)]">
-              {recommendationHeading(plan, copy)}
+              {requestedLevel === 'manual_review' && !ready
+                ? copy.decision.tradingPlanReviewBlocked
+                : recommendationHeading(plan, copy)}
             </p>
           </div>
           <a

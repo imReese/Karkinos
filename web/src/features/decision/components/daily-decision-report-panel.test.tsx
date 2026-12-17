@@ -308,6 +308,7 @@ test('shows observed denominator beside all formal candidates and explains legac
           plan: {
             quantity: 400,
             limit_price: '22.00',
+            quote_timestamp: '2026-09-22T09:36:27+08:00',
             gross_amount: '8800',
             estimated_fee: '5.24',
           },
@@ -428,7 +429,7 @@ test('shows observed denominator beside all formal candidates and explains legac
   fireEvent.click(await screen.findByText('2026-09-22'));
 
   expect(await screen.findByText(/正式候选 2 · 已评估 1/)).toBeTruthy();
-  expect(screen.getByText(/计划 · 400 股/)).toBeVisible();
+  expect(screen.getByText(/早盘限价 09:36:27 · 400 股 .*22\.00/)).toBeVisible();
   expect(screen.getByText(/部分成交 300 股 · 均价 .*21\.90/)).toBeVisible();
   expect(screen.getByText(/记录佣金 .*5\.00/)).toBeVisible();
   expect(

@@ -1,4 +1,5 @@
-import { render, screen, within } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
+import { act, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { CopyContext } from '../../../shared/i18n/context';
@@ -24,6 +25,30 @@ function TestWrapper({ children }: { children: React.ReactNode }) {
 }
 
 const samplePlan: DailyTradingPlanResponse = {
+  account_action_recommendation: {
+    schema_version: 'karkinos.decision.account_action_recommendation.v1',
+    decision_date: '2026-06-12',
+    status: 'manual_review_required',
+    reason_codes: ['manual_confirmation_required'],
+    source_action_task_ids: [],
+    actions: [],
+    promoted_scan: {
+      run_id: 'scan',
+      status: 'completed',
+      input_fingerprint: null,
+      output_fingerprint: null,
+      selected_signal_count: 2,
+    },
+    account_evidence: {
+      valuation_snapshot_id: 'snapshot',
+      ledger_cutoff_id: 12,
+      quote_set_fingerprint: 'quotes',
+      valuation_status: 'complete',
+      account_truth_status: 'passed',
+      account_qualification_status: 'passed',
+      account_positions_evaluated: true,
+    },
+  },
   schema_version: 'karkinos.daily_trading_plan.v1',
   plan_date: '2026-06-12',
   generated_at: '2026-06-12T09:31:00+08:00',
@@ -153,11 +178,19 @@ describe('DailyTradingPlanPanel', () => {
     expect(within(panel).getByText(/-100/)).toBeTruthy();
   });
 
-  it('renders direct execution queue links to /trading', () => {
+  it('ignores preliminary manual counts when the account quote expired', () => {
+    const plan: DailyTradingPlanResponse = {
+      ...samplePlan,
+      account_action_recommendation: {
+        ...samplePlan.account_action_recommendation!,
+        status: 'blocked',
+        reason_codes: ['market_quote_too_old_for_decision'],
+      },
+    };
     render(
       <TestWrapper>
         <DailyTradingPlanPanel
-          plan={samplePlan}
+          plan={plan}
           candidates={[]}
           operationsToday={undefined}
           loading={false}
@@ -168,14 +201,48 @@ describe('DailyTradingPlanPanel', () => {
         />
       </TestWrapper>,
     );
+    expect(screen.getByText(/Quotes are over five minutes old/)).toBeVisible();
+    expect(screen.queryByRole('link', { name: /execution queue/i })).toBeNull();
+  });
 
-    const panel = screen.getByTestId('decision-daily-trading-plan');
-    const tradingLinks = within(panel).getAllByRole('link', {
-      name: /Go to execution queue|前往交易执行队列/i,
-    });
-    expect(tradingLinks.length).toBeGreaterThan(0);
-    for (const link of tradingLinks) {
-      expect(link.getAttribute('href')).toBe('/trading');
+  it('removes the execution queue link at quote expiry without waiting for a refetch', () => {
+    vi.useFakeTimers();
+    try {
+      const expiry = new Date(Date.now() + 30_000).toISOString();
+      render(
+        <TestWrapper>
+          <DailyTradingPlanPanel
+            plan={{ ...samplePlan, review_expires_at: expiry }}
+            candidates={[]}
+            operationsToday={undefined}
+            loading={false}
+            error={false}
+            onRunPaperShadow={vi.fn()}
+            paperShadowRunPending={false}
+            paperShadowRunError={false}
+          />
+        </TestWrapper>,
+      );
+
+      const panel = screen.getByTestId('decision-daily-trading-plan');
+      const tradingLinks = within(panel).getAllByRole('link', {
+        name: /Go to execution queue|前往交易执行队列/i,
+      });
+      expect(tradingLinks).toHaveLength(1);
+      for (const link of tradingLinks) {
+        expect(link.getAttribute('href')).toBe('/trading');
+      }
+      act(() => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(
+        screen.queryByRole('link', { name: /execution queue/i }),
+      ).toBeNull();
+      expect(
+        screen.getByText(/Quotes are over five minutes old/),
+      ).toBeVisible();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

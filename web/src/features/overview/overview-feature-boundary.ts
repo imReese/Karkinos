@@ -1,5 +1,15 @@
 /** Read projections and presentation owned by adjacent features. */
 export {
+  MorningTicketReview,
+  NotificationChannel,
+  currentTicket,
+  quoteTime,
+} from '../decision/components/ticket-review';
+export {
+  usePlanReview,
+  tradingPlanBlockerLabel,
+} from '../decision/components/decision-trading-plan-model';
+export {
   useAccountStateQuery,
   useEquityCurveSeriesQuery,
   useExplainabilityQuery,

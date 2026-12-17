@@ -1,4 +1,5 @@
 /** Explicit cross-feature ports consumed by the portfolio feature. */
+export { usePlanReview } from '../decision/components/decision-trading-plan-model';
 export { useAccountOverviewQuery } from '../account/api';
 export {
   useAccountStrategyAssignmentQuery,

@@ -209,8 +209,6 @@ export const overviewCopyEn = {
     },
     strategyDailyGenerationUnavailable:
       'Daily generation: state unavailable for verification',
-    strategyReviewQuoteTooOld:
-      'Current manual review: the quote is over five minutes old for this decision and cannot be used to prepare an order.',
     strategyRecommendationRefreshForReview:
       'Refresh account truth and market data before manual review',
     strategyRecommendationSignalOnly:
@@ -220,8 +218,8 @@ export const overviewCopyEn = {
     strategyRecommendationViewAll: 'View all',
     strategyRecommendationReadOnly:
       'Read-only recommendation · manual confirmation required · no broker order is created or submitted',
-    strategyRecommendationBuyPrice: 'Buy price',
-    strategyRecommendationSellPrice: 'Sell price',
+    strategyRecommendationBuyPrice: 'Estimated buy price',
+    strategyRecommendationSellPrice: 'Estimated sell price',
     strategyRecommendationReferencePrice: 'Ref. price',
     strategyRecommendationAmount: 'Est. amount',
     strategyRecommendationFee: 'Est. fee',

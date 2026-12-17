@@ -7,9 +7,10 @@ import {
 } from '../../../shared/format';
 import type { useCopy } from '../../../shared/i18n/context';
 import { handleClientNavigation } from '../../../shared/routing/client-navigate';
-import type {
-  AccountStateResponse,
-  DailyTradingPlanResponse,
+import {
+  quoteTime,
+  type AccountStateResponse,
+  type DailyTradingPlanResponse,
 } from '../overview-feature-boundary';
 import {
   SavedHistoricalComparison,
@@ -253,9 +254,15 @@ export function RecommendationActionItem({
           >
             <span className="sr-only">{priceLabel} </span>
             {showAmounts ? (
-              <span aria-hidden="true">{zh ? '单价 ' : '@ '}</span>
+              <span aria-hidden="true">{zh ? '估价 ' : 'Est. '}</span>
             ) : null}
             {price != null ? formatCurrency(price) : '—'}
+            {intent?.market_quote_timestamp &&
+              price === intent.market_quote_price && (
+                <span className="block">
+                  {quoteTime(intent.market_quote_timestamp)}
+                </span>
+              )}
           </span>
         )}
         {presentationLevel === 'portfolio_preview' && target != null ? (

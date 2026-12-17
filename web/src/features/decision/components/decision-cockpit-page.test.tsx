@@ -428,6 +428,12 @@ function installDecisionFetchMock({
   intradayResponse = intradayDecision,
   persistedManualTicketCandidates = [],
   tradingPlanResponse = {
+    review_expires_at: new Date(Date.now() + 120_000).toISOString(),
+    account_action_recommendation: {
+      decision_date: '2026-06-12',
+      status: 'manual_review_required',
+      reason_codes: ['manual_confirmation_required'],
+    },
     schema_version: 'karkinos.daily_trading_plan.v1',
     plan_date: '2026-06-12',
     generated_at: '2026-06-12T09:31:00+08:00',
