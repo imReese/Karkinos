@@ -72,6 +72,57 @@ def _projection_ports() -> contracts.DecisionProjectionPorts:
     )
 
 
+def review_scan_inputs(
+    state: Any, scan: dict[str, Any], portfolio: dict[str, Any]
+) -> list[str]:
+    """Reuse the pure market calculation for one verified publication per app.
+
+    Each caller owns its scanner while reading. A concurrent caller can do
+    a cold replay without sharing mutable state or waiting on another read.
+    The scanner reopens receipts, strategies, portfolio and safety controls
+    and rechecks live quotes even when its market calculation is reusable.
+    """
+    from server.runtime_paths import resolve_data_dir
+    from server.services.automation.automation_control import AutomationControlService
+    from server.services.strategy_scan.promoted_strategy_universe_scan import (
+        PromotedStrategyUniverseScanService,
+    )
+
+    db, config, trading_controls = state.db, state.config, state.trading_controls
+    identity = (
+        scan.get("decision_date"),
+        scan.get("run_id"),
+        scan.get("output_fingerprint"),
+    )
+    key = (*identity, resolve_data_dir(), id(db), id(config), id(trading_controls))
+    lock = getattr(state, "review_scanner_lock", None)
+    reusable = (
+        scan.get("verified") is True
+        and scan.get("status") in {"completed", "completed_no_signal"}
+        and all(identity)
+    )
+    read_blockers = None
+    if lock is not None and reusable:
+        with lock:
+            cached = state.review_scan_reader
+            state.review_scan_reader = None
+        if cached is not None and cached[0] == key:
+            read_blockers = cached[1]
+    if read_blockers is None:
+        controls = AutomationControlService(db=db, trading_controls=trading_controls)
+        scanner = PromotedStrategyUniverseScanService(
+            db=db,
+            config=config,
+            safety_gate_reader=controls.get_status,
+        )
+        read_blockers = scanner.current_input_blockers
+    blockers = read_blockers(scan=scan, portfolio_summary=portfolio)
+    if lock is not None and reusable and not blockers:
+        with lock:
+            state.review_scan_reader = (key, read_blockers)
+    return blockers
+
+
 async def run_batch_pre_trade_risk_for_state(state: Any) -> dict[str, Any]:
     """Run the canonical persisted-evidence batch risk gate for one app state."""
 

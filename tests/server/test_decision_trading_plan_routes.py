@@ -36,6 +36,47 @@ def _endpoint(path: str, method: str = "GET"):
     )
 
 
+def test_review_scanners_are_exclusive_and_bound_to_the_publication(monkeypatch):
+    from server.dependencies import AppState
+
+    state = AppState()
+    scan = {
+        "verified": True,
+        "run_id": "morning",
+        "decision_date": "2026-06-12",
+        "output_fingerprint": "first",
+        "status": "completed",
+    }
+    calls = []
+
+    def factory(**kwargs):
+        identity = object()
+
+        def check(*, scan, portfolio_summary):
+            calls.append(identity)
+            if portfolio_summary.get("overlap"):
+                decision_application.review_scan_inputs(state, scan, {})
+            return []
+
+        return SimpleNamespace(current_input_blockers=check)
+
+    monkeypatch.setattr(
+        "server.services.strategy_scan.promoted_strategy_universe_scan.PromotedStrategyUniverseScanService",
+        factory,
+    )
+    decision_application.review_scan_inputs(state, scan, {})
+    decision_application.review_scan_inputs(state, scan, {"overlap": True})
+    assert calls[0] is calls[1] and calls[1] is not calls[2]
+    changed = {**scan, "output_fingerprint": "revised"}
+    decision_application.review_scan_inputs(state, changed, {})
+    assert calls[-1] not in calls[:-1]
+    state.config = SimpleNamespace()
+    decision_application.review_scan_inputs(state, changed, {})
+    assert calls[-1] is not calls[-2]
+    decision_application.review_scan_inputs(AppState(), scan, {})
+    assert calls[-1] not in calls[:-1]
+
+
 def test_blocked_scan_stays_blocked_without_replaying_market_inputs(monkeypatch):
     from server.projections.account_action_recommendation import (
         build_account_action_recommendation,

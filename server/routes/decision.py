@@ -526,28 +526,10 @@ def _current_account_action_evidence(
         "completed_no_signal",
     }:
         try:
-            from server.services.automation.automation_control import (
-                AutomationControlService,
-            )
-            from server.services.strategy_scan.promoted_strategy_universe_scan import (
-                PromotedStrategyUniverseScanService,
-            )
-
-            controls = AutomationControlService(
-                db=state.db,
-                trading_controls=state.trading_controls,
-            )
-            scanner = PromotedStrategyUniverseScanService(
-                db=state.db,
-                config=state.config,
-                safety_gate_reader=controls.get_status,
-            )
-            summary = dict(decision_payload.get("summary") or {})
-            portfolio = dict(summary.get("portfolio") or {})
+            summary = decision_payload.get("summary") or {}
             additional_blockers.extend(
-                scanner.current_input_blockers(
-                    scan=promoted_scan,
-                    portfolio_summary=portfolio,
+                decision_application.review_scan_inputs(
+                    state, promoted_scan, dict(summary.get("portfolio") or {})
                 )
             )
         except Exception:

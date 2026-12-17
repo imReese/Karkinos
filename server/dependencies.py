@@ -43,6 +43,10 @@ class AppState:
         self.bridge: EventBusBridge | None = None
         self.scheduler: TradingScheduler | None = None
         self.portfolio_read_snapshot_service: PortfolioReadSnapshotService | None = None
+        self.review_scanner_lock = RLock()
+        self.review_scan_reader: (
+            tuple[tuple[object, ...], Callable[..., list[str]]] | None
+        ) = None
         self.daily_decision_evidence_task: asyncio.Task[None] | None = None
         self.notifier: Notifier | None = None
         self.trading_controls: TradingControlState | None = None

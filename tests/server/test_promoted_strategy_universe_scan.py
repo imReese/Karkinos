@@ -1184,6 +1184,83 @@ def test_portfolio_instrument_type_must_be_authoritative_before_scan(tmp_path) -
     assert db.get_action_tasks_sync(statuses=["pending"], limit=20) == []
 
 
+def test_account_review_reuses_only_the_calculation_and_revalidates_inputs(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from server.dependencies import AppState
+    from server.services.decision.decision_application import review_scan_inputs
+    from server.services.strategy_scan.universe import validation
+
+    db, source, symbols = _service(tmp_path, produces_signals=True)
+    portfolio = {
+        "total_equity": 100000,
+        "cash": 100000,
+        "fact_authority": "persisted_valuation_snapshot",
+        "valuation_status": "complete",
+        "symbols": [],
+        "instrument_types": {},
+        "valuation_snapshot_id": _valuation_id(db),
+    }
+    published = source.run_once(decision_date="2026-08-24", portfolio_summary=portfolio)
+    scan = resolve_latest_verified_promoted_strategy_scan(
+        db, decision_date="2026-08-24"
+    )
+    assert scan["verified"] and scan["run_id"] == published["run_id"]
+    assert scan["signals"]
+    state = AppState()
+    state.db, state.config = db, source._config
+    safety = source._safety_gate_reader()
+
+    def factory(**kwargs):
+        return PromotedStrategyUniverseScanService(
+            db=kwargs["db"],
+            config=kwargs["config"],
+            data_store=source._data_store,
+            policy=source._policy,
+            strategy_loader=source._strategy_loader,
+            strategy_gate_resolver=source._strategy_gate_resolver,
+            safety_gate_reader=lambda: dict(safety),
+            clock=source._clock,
+        )
+
+    monkeypatch.setattr(
+        "server.services.strategy_scan.promoted_strategy_universe_scan.PromotedStrategyUniverseScanService",
+        factory,
+    )
+    evaluate = Mock(wraps=validation.evaluate_promoted_strategy_market)
+    receipts = Mock(wraps=validation.resolve_daily_bar_receipts)
+    monkeypatch.setattr(validation, "evaluate_promoted_strategy_market", evaluate)
+    monkeypatch.setattr(validation, "resolve_daily_bar_receipts", receipts)
+    assert review_scan_inputs(state, scan, portfolio) == []
+    assert review_scan_inputs(state, scan, portfolio) == []
+    assert evaluate.call_count == 1 and receipts.call_count == 2
+    safety["kill_switch_enabled"] = True
+    assert "promoted_strategy_scan_current_safety_gate_blocked" in review_scan_inputs(
+        state, scan, portfolio
+    )
+    safety["kill_switch_enabled"] = False
+    assert review_scan_inputs(state, scan, portfolio) == []
+    assert evaluate.call_count == 2
+    changed_cash = {**portfolio, "cash": 0}
+    assert "promoted_strategy_scan_current_portfolio_changed" in review_scan_inputs(
+        state, scan, changed_cash
+    )
+    assert review_scan_inputs(state, scan, portfolio) == []
+    assert evaluate.call_count == 3
+    with sqlite3.connect(source._data_store._meta_path) as conn:
+        changed = conn.execute(
+            "UPDATE market_bars SET close=close+1 WHERE symbol=? AND frequency='1d'",
+            (symbols[0],),
+        )
+        assert changed.rowcount > 0
+    assert "promoted_strategy_scan_current_market_replay_failed" in review_scan_inputs(
+        state, scan, portfolio
+    )
+    assert receipts.call_count == 7
+
+
 def test_persisted_scan_is_rejected_after_current_input_drift(tmp_path) -> None:
     db, service, _ = _service(tmp_path, produces_signals=False)
     portfolio = {
