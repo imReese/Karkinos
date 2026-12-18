@@ -835,6 +835,28 @@ def validate_run_predecessor_ancestry(
     return True, payload_predecessor
 
 
+def _market_sync_run_id(
+    *,
+    trade_date: str,
+    task_key: str,
+    validation_policy_id: str,
+    policy_fingerprint: str,
+    evidence_fingerprint: str | None,
+) -> str:
+    """Use the original task identity until coverage has a verifiable fingerprint."""
+    suffix = task_key
+    if evidence_fingerprint:
+        suffix = content_fingerprint(
+            {
+                "task_key": task_key,
+                "validation_policy_id": validation_policy_id,
+                "policy_fingerprint": policy_fingerprint,
+                "evidence_fingerprint": evidence_fingerprint,
+            }
+        )[:16]
+    return f"market_universe_sync:{trade_date}:{suffix}"
+
+
 def find_prior_market_universe_run(
     db: Any,
     *,
@@ -1205,19 +1227,13 @@ class MarketUniverseAutomationService:
             else None
         )
 
-        if evidence_fingerprint:
-            execution_fingerprint = content_fingerprint(
-                {
-                    "task_key": task_key,
-                    "validation_policy_id": validation_policy_id,
-                    "policy_fingerprint": policy_fingerprint,
-                    "evidence_fingerprint": evidence_fingerprint,
-                }
-            )
-            run_id = f"market_universe_sync:{trade_date}:{execution_fingerprint[:16]}"
-        else:
-            run_id = f"market_universe_sync:{trade_date}:{task_key}"
-
+        run_id = _market_sync_run_id(
+            trade_date=trade_date,
+            task_key=task_key,
+            validation_policy_id=validation_policy_id,
+            policy_fingerprint=policy_fingerprint,
+            evidence_fingerprint=evidence_fingerprint,
+        )
         legacy_candidate_ids = market_universe_legacy_candidate_ids(
             master_provider_name=master_provider_name,
             daily_provider_name=daily_provider_name,
@@ -1342,19 +1358,13 @@ class MarketUniverseAutomationService:
                 if (not blockers and final_evidence_fingerprint)
                 else "failed"
             )
-            if final_evidence_fingerprint:
-                execution_fp = content_fingerprint(
-                    {
-                        "task_key": task_key,
-                        "validation_policy_id": validation_policy_id,
-                        "policy_fingerprint": policy_fingerprint,
-                        "evidence_fingerprint": final_evidence_fingerprint,
-                    }
-                )
-                base_run_id = f"market_universe_sync:{trade_date}:{execution_fp[:16]}"
-            else:
-                base_run_id = f"market_universe_sync:{trade_date}:{task_key}"
-
+            base_run_id = _market_sync_run_id(
+                trade_date=trade_date,
+                task_key=task_key,
+                validation_policy_id=validation_policy_id,
+                policy_fingerprint=policy_fingerprint,
+                evidence_fingerprint=final_evidence_fingerprint,
+            )
             prior_run_id = None
             if prior_run and str(prior_run.get("run_id") or "") != base_run_id:
                 is_valid, _ = validate_run_predecessor_ancestry(
@@ -1537,15 +1547,13 @@ class MarketUniverseAutomationService:
         fail_evidence_fp = evidence_fingerprint or content_fingerprint(
             {"error": type(exc).__name__, "message": str(exc), "task_key": task_key}
         )
-        fail_exec_fp = content_fingerprint(
-            {
-                "task_key": task_key,
-                "validation_policy_id": validation_policy_id,
-                "policy_fingerprint": policy_fingerprint,
-                "evidence_fingerprint": fail_evidence_fp,
-            }
+        base_fail_run_id = _market_sync_run_id(
+            trade_date=trade_date,
+            task_key=task_key,
+            validation_policy_id=validation_policy_id,
+            policy_fingerprint=policy_fingerprint,
+            evidence_fingerprint=fail_evidence_fp,
         )
-        base_fail_run_id = f"market_universe_sync:{trade_date}:{fail_exec_fp[:16]}"
         prior_fail_id = None
         if prior_run and str(prior_run.get("run_id") or "") != base_fail_run_id:
             fail_legacy_ids = market_universe_legacy_candidate_ids(
