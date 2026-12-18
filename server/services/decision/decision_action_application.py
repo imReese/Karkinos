@@ -158,7 +158,7 @@ def _bind_scan_entry_limits(
     scan = resolve_latest_verified_promoted_strategy_scan(
         db, decision_date=decision_date
     )
-    ids, signals = scan["action_task_ids"], scan["signals"]
+    ids, signals = scan["action_task_ids"], scan["selected_signals"]
     by_id = {}
     if (
         scan["verified"]

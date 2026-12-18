@@ -101,6 +101,7 @@ def _freeze_market(
     special_symbol: str | None = None,
     snapshot_provider: str = "fixture",
     daily_provider: str = "fixture",
+    missing_latest_symbol: str | None = None,
 ) -> list[str]:
     symbols = [f"{600000 + index:06d}" for index in range(1, 51)]
     if special_symbol is not None:
@@ -123,23 +124,22 @@ def _freeze_market(
     )
     for market_date in market_dates:
         closes = [10.0 if symbol == symbols[0] else 20.0 for symbol in symbols]
+        bars = pd.DataFrame(
+            {
+                "symbol": symbols,
+                "timestamp": [pd.Timestamp(market_date)] * len(symbols),
+                "open": closes,
+                "high": [value + 0.2 for value in closes],
+                "low": [value - 0.2 for value in closes],
+                "close": closes,
+                "volume": [1_000_000 + index for index in range(len(symbols))],
+                "amount": [10_000_000 + index * 1_000 for index in range(len(symbols))],
+            }
+        )
+        if missing_latest_symbol and market_date == market_dates[-1]:
+            bars = bars.loc[bars["symbol"] != missing_latest_symbol]
         store.ingest_market_daily_batch(
-            trade_date=market_date,
-            provider_name=daily_provider,
-            bars=pd.DataFrame(
-                {
-                    "symbol": symbols,
-                    "timestamp": [pd.Timestamp(market_date)] * len(symbols),
-                    "open": closes,
-                    "high": [value + 0.2 for value in closes],
-                    "low": [value - 0.2 for value in closes],
-                    "close": closes,
-                    "volume": [1_000_000 + index for index in range(len(symbols))],
-                    "amount": [
-                        10_000_000 + index * 1_000 for index in range(len(symbols))
-                    ],
-                }
-            ),
+            trade_date=market_date, provider_name=daily_provider, bars=bars
         )
     return symbols
 
@@ -174,6 +174,7 @@ def _service(
     special_symbol: str | None = None,
     snapshot_provider: str = "fixture",
     daily_provider: str = "fixture",
+    missing_latest_symbol: str | None = None,
 ):
     db = AppDatabase(tmp_path / "app.db")
     db.init_sync()
@@ -185,6 +186,7 @@ def _service(
         special_symbol=special_symbol,
         snapshot_provider=snapshot_provider,
         daily_provider=daily_provider,
+        missing_latest_symbol=missing_latest_symbol,
     )
     strategy_ids = [
         (
@@ -1208,7 +1210,7 @@ def test_account_review_reuses_only_the_calculation_and_revalidates_inputs(
         db, decision_date="2026-08-24"
     )
     assert scan["verified"] and scan["run_id"] == published["run_id"]
-    assert scan["signals"]
+    assert scan["selected_signals"] == published["selected_signals"]
     state = AppState()
     state.db, state.config = db, source._config
     safety = source._safety_gate_reader()
@@ -2015,11 +2017,13 @@ def test_promoted_strategy_scan_succeeds_with_multi_source_daily_receipts(
     assert second["blockers"] == []
 
 
+@pytest.mark.trading_safety
 def test_full_market_truth_incomplete_allows_held_stock_exit_while_blocking_buys(
     tmp_path,
-    monkeypatch,
 ) -> None:
-    db, service, symbols = _service(tmp_path, produces_signals=True)
+    db, service, symbols = _service(
+        tmp_path, produces_signals=True, missing_latest_symbol="600050"
+    )
     portfolio = {
         "total_equity": 100_000,
         "cash": 100_000,
@@ -2029,30 +2033,6 @@ def test_full_market_truth_incomplete_allows_held_stock_exit_while_blocking_buys
         "instrument_types": {symbols[0]: "stock"},
         "valuation_snapshot_id": _valuation_id(db),
     }
-
-    original_evaluate = service._evaluate_promoted_strategies
-
-    def evaluate_with_incomplete_market_truth(*args, **kwargs):
-        truths, raw_signals, blockers = original_evaluate(*args, **kwargs)
-        for strategy_id, truth in truths.items():
-            truth["status"] = "blocked"
-            truth["blockers"] = ["full_market_evidence_incomplete"]
-            truth["eligible_symbols"] = []
-        blockers = [
-            f"strategy_full_market_truth:{strategy_id}:full_market_evidence_incomplete"
-            for strategy_id in truths
-        ]
-        # Re-evaluate with empty eligible_symbols but preserved maintenance_symbols
-        re_truths, re_signals, _ = original_evaluate(*args, **kwargs)
-        # Sells from maintenance_symbols should be retained, buys suppressed
-        sells = [s for s in re_signals if s.get("direction") == "sell"]
-        return truths, sells, blockers
-
-    monkeypatch.setattr(
-        service,
-        "_evaluate_promoted_strategies",
-        evaluate_with_incomplete_market_truth,
-    )
 
     result = service.run_once(decision_date="2026-08-24", portfolio_summary=portfolio)
 
@@ -2069,6 +2049,17 @@ def test_full_market_truth_incomplete_allows_held_stock_exit_while_blocking_buys
         "full_market_evidence_incomplete"
     ]
 
+    assert result["full_market_truths"][0]["excluded_reason_counts"] == {
+        "market_date_missing": 1
+    }
+    reopened = resolve_latest_verified_promoted_strategy_scan(
+        db, decision_date="2026-08-24", expected_run_id=result["run_id"]
+    )
+    assert reopened["verified"]
+    assert (
+        service.current_input_blockers(scan=reopened, portfolio_summary=portfolio) == []
+    )
+
     # Verify that if no stocks are held, the scan fails closed as blocked
     empty_portfolio = {
         **portfolio,
@@ -2084,6 +2075,21 @@ def test_full_market_truth_incomplete_allows_held_stock_exit_while_blocking_buys
     )
     assert blocked_result["action_tasks"] == []
     assert blocked_result["selected_signal_count"] == 0
+
+    held_gap = {
+        **portfolio,
+        "symbols": ["600050"],
+        "instrument_types": {"600050": "stock"},
+    }
+    blocked_exit = service.run_once(
+        decision_date="2026-08-24", portfolio_summary=held_gap
+    )
+    assert blocked_exit["status"] == "blocked"
+    assert any(
+        reason.endswith("holding_exit_evidence_incomplete:600050:market_date_missing")
+        for reason in blocked_exit["blockers"]
+    )
+    assert blocked_exit["action_tasks"] == []
 
 
 @pytest.mark.trading_safety

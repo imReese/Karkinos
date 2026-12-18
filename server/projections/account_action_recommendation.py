@@ -618,10 +618,8 @@ def resolve_latest_verified_promoted_strategy_scan(
         "input_fingerprint": input_fingerprint,
         "output_fingerprint": output_fingerprint,
         "selected_signal_count": int(payload.get("selected_signal_count") or 0),
-        "signals": [
-            dict(item)
-            for item in payload.get("selected_signals") or []
-            if isinstance(item, Mapping)
+        "selected_signals": [
+            dict(item) for item in payload.get("selected_signals", [])
         ],
         "normal_no_signal": payload.get("normal_no_signal") is True,
         "raw_signal_count": int(payload.get("raw_signal_count") or 0),
@@ -1180,7 +1178,9 @@ def build_account_action_recommendation(
         and context.get("authorizes_execution") is False
     }
     actual_signals = [
-        item for item in promoted_scan.get("signals") or [] if isinstance(item, Mapping)
+        item
+        for item in promoted_scan.get("selected_signals") or []
+        if isinstance(item, Mapping)
     ]
     actions = []
     for item in order_intents:
@@ -1195,9 +1195,7 @@ def build_account_action_recommendation(
             signal = None
         actions.append(_action_projection(item, display_name_resolver, signal=signal))
     signal_actions = [
-        _signal_projection(item, display_name_resolver)
-        for item in promoted_scan.get("signals") or []
-        if isinstance(item, Mapping)
+        _signal_projection(item, display_name_resolver) for item in actual_signals
     ]
     preview_blockers = _portfolio_preview_blockers(
         summary=summary,
@@ -1534,6 +1532,20 @@ def _scan_semantic_blockers(payload: Mapping[str, Any]) -> list[str]:
     ]
     portfolio_binding = _mapping(payload.get("portfolio_binding"))
     violations: list[str] = []
+    # The selected basket scopes the market checks on replay. Dropping a malformed
+    # buy here could make a mixed basket look like an exit-only selection.
+    selected = payload.get("selected_signals", [])
+    if (
+        not isinstance(selected, list)
+        or len(selected) != selected_count
+        or any(
+            not isinstance(item, Mapping)
+            or item.get("direction") not in ("buy", "sell")
+            or not str(item.get("symbol") or "").strip()
+            for item in selected
+        )
+    ):
+        violations.append("promoted_strategy_scan_selected_signals_invalid")
     if status not in {"blocked", "completed", "completed_no_signal"}:
         violations.append("promoted_strategy_scan_terminal_status_invalid")
     if status == "blocked" and (not blockers or action_tasks):
@@ -1645,7 +1657,7 @@ def _unavailable_scan(
         "input_fingerprint": None,
         "output_fingerprint": None,
         "selected_signal_count": 0,
-        "signals": [],
+        "selected_signals": [],
         "normal_no_signal": False,
         "raw_signal_count": 0,
         "raw_signals": [],

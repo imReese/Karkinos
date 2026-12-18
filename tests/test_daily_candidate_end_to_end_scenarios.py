@@ -170,7 +170,7 @@ def _seed_scan_row(
             {
                 "action_id": 1,
                 "symbol": "600519",
-                "side": "buy",
+                "direction": "buy",
                 "strategy_id": "ai_formula_shadow:fixture",
             }
         ]

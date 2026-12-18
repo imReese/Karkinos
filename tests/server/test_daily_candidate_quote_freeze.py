@@ -212,6 +212,8 @@ def test_active_action_blockers_preserves_quote_freeze_for_sell_candidates() -> 
         "insufficient_cash_for_one_lot",
     ]
     assert active_action_blockers(buy_only_blockers, sell_signals) == []
+    for selection in (buy_signals, sell_signals + buy_signals, []):
+        assert active_action_blockers(buy_only_blockers, selection) == buy_only_blockers
 
     # 5. Buy candidates also respect symbol-specific quote freeze
     assert active_action_blockers([other_blocker], buy_signals) == [other_blocker]

@@ -459,7 +459,7 @@ def test_portfolio_preview_requires_replayed_inputs_even_when_clock_is_stale(
             "status": "completed",
             "blockers": [],
             "selected_signal_count": 1,
-            "signals": [
+            "selected_signals": [
                 {
                     "strategy_id": "ai_formula_shadow:one",
                     "symbol": "600519",
@@ -509,7 +509,7 @@ def test_structural_account_mismatch_downgrades_preview_to_signal_only() -> None
             "status": "completed",
             "blockers": [],
             "selected_signal_count": 1,
-            "signals": [
+            "selected_signals": [
                 {
                     "strategy_id": "ai_formula_shadow:one",
                     "symbol": "600519",
@@ -552,7 +552,7 @@ def test_missing_promoted_strategy_is_configuration_readiness_not_action_authori
             "status": "unavailable",
             "blockers": ["promoted_strategy_not_configured"],
             "selected_signal_count": 0,
-            "signals": [],
+            "selected_signals": [],
             "strategy_bindings": [],
         },
         current_evidence_blockers=[],
@@ -586,7 +586,7 @@ def test_missing_promoted_daily_candidate_strategy_populates_configuration_block
             "status": "blocked",
             "blockers": ["promoted_daily_candidate_strategy_missing"],
             "selected_signal_count": 0,
-            "signals": [],
+            "selected_signals": [],
             "strategy_bindings": [],
         },
         current_evidence_blockers=[],
@@ -771,6 +771,9 @@ def test_current_evidence_drift_blocks_verified_no_signal() -> None:
         ),
         lambda payload: payload.__setitem__("portfolio_binding", {}),
         lambda payload: payload.pop("evaluation_policy_fingerprint"),
+        lambda payload: payload["selected_signals"].append(
+            {"symbol": "600001", "direction": "sell"}
+        ),
     ],
 )
 def test_malformed_scan_binding_is_not_verified(mutation) -> None:
@@ -924,7 +927,7 @@ def test_blocked_decision_window_still_presents_read_only_signals_when_verified(
             "blockers": ["strategy_scan_outside_reviewed_decision_window"],
             "strategy_bindings": [],
             "selected_signal_count": 1,
-            "signals": [
+            "selected_signals": [
                 {
                     "strategy_id": "ai_formula_shadow:candidate-1",
                     "symbol": "603659",
@@ -1207,10 +1210,12 @@ def test_manual_action_context_requires_unique_bound_actual_signal(
         "status": "completed",
         "blockers": [],
         "selected_signal_count": 1,
-        "signals": [signal],
+        "selected_signals": [signal],
     }
     if match == "ambiguous":
-        scan["signals"].append(dict(signal, strategy_id="ai_formula_shadow:other"))
+        scan["selected_signals"].append(
+            dict(signal, strategy_id="ai_formula_shadow:other")
+        )
     elif match == "opposite_side":
         signal["direction"] = "sell"
     elif match == "unbound":
@@ -1262,7 +1267,7 @@ def test_signal_projection_keeps_actual_identity_without_borrowing_other_context
             "blockers": [],
             "strategy_bindings": [],
             "selected_signal_count": 1,
-            "signals": [
+            "selected_signals": [
                 {
                     "symbol": "600519",
                     "direction": "buy",
