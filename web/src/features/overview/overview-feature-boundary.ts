@@ -1,5 +1,11 @@
 /** Read projections and presentation owned by adjacent features. */
 export {
+  BuyScreeningNotice,
+  screeningSummary,
+  screeningIncomplete,
+  type BuyScreening,
+} from '../decision/components/buy-screening';
+export {
   MorningTicketReview,
   NotificationChannel,
   currentTicket,

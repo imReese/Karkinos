@@ -5,6 +5,8 @@ import type { Locale } from '../../../shared/preferences/context';
 import type { DailyTradingPlanResponse, PublishedTicketSummary } from '../api';
 import type { TicketMark, TicketReview } from '../ticket-review-contract';
 
+import { BuyScreeningNotice } from './buy-screening';
+
 const receipts: Record<string, [string, string]> = {
   console_only: ['仅写入本机日志', 'Logged locally only'],
   provider_accepted: [
@@ -186,6 +188,7 @@ export function MorningTicketReview({
           {notificationReceiptLabel(ticket.notification_status, locale)}
         </span>
       </div>
+      <BuyScreeningNotice screen={ticket.buy_screening} locale={locale} />
       <table className="w-full table-fixed text-right tabular-nums">
         <thead className="text-[var(--app-text-secondary)]">
           <tr className="[&>th]:py-1 [&>th]:font-normal">

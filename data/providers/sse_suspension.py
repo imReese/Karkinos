@@ -73,6 +73,23 @@ _PAGE = {
 }
 
 
+def session_request(day: date) -> dict:
+    stamp = day.strftime("%Y%m%d")
+    return {
+        "url": _URL,
+        "params": {
+            "isPagination": "true",
+            "sqlId": "GW_PL_JYTS_TFPXX",
+            "pageHelp.pageSize": "25",
+            "pageHelp.pageNo": "1",
+            "productCode": "",
+            "keyWords": "",
+            "startStopDate": stamp,
+            "endStopDate": stamp,
+        },
+    }
+
+
 def _json(raw):
     def pairs(items):
         result = {}

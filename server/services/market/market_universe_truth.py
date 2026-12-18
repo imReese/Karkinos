@@ -542,18 +542,7 @@ def build_market_universe_truth(
             verified
         )
     if active_policy.policy_version == MARKET_UNIVERSE_POLICY_VERSION:
-        unresolved_reasons = {
-            "trading_state_unverified",
-            "persisted_bars_missing",
-            "market_date_missing",
-            "ohlcv_incomplete",
-            "ohlcv_invalid",
-        }
-        unresolved = sum(
-            count
-            for reason, count in excluded_reason_counts.items()
-            if reason in unresolved_reasons
-        )
+        unresolved = unresolved_member_count(excluded_reason_counts)
         truth_core.update(
             schema_version="karkinos.market_universe_truth.v3",
             universe_policy=active_policy.to_dict(),
@@ -571,6 +560,20 @@ def build_market_universe_truth(
         **truth_core,
         "evidence_fingerprint": "sha256:" + content_fingerprint(truth_core),
     }
+
+
+def unresolved_member_count(exclusions: Mapping[str, int]) -> int:
+    """Count only unknown inputs, never policy exclusions or proven halts."""
+    return sum(
+        exclusions.get(reason, 0)
+        for reason in (
+            "persisted_bars_missing",
+            "market_date_missing",
+            "ohlcv_incomplete",
+            "ohlcv_invalid",
+            "trading_state_unverified",
+        )
+    )
 
 
 def build_full_market_universe_truth(
@@ -639,12 +642,20 @@ def build_full_market_universe_truth(
     maintenance_symbols: list[str] = []
     excluded_reason_counts: dict[str, int] = {}
     per_name_budget = cash * weight
+    reported = set(receipt_by_date[end_date].get("symbols") or [])
     for symbol, member in member_by_symbol.items():
         state_reason = (
             _member_session_exclusion(verified, symbol)
             if active_policy.policy_version == MARKET_UNIVERSE_POLICY_VERSION
             else None
         )
+        # A later bar must not silently override an earlier full-day halt, or
+        # let a contradictory halt remove a traded stock from the ranking.
+        conflicting_halt = (
+            state_reason == "nontrading_session_excluded" and symbol in reported
+        )
+        if conflicting_halt:
+            state_reason = "trading_state_unverified"
         assessment = (
             {"status": "excluded", "reason": state_reason}
             if state_reason
@@ -668,6 +679,9 @@ def build_full_market_universe_truth(
             reason = str(assessment["reason"])
             excluded_reason_counts[reason] = excluded_reason_counts.get(reason, 0) + 1
         if symbol not in held:
+            continue
+        if conflicting_halt:
+            blockers.append(f"holding_exit_evidence_incomplete:{symbol}:{state_reason}")
             continue
         maintenance = _assess_member_frame(
             frame=frames.get(symbol),
@@ -697,18 +711,7 @@ def build_full_market_universe_truth(
     blockers = list(dict.fromkeys(blockers))
     unresolved = 0
     if active_policy.policy_version == MARKET_UNIVERSE_POLICY_VERSION:
-        unresolved = sum(
-            count
-            for reason, count in excluded_reason_counts.items()
-            if reason
-            in {
-                "persisted_bars_missing",
-                "market_date_missing",
-                "ohlcv_incomplete",
-                "ohlcv_invalid",
-                "trading_state_unverified",
-            }
-        )
+        unresolved = unresolved_member_count(excluded_reason_counts)
         if unresolved:
             blockers.append("full_market_evidence_incomplete")
     capital_binding_fingerprint = "sha256:" + content_fingerprint(

@@ -242,3 +242,34 @@ def test_real_scan_of_frozen_friday_bars_only_persists_an_evening_summary(
         owner.RUN_TYPE
     ]
     assert not db.list_quote_fetch_runs(trigger="daily_candidate_signal_quote_freeze")
+
+
+def test_exit_does_not_hide_pending_buy_coverage_and_rehearsal_rechecks(rehearsal):
+    r = rehearsal
+    r.scan["full_market_truths"] = [
+        {
+            "strategy_id": "fixture",
+            "status": "blocked",
+            "excluded_reason_counts": {"market_date_missing": 2},
+            "blockers": ["full_market_evidence_incomplete"],
+        }
+    ]
+    r.scan.update(
+        selected_signals=r.scan["selected_signals"][1:],
+        account_blocked_buys=[],
+        raw_signal_count=1,
+    )
+    owner.run_evening_rehearsal(r.state, r.schedule, lambda: FRIDAY)
+    preview = owner.latest_rehearsal(r.state.db, TARGET)
+    assert preview["sell_count"] == 1 and preview["buy_count"] is None
+    assert preview["buy_screening"]["status"] == "incomplete"
+    r.scan["full_market_truths"] = [{"strategy_id": "fixture", "status": "complete"}]
+    owner.run_evening_rehearsal(
+        r.state, r.schedule, lambda: FRIDAY + timedelta(minutes=16)
+    )
+    result = owner.latest_rehearsal(r.state.db, TARGET)
+    assert result["buy_count"] == 0 and result["buy_screening"]["status"] == "no_signal"
+    assert all(
+        row["run_type"] == owner.RUN_TYPE
+        for row in r.state.db.list_automation_runs_sync()
+    )

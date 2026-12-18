@@ -520,6 +520,7 @@ def resolve_latest_verified_promoted_strategy_scan(
     expected_run_id: str | None = None,
 ) -> dict[str, Any]:
     """Reopen and rehash a bound scan, or the latest same-day scan for legacy reads."""
+    from server.projections.buy_screening import buy_screening_summary
 
     reader = getattr(db, "list_automation_runs_sync", None)
     if not callable(reader) or not decision_date:
@@ -617,6 +618,7 @@ def resolve_latest_verified_promoted_strategy_scan(
         "started_at": str(row.get("started_at") or "") or None,
         "input_fingerprint": input_fingerprint,
         "output_fingerprint": output_fingerprint,
+        "buy_screening": buy_screening_summary(payload),
         "selected_signal_count": int(payload.get("selected_signal_count") or 0),
         "selected_signals": [
             dict(item) for item in payload.get("selected_signals", [])

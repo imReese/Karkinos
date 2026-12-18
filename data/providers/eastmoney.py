@@ -622,16 +622,26 @@ def read_official_stock_master_captures(
     boards = {}
     bse_pages = {}
     statuses = []
+    exchange_statuses = []
     for capture in captures:
         request = json.loads(capture.request_json)
         body = read_provider_raw_payload(store, capture)
+        if capture.operation == "suspension_status_probe" and capture.provider in {
+            "sse_suspension",
+            "szse_memo",
+        }:
+            exchange_statuses.append(capture)
+            continue
         if capture.provider == "baostock" and capture.operation == "query_all_stock":
             day = str(request.get("day") or "")
             date.fromisoformat(day)
             if trade_date is not None and day != str(trade_date):
                 raise ValueError("stock_master_status_session_mismatch")
             payload = json.loads(body)
-            if not {"code", "tradeStatus"} <= set(payload["fields"]):
+            if not {"code", "tradeStatus"} <= set(payload["fields"]) or (
+                capture.record_count is not None
+                and len(payload["rows"]) != capture.record_count
+            ):
                 raise ValueError("stock_master_status_schema_invalid")
             statuses.append((capture.capture_id, day, payload["rows"]))
             continue
@@ -758,7 +768,7 @@ def read_official_stock_master_captures(
                 or str(date.fromisoformat(day)) != day
             ):
                 raise ValueError("stock_master_status_instrument_invalid")
-            if dated_activity is not None:
+            if dated_activity is not None or exchange_statuses:
                 verified_activity.setdefault(date.fromisoformat(day), {})[
                     InstrumentKey(symbol, InstrumentType.STOCK)
                 ] = row["tradeStatus"]
@@ -768,6 +778,12 @@ def read_official_stock_master_captures(
                     status_session_date=day,
                     status_capture_id=source_capture_id,
                 )
+    if exchange_statuses:
+        from data.providers.exchange_status import merge_exchange_halts
+
+        merge_exchange_halts(
+            store, exchange_statuses, trade_date, metadata, verified_activity
+        )
     if dated_activity is not None:
         dated_activity.update(verified_activity)
     return (
@@ -788,10 +804,8 @@ def _official_master_date(value):
     )
 
 
-def capture_official_stock_master(
-    store, *, trade_date, request_fn=None, clock=None, bao_client=None
-):
-    """Capture four complete exchange lists plus one bounded Bao daily status read."""
+def capture_official_stock_master(store, *, trade_date, request_fn=None, clock=None):
+    """Capture the official exchange lists independently of session status."""
     import requests
 
     from data.market.capture import capture_provider_payload
@@ -871,11 +885,6 @@ def capture_official_stock_master(
         raise ValueError("stock_master_bse_page_budget_exceeded")
     for page in range(1, pages):
         fetch("bse", "POST", {**base, "page": str(page)})
-    captures.append(
-        capture_baostock_stock_status(
-            store, trade_date=trade_date, bao_client=bao_client, clock=now
-        )
-    )
     metadata, started, completed = read_official_stock_master_captures(
         store, captures, trade_date=trade_date
     )
@@ -888,7 +897,12 @@ def capture_baostock_stock_status(store, *, trade_date, bao_client=None, clock=N
     import io
 
     from data.market.capture import capture_provider_payload
-    from data.providers.baostock import _SESSION_LOCK, _login, _logout
+    from data.providers.baostock import (
+        _SESSION_LOCK,
+        BaoStockDailyBarUnavailableError,
+        _login,
+        _logout,
+    )
 
     now = clock or (lambda: datetime.now(timezone.utc))
     client = bao_client or importlib.import_module("baostock")
@@ -901,13 +915,17 @@ def capture_baostock_stock_status(store, *, trade_date, bao_client=None, clock=N
                 fields = list(result.fields)
                 rows = []
                 if str(result.error_code) != "0":
-                    raise ValueError("stock_master_status_unavailable")
+                    raise BaoStockDailyBarUnavailableError(
+                        "stock_master_status_unavailable"
+                    )
                 while result.next():
                     rows.append(dict(zip(fields, result.get_row_data(), strict=True)))
                     if len(rows) > 20000:
                         raise ValueError("stock_master_status_resource_limit")
                 if str(result.error_code) != "0":
-                    raise ValueError("stock_master_status_pagination_unavailable")
+                    raise BaoStockDailyBarUnavailableError(
+                        "stock_master_status_pagination_unavailable"
+                    )
         finally:
             _logout(client)
     completed = now()

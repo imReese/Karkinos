@@ -1,0 +1,272 @@
+"""The official roster survives status outages. Only dated proofs can fill gaps."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+from data.market.capture import read_provider_raw_payload
+from data.providers import eastmoney
+from data.providers.akshare import AKShareSource
+from data.providers.baostock import _login
+from data.store import (
+    DataStore,
+    require_stock_master_capture_evidence,
+    stock_master_nontrading_instruments,
+)
+from server.db import AppDatabase
+from server.services.market import market_universe_automation as automation
+from server.services.market.market_universe_truth import MarketUniversePolicy
+from tests.data.providers import test_official_stock_master as master
+from tests.data.providers import test_sse_structured_suspension as sse
+from tests.server.test_deployment_scope_datasets import _composed
+
+DAY = master.DAYS[-1].isoformat()
+
+
+def _sse_page(tmp_path, *, closed=True, symbol="600000"):
+    stamp = DAY.replace("-", "")
+    obj, c = sse._capture(
+        tmp_path,
+        rows=[
+            sse._row(
+                productCode=symbol,
+                startStopDate=stamp,
+                endStopDate=stamp if closed else "",
+            )
+        ],
+    )
+    return SimpleNamespace(
+        content=read_provider_raw_payload(obj, c), raise_for_status=lambda: None
+    )
+
+
+@pytest.fixture
+def market(tmp_path, monkeypatch):
+    objects, _ = _composed(tmp_path)
+    store = DataStore(tmp_path)
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    roster = master._capture(objects, roster_only=True)
+    source = AKShareSource()
+    calls = []
+
+    def lists(*args, **kwargs):
+        calls.append("lists")
+        return roster
+
+    def denied(*args, **kwargs):
+        calls.append("primary")
+        assert store.get_market_universe_snapshot(trade_date=DAY) is not None
+        _login(
+            SimpleNamespace(
+                login=lambda: SimpleNamespace(
+                    error_code="10001011", error_msg="private"
+                )
+            )
+        )
+
+    def exchange(**kwargs):
+        calls.append("exchange")
+        assert kwargs["params"]["startStopDate"] == DAY.replace("-", "")
+        return _sse_page(tmp_path, closed=False)
+
+    def bars(day):
+        symbols = [
+            r["symbol"] for r in roster[0] if day != DAY or r["symbol"] != "600000"
+        ]
+        return pd.DataFrame(
+            {
+                "symbol": symbols,
+                "timestamp": pd.Timestamp(day),
+                "open": 10.0,
+                "high": 10.1,
+                "low": 9.9,
+                "close": 10.0,
+                "volume": 1000,
+                "amount": 10000.0,
+            }
+        )
+
+    monkeypatch.setattr(source, "capture_symbol_metadata", lists)
+    monkeypatch.setattr(eastmoney, "capture_baostock_stock_status", denied)
+    from data.providers.exchange_status import capture_exchange_halts
+
+    monkeypatch.setattr(
+        source,
+        "capture_exchange_halts",
+        lambda *a, **kw: capture_exchange_halts(
+            *a, **kw, clock=lambda: master.NOW + timedelta(hours=1)
+        ),
+    )
+    monkeypatch.setattr("requests.get", exchange)
+    monkeypatch.setattr(source, "fetch_market_daily_bars", bars, raising=False)
+    monkeypatch.setattr(
+        automation, "latest_verified_closed_trading_date", lambda *_: DAY
+    )
+    monkeypatch.setattr(
+        automation,
+        "verified_trading_dates",
+        lambda *a, **kw: [d.isoformat() for d in master.DAYS],
+    )
+    for d in master.DAYS:
+        store.ingest_market_daily_batch(
+            trade_date=d.isoformat(), provider_name="akshare", bars=bars(d.isoformat())
+        )
+
+    def service():
+        return automation.MarketUniverseAutomationService(
+            db=db,
+            data_store=store,
+            source=source,
+            config=SimpleNamespace(
+                data_source="akshare", start_date=master.DAYS[0].isoformat()
+            ),
+            policy=MarketUniversePolicy(
+                minimum_master_member_count=8, minimum_history_rows=2
+            ),
+            throttle_seconds=0,
+        )
+
+    return SimpleNamespace(
+        store=store, db=db, source=source, calls=calls, objects=objects, service=service
+    )
+
+
+def test_denied_status_preserves_membership_and_recovers_from_exchange_after_restart(
+    market, monkeypatch, tmp_path
+):
+    first = market.service().run_due(now=master.NOW)
+    payload = json.loads(first["payload_json"])
+    assert first["status"] == "failed"
+    assert market.calls == ["lists", "primary", "exchange"]
+    assert "private" not in first["payload_json"]
+    detail = payload["session_status"]
+    assert detail["code"] == "10001011" and detail["primary"] == "access_denied"
+    assert detail["unresolved_symbols"] == ["600000"]
+    assert payload["full_market_uncovered_symbol_session_count"] == 1
+    initial = market.store.get_market_universe_snapshot(trade_date=DAY)
+    require_stock_master_capture_evidence(market.objects, initial)
+    assert not stock_master_nontrading_instruments(initial, session_date=DAY)
+    monkeypatch.setattr("requests.get", lambda **kwargs: _sse_page(tmp_path))
+    later = market.service().run_due(now=master.NOW + timedelta(hours=2))
+    detail = json.loads(later["payload_json"])["session_status"]
+    assert detail["cooling_down"] and detail["unresolved_count"] == 0
+    assert (
+        json.loads(later["payload_json"])["full_market_uncovered_symbol_session_count"]
+        == 0
+    )
+    assert detail["exchange_resolved_count"] == 1
+    assert market.calls.count("primary") == market.calls.count("lists") == 1
+    assert len(market.db.list_automation_alerts_sync()) == 1
+    recovered = market.store.get_market_universe_snapshot(trade_date=DAY)
+    assert initial["members"] == recovered["members"]
+    assert initial["snapshot_id"] != recovered["snapshot_id"]
+    assert (
+        market.store.get_market_universe_snapshot(trade_date=DAY, as_of=master.NOW)
+        == initial
+    )
+    require_stock_master_capture_evidence(market.objects, recovered)
+    assert [
+        i.symbol
+        for i in stock_master_nontrading_instruments(recovered, session_date=DAY)
+    ] == ["600000"]
+    assert not market.db.get_action_tasks_sync()
+
+
+def test_conflicting_active_status_cannot_be_replaced_with_exchange_halt(
+    market, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("requests.get", lambda **kwargs: _sse_page(tmp_path))
+    from data.market.capture import capture_provider_payload
+
+    raw = json.dumps(
+        {
+            "fields": ["code", "tradeStatus"],
+            "rows": [{"code": "sh.600000", "tradeStatus": "1"}],
+        }
+    ).encode()
+    c = capture_provider_payload(
+        market.objects,
+        provider="baostock",
+        operation="query_all_stock",
+        request={"day": DAY},
+        raw_payload=raw,
+        record_count=1,
+        payload_format="baostock.daily_roster.public_response.v1",
+        adapter_version="karkinos.official_stock_master.v1",
+        started_at=master.NOW,
+        completed_at=master.NOW + timedelta(seconds=1),
+    )
+    monkeypatch.setattr(
+        eastmoney, "capture_baostock_stock_status", lambda *a, **kw: c.capture_id
+    )
+    result = market.service().run_due(now=master.NOW)
+    assert result["status"] == "failed"
+    assert (
+        json.loads(result["payload_json"])["error"]["message"]
+        == "stock_master_trading_status_conflict"
+    )
+    saved = market.store.get_market_universe_snapshot(trade_date=DAY)
+    assert not stock_master_nontrading_instruments(saved, session_date=DAY)
+
+
+def test_unavailable_status_backs_off_without_accumulating_pending_delays(
+    market, monkeypatch
+):
+    def disconnected(*args, **kwargs):
+        market.calls.append("offline")
+        raise TimeoutError("private provider response")
+
+    monkeypatch.setattr(eastmoney, "capture_baostock_stock_status", disconnected)
+
+    def poll(hours):
+        result = market.service().run_due(now=master.NOW + timedelta(hours=hours))
+        assert "private" not in result["payload_json"]
+        return json.loads(result["payload_json"])["session_status"]
+
+    assert poll(0)["failures"] == 1
+    assert poll(1)["failures"] == 2
+    assert poll(2)["cooling_down"]
+    assert market.calls.count("offline") == 2
+    assert poll(3)["failures"] == 3
+    assert market.calls.count("lists") == 1
+
+
+def test_history_measurement_does_not_mix_dates_or_disclose_provider_errors():
+    from server.services.decision.daily_diagnostics import _coverage
+
+    def run(day, stamp, **payload):
+        return {
+            "status": "failed",
+            "finished_at": stamp,
+            "payload_json": json.dumps(
+                {
+                    "trade_date": day,
+                    "security_master_provider": "akshare",
+                    "daily_bar_provider": "tushare",
+                    **payload,
+                }
+            ),
+        }
+
+    rows = [
+        run(
+            DAY,
+            "latest",
+            error={"message": "baostock_login_rejected", "detail": "secret"},
+        ),
+        run("2026-09-17", "unrelated", full_market_uncovered_symbol_session_count=40),
+        run(DAY, "measured", full_market_uncovered_symbol_session_count=2),
+    ]
+    result = _coverage(
+        SimpleNamespace(list_automation_runs_sync=lambda **kwargs: rows), DAY
+    )
+    assert result["as_of"] == "latest" and result["measured_at"] == "measured"
+    assert result["status"] == "blocked" and result["uncovered"] == 2
+    assert result["session_status"] == {"primary": "login_rejected"}
+    assert "secret" not in str(result)

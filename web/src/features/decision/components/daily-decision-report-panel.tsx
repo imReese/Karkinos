@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 
 import { apiClient } from '../../../shared/api/client';
 import { RecommendationScorecard } from './recommendation-scorecard';
+import { BuyScreeningNotice, type BuyScreening } from './buy-screening';
 import { notificationReceiptLabel } from './ticket-review';
 import type { AccountReview, TicketMark } from '../ticket-review-contract';
 import { formatPublicCode } from '../../../shared/public-labels';
@@ -74,6 +75,7 @@ export type DailyReportResearchOperation = {
 };
 
 export type DailyDecisionReport = {
+  buy_screening?: BuyScreening | null;
   tracking_active?: boolean;
   close_review?: CloseSnapshot;
   schema_version: 'karkinos.decision.daily_report.v1';
@@ -181,6 +183,7 @@ type DailyDecisionReportIndex = {
   reports: Array<
     Pick<
       DailyDecisionReport,
+      | 'buy_screening'
       | 'report_date'
       | 'status'
       | 'authoritative_candidate_count'
@@ -524,6 +527,11 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                       </StatusBadge>
                     </span>
                   </button>
+                  <BuyScreeningNotice
+                    screen={(visible ?? report).buy_screening}
+                    detailed={Boolean(visible)}
+                    locale={locale}
+                  />
                   {expanded && detailQuery.isLoading ? (
                     <p role="status">{labels.detailLoading}</p>
                   ) : null}

@@ -376,6 +376,7 @@ def _build_daily_trading_plan_for_state(
         plan.get("research_operation_preview"),
     )
     plan["notification"] = _notification_status(state)
+    plan["buy_screening"] = promoted_scan.get("buy_screening")
     plan["ticket_review"] = current_ticket_review(
         getattr(state, "db", None),
         plan["plan_date"],

@@ -1258,6 +1258,7 @@ class MarketUniverseAutomationService:
         instrument_metadata_persisted_count = 0
         provider_contacted = False
         snapshot: dict[str, Any] | None = None
+        session_status: dict[str, Any] = {}
         try:
             (
                 snapshot,
@@ -1297,6 +1298,26 @@ class MarketUniverseAutomationService:
                 trade_date=trade_date,
             )
 
+            # Resolve halts against the verified bar batch from this same run.
+            # The official membership is durable even if this optional I/O fails.
+            if snapshot.get("source_capture_ids") and callable(
+                getattr(self._security_master_source, "refresh_symbol_status", None)
+            ):
+                from server.services.market.stock_session_status import (
+                    refresh_session_status,
+                )
+
+                snapshot, status_contacted = refresh_session_status(
+                    db=self._db,
+                    store=self._data_store,
+                    source=self._security_master_source,
+                    daily_provider=daily_provider_name,
+                    snapshot=snapshot,
+                    now=current,
+                    details=session_status,
+                )
+                provider_contacted = provider_contacted or status_contacted
+            coverage_as_of = current if now is not None else get_shanghai_now()
             coverage = self._history_coverage(
                 start_date=start_date,
                 trade_date=trade_date,
@@ -1305,7 +1326,7 @@ class MarketUniverseAutomationService:
                 members=members,
                 member_metadata=snapshot.get("member_metadata") or [],
                 snapshot_id=snapshot.get("snapshot_id"),
-                as_of=current,
+                as_of=coverage_as_of,
                 verified_halts=verified_halts
                 if latest_master
                 and latest_master.get("snapshot_id") == snapshot.get("snapshot_id")
@@ -1366,6 +1387,7 @@ class MarketUniverseAutomationService:
                     "supersedes_run_id": prior_run_id,
                     "trade_date": trade_date,
                     "market_universe_snapshot_id": snapshot["snapshot_id"],
+                    "session_status": session_status,
                     "market_universe_member_count": snapshot["member_count"],
                     "market_universe_observation": market_universe_observation(
                         snapshot
@@ -1389,6 +1411,7 @@ class MarketUniverseAutomationService:
         except Exception as exc:
             return self._handle_run_due_failure(
                 exc=exc,
+                session_status=session_status,
                 current=current,
                 run_date=run_date,
                 trade_date=trade_date,
@@ -1493,6 +1516,7 @@ class MarketUniverseAutomationService:
         self,
         *,
         exc: Exception,
+        session_status: dict[str, Any],
         current: datetime,
         run_date: str,
         trade_date: str,
@@ -1570,6 +1594,7 @@ class MarketUniverseAutomationService:
                 "instrument_metadata_persisted_count": (
                     instrument_metadata_persisted_count
                 ),
+                "session_status": session_status,
                 "error": {"type": type(exc).__name__, "message": str(exc)},
                 "retryable": not (
                     isinstance(exc, ValueError)
@@ -1672,42 +1697,20 @@ class MarketUniverseAutomationService:
         capture_lister = getattr(
             self._security_master_source, "capture_symbol_metadata", None
         )
+        refresh_status = getattr(
+            self._security_master_source, "refresh_symbol_status", None
+        )
         empty_status = None
-        if snapshot and callable(capture_lister) and snapshot.get("source_capture_ids"):
+        if (
+            snapshot
+            and callable(capture_lister)
+            and not callable(refresh_status)
+            and snapshot.get("source_capture_ids")
+        ):
             objects = ContentAddressedObjectStore(
                 self._data_store._root / "research" / "objects"
             )
             empty_status = _empty_status_capture(objects, snapshot, trade_date)
-            refresh_status = getattr(
-                self._security_master_source, "refresh_symbol_status", None
-            )
-            if empty_status and callable(refresh_status):
-                from data.store import require_stock_master_capture_evidence
-
-                # The exchange lists were already captured. Only the dated status
-                # was pending. Keep the original roster and its observation time.
-                require_stock_master_capture_evidence(objects, snapshot)
-                refreshed = refresh_status(
-                    objects,
-                    trade_date=trade_date,
-                    roster_capture_ids=[
-                        cid
-                        for cid in snapshot["source_capture_ids"]
-                        if cid != empty_status
-                    ],
-                )
-                if refreshed is not None:
-                    rows, refs, started, completed = refreshed
-                    snapshot = self._data_store.save_market_universe_snapshot(
-                        trade_date=trade_date,
-                        provider_name=master_provider_name,
-                        members=snapshot["members"],
-                        capture_started_at=started,
-                        capture_completed_at=completed,
-                        source_metadata=rows,
-                        source_capture_ids=refs,
-                    )
-                return snapshot, True, False, 0, 0
 
         if (
             snapshot is None

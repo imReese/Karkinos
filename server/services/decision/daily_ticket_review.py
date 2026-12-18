@@ -224,6 +224,7 @@ def current_ticket_review(
             "scan_run_id": scan["run_id"],
             "published_at": published.astimezone(SHANGHAI_TZ).isoformat(),
             "notification_status": report["attempts"][0]["notification_status"],
+            "buy_screening": report.get("buy_screening"),
             "entries": entries,
             "read_only": True,
             "authorizes_execution": False,

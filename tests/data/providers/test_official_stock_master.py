@@ -18,6 +18,7 @@ from data.dataset.manifest import (
 )
 from data.dataset.reader import DatasetReaderIntegrityError, read_daily_bar_dataset
 from data.providers.eastmoney import (
+    capture_baostock_stock_status,
     capture_official_stock_master,
     read_official_stock_master_captures,
 )
@@ -31,7 +32,7 @@ from tests.server.test_deployment_scope_datasets import _composed
 from tests.server.test_verified_interval_dataset import DAYS, NOW
 
 
-def _capture(objects, *, status_rows=None):
+def _capture(objects, *, status_rows=None, roster_only=False):
     calls = []
     buffer = BytesIO()
     pd.DataFrame(
@@ -117,11 +118,20 @@ def _capture(objects, *, status_rows=None):
         trade_date=DAYS[-1].isoformat(),
         request_fn=request,
         clock=lambda: NOW,
-        bao_client=Bao(),
     )
     assert len(calls) == 5  # Two SSE boards, SZSE and exactly two BSE pages.
     assert "szse.cn" in calls[2][2]
-    return result
+    if roster_only:
+        return result
+    day = DAYS[-1].isoformat()
+    status = capture_baostock_stock_status(
+        objects, trade_date=day, clock=lambda: NOW, bao_client=Bao()
+    )
+    refs = tuple(sorted((*result[1], status)))
+    rows, started, completed = read_official_stock_master_captures(
+        objects, refs, trade_date=day
+    )
+    return rows, refs, started, completed
 
 
 def _bound(tmp_path):
@@ -284,3 +294,59 @@ def test_official_master_reader_rejects_false_projection_and_corrupt_evidence(
         DatasetReaderIntegrityError, match="membership_evidence_invalid"
     ):
         read_daily_bar_dataset(objects, ref)
+
+
+@pytest.mark.parametrize("resumed", [True, False])
+def test_shenzhen_status_requires_a_closed_interval_for_the_requested_session(
+    tmp_path, monkeypatch, resumed
+):
+    from data.market.capture import read_provider_raw_payload
+    from data.providers.exchange_status import capture_exchange_halts
+    from data.providers.szse_memo_suspension import session_request
+    from tests.data.providers import test_szse_memo_suspension as memo
+
+    symbols = {"300001", "920001"}
+    day = DAYS[-1]
+    params = session_request(day, "300001")["params"]
+    events = [memo.row(f"{day} 开市", zqdm="300001")]
+    if resumed:
+        events.append(
+            memo.row(
+                resume=f"{day + timedelta(days=3)} 开市",
+                period="取消停牌",
+                zqdm="300001",
+            )
+        )
+
+    def conditions(body):
+        for field in body[0]["metadata"]["conditions"]:
+            if field["name"] in params:
+                field["defaultValue"] = params[field["name"]]
+
+    objects, page = memo.capture(tmp_path, events, body_change=conditions)
+
+    def get(**kwargs):
+        assert kwargs["params"] == params
+        return SimpleNamespace(
+            content=read_provider_raw_payload(objects, page),
+            raise_for_status=lambda: None,
+        )
+
+    monkeypatch.setattr("requests.get", get)
+    refs, failures = capture_exchange_halts(
+        objects, trade_date=day.isoformat(), symbols=symbols, clock=lambda: NOW
+    )
+    assert failures == []
+    assert len(refs) == int(resumed)
+    _, roster, _, _ = _capture(objects, roster_only=True)
+    rows, _, _ = read_official_stock_master_captures(
+        objects, [*roster, *refs], trade_date=day.isoformat()
+    )
+    assert [r["symbol"] for r in rows if r.get("trade_status") == "0"] == (
+        ["300001"] if resumed else []
+    )
+    if resumed:
+        with pytest.raises(ValueError, match="status_request_invalid"):
+            read_official_stock_master_captures(
+                objects, [*roster, *refs], trade_date=DAYS[0].isoformat()
+            )

@@ -919,22 +919,15 @@ class AKShareSource(OpenEndFundMixin, DataSource):
             store, trade_date=trade_date
         )
 
-    def refresh_symbol_status(self, store, *, trade_date, roster_capture_ids):
-        """Retry only BaoStock when its first post-close roster was empty."""
-        from data.market.capture import read_provider_capture
-
-        status = eastmoney_upstream.capture_baostock_stock_status(
+    def refresh_symbol_status(self, store, *, trade_date):
+        return eastmoney_upstream.capture_baostock_stock_status(
             store, trade_date=trade_date
         )
-        if not read_provider_capture(store, store.resolve_ref(status)).record_count:
-            return None
-        refs = tuple(sorted([*roster_capture_ids, status]))
-        rows, started, completed = (
-            eastmoney_upstream.read_official_stock_master_captures(
-                store, refs, trade_date=trade_date
-            )
-        )
-        return rows, refs, started, completed
+
+    def capture_exchange_halts(self, store, *, trade_date, symbols):
+        from data.providers.exchange_status import capture_exchange_halts
+
+        return capture_exchange_halts(store, trade_date=trade_date, symbols=symbols)
 
     @staticmethod
     def _latest_completed_index_daily_row(

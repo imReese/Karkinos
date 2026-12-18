@@ -36,6 +36,21 @@ _COLS = {
 }
 
 
+def session_request(day: date, symbol: str) -> dict:
+    return {
+        "url": _URL,
+        "params": {
+            "SHOWTYPE": "JSON",
+            "CATALOGID": "1798",
+            "TABKEY": "tab1",
+            "PAGENO": "1",
+            "txtDmorjc": symbol,
+            "txtKsrq": (day - timedelta(days=30)).isoformat(),
+            "txtZzrq": day.isoformat(),
+        },
+    }
+
+
 def _json(raw):
     def pairs(items):
         result = {}
@@ -200,14 +215,14 @@ def read_szse_security_identity_relation(store, capture_ref):
     new = re.findall(
         r"变更后的证券代码：((?:00|30)[0-9]{4})(?:[•]|变更后的英文简称)", text
     )
-    effective = re.findall(
+    effective_dates = re.findall(
         r"(?:^|[。；，：:•])公司股票自([0-9]{4})年([0-9]{1,2})月([0-9]{1,2})日开市起启用变更后的证券简称及证券代码",
         text,
     )
-    if len(old) != 1 or len(new) != 1 or old == new or len(effective) != 1:
+    if len(old) != 1 or len(new) != 1 or old == new or len(effective_dates) != 1:
         raise ValueError("szse_security_identity_literal_relation_missing")
     old, new = old[0], new[0]
-    effective = date(*(int(value) for value in effective[0]))
+    effective = date(*(int(value) for value in effective_dates[0]))
     date_text = f"{effective.year}年{effective.month}月{effective.day}日"
     declared = re.findall(
         r"变更后的证券简称及证券代码启用日期(?:为|：)([0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日)",
@@ -299,7 +314,7 @@ def _markers(rows, *, symbol, start, end, captured_at):
             intervals.append(((at, False), (at, opening)))
     if pending is not None:
         uncertain.append((pending[0].date(), end))
-    result = {}
+    result: dict[date, str] = {}
 
     def add(first, last, value):
         day = max(first, start)

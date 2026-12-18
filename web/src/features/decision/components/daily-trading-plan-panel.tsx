@@ -38,6 +38,7 @@ import {
   MorningTicketReview,
   NotificationChannel,
 } from './ticket-review';
+import { BuyScreeningNotice } from './buy-screening';
 import { TradingPlanWhatIfSandbox } from './trading-plan-what-if-sandbox';
 
 type DailyTradingPlanPanelProps = {
@@ -173,6 +174,9 @@ function TradingPlanSummary({
         <span className="app-chip">{labels.tradingPlanDefaultManual}</span>
         <span className="app-chip">{labels.tradingPlanBrokerDisabled}</span>
       </div>
+      {!ticket && !reviewMismatch && (
+        <BuyScreeningNotice screen={plan.buy_screening} locale={locale} />
+      )}
       {ticket && (
         <MorningTicketReview plan={plan} ticket={ticket} locale={locale} />
       )}

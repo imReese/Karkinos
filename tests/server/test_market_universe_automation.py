@@ -4502,9 +4502,23 @@ def test_pending_halts_refresh_without_fetching_exchange_lists(tmp_path, monkeyp
     monkeypatch.setattr(eastmoney, "capture_baostock_stock_status", retry)
 
     def ensure():
-        return service._ensure_market_universe_snapshot(
-            trade_date=day, master_provider_name="akshare"
+        from server.services.market.stock_session_status import refresh_session_status
+
+        roster, fetched, metadata, names, writes = (
+            service._ensure_market_universe_snapshot(
+                trade_date=day, master_provider_name="akshare"
+            )
         )
+        snapshot, contacted = refresh_session_status(
+            db=db,
+            store=store,
+            source=source,
+            daily_provider="akshare",
+            snapshot=roster,
+            now=master.NOW,
+            details={},
+        )
+        return snapshot, fetched or contacted, metadata, names, writes
 
     assert ensure() == (original, True, False, 0, 0)
     refreshed, contacted, fetched, names, writes = ensure()

@@ -920,7 +920,19 @@ test('renders a read-only publication even when account state stalls and then fa
           status: 'completed_with_candidates',
           scan_run_id: 'scan-1',
         },
-        ticket_review: morningFixture(),
+        ticket_review: {
+          ...morningFixture(),
+          entries: morningFixture().entries.map((entry) => ({
+            ...entry,
+            side: 'sell' as const,
+          })),
+          buy_screening: {
+            status: 'incomplete',
+            market_date: '2026-09-11',
+            strategy_count: 1,
+            gaps: [{ strategy_id: 'alpha', unresolved: 3 }],
+          },
+        },
         read_only: true,
         authorizes_execution: false,
       } satisfies PublishedTicketSummary);
@@ -930,6 +942,10 @@ test('renders a read-only publication even when account state stalls and then fa
   const early = await screen.findByTestId('overview-published-tickets');
   expect(early).toHaveTextContent(/只读.*2026.09.14.*暂不可人工复核/);
   expect(early).toHaveTextContent('20.50');
+  expect(early).toHaveTextContent(
+    /买入筛选未完成.*3 只股票数据待核实.*2026-09-11/,
+  );
+  expect(early).toHaveTextContent('卖');
   expect(fetch).toHaveBeenCalledTimes(2);
   await act(async () => {
     finishAccount(new Response('unavailable', { status: 503 }));
@@ -2303,7 +2319,16 @@ test('daily diagnostics loads on demand and separates service status from blocke
             row_count: 5579,
             provider: 'fixture',
           },
-          history: { status: 'blocked', uncovered: 120 },
+          history: {
+            status: 'blocked',
+            uncovered: 120,
+            session_status: {
+              primary: 'access_denied',
+              code: '10001011',
+              unresolved_count: 3,
+              unresolved_symbols: ['600001', '600002', '600003'],
+            },
+          },
           budget: {
             groups: { example: { used: 100, remaining: 0, limit: 100 } },
           },
@@ -2357,6 +2382,11 @@ test('daily diagnostics loads on demand and separates service status from blocke
     within(panel).getAllByText('冻结行情后选集发生变化').length,
   ).toBeGreaterThan(0);
   expect(within(panel).getByText('剩余低峰时段不足')).toBeVisible();
+  expect(
+    within(panel).getByText(/BaoStock · 访问受限.*待核实 3 只/),
+  ).toBeVisible();
+  await user.click(within(panel).getByText('停复牌核验'));
+  expect(within(panel).getByText(/600001 · 600002 · 600003/)).toBeVisible();
   expect(within(panel).getByText(/2026-12-15 · 买入 2 · 卖出 1/)).toBeVisible();
   await user.click(within(panel).getByText('次日预演 · 只读'));
   expect(within(panel).getByText(/资金不足一手 · 24/)).toBeVisible();

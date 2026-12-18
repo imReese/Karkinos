@@ -70,6 +70,8 @@ class BaoStockDailyBarUnavailableError(
 ):
     """BaoStock could not complete external SDK/session I/O."""
 
+    provider_code: str | None = None
+
 
 class BaoStockDailyBarRequestError(BaoStockDailyBarError):
     """The canonical request is outside the reviewed BaoStock capability."""
@@ -256,8 +258,12 @@ def _login(client: _BaoStockClient) -> None:
             result = client.login()
     except Exception as exc:
         raise BaoStockDailyBarUnavailableError("baostock_login_failed") from exc
-    if str(getattr(result, "error_code", "")) != "0":
-        raise BaoStockDailyBarUnavailableError("baostock_login_rejected")
+    code = str(getattr(result, "error_code", ""))
+    if code != "0":
+        error = BaoStockDailyBarUnavailableError("baostock_login_rejected")
+        if re.fullmatch(r"[0-9]{1,10}", code):
+            error.provider_code = code
+        raise error
 
 
 def _logout(client: _BaoStockClient) -> None:

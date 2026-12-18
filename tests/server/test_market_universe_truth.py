@@ -564,3 +564,23 @@ def test_full_market_universe_truth_verifies_session_state_before_excluding_untr
     assert truth_complete["status"] == "complete"
     assert truth_complete["coverage"]["unresolved"] == 0
     assert not truth_complete["blockers"]
+
+    conflicting = build_full_market_universe_truth(
+        snapshot=snap_halted,
+        frames=frames_complete,
+        receipts=[receipt_20, receipt_21_with_b],
+        required_trading_dates=required_dates,
+        start_date="2026-04-01",
+        end_date="2026-08-21",
+        initial_cash=100_000.0,
+        target_weight=0.25,
+        held_symbols=[symbol_b],
+        minimum_history_rows=60,
+    )
+    assert conflicting["status"] == "blocked"
+    assert conflicting["coverage"]["unresolved"] == 1
+    assert symbol_b not in conflicting["maintenance_symbols"]
+    assert (
+        f"holding_exit_evidence_incomplete:{symbol_b}:trading_state_unverified"
+        in conflicting["blockers"]
+    )

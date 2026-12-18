@@ -13,6 +13,7 @@ from server.contracts.daily_strategy_artifacts import (
     PROMOTED_STRATEGY_UNIVERSE_SCAN_RUN_TYPE,
 )
 from server.persistence.database_identity import optional_database_path
+from server.projections.buy_screening import buy_screening_summary
 from server.services.ai_shadow.ai_shadow_research_daily_artifacts import (
     DailyStrategyArtifactStore,
 )
@@ -419,8 +420,15 @@ def _daily_report(
     blocked_counts = Counter(
         item["reason"] for scan in scans for item in scan["account_blocked_buys"]
     )
+    # Never use the latest unrelated scan to describe an earlier publication.
+    bound_ids = {item["scan_run_id"] for item in linked_evidence if item["scan_run_id"]}
+    bound = [scan for scan in scans if scan["run_id"] in bound_ids]
+    screening = (
+        bound[0]["buy_screening"] if len(bound) == 1 and len(bound_ids) == 1 else None
+    )
     if summary_only:
         return {
+            "buy_screening": screening,
             "report_date": report_date,
             "status": status,
             "authoritative_candidate_count": authoritative_candidate_count,
@@ -448,6 +456,7 @@ def _daily_report(
     return {
         "schema_version": "karkinos.decision.daily_report.v1",
         "report_date": report_date,
+        "buy_screening": screening,
         "status": status,
         "calendar_evidence_ref": calendar_ref,
         "preparations": preparations,
@@ -812,6 +821,7 @@ def _scan_summary(
         ),
         "selected_signal_count": payload.get("selected_signal_count"),
         "raw_signal_count": payload.get("raw_signal_count"),
+        "buy_screening": buy_screening_summary(payload) if integrity_valid else None,
         "normal_no_signal": payload.get("normal_no_signal") is True,
         "account_blocked_buys": account_blocked_buys,
         "blocked_signals": blocked_signals,

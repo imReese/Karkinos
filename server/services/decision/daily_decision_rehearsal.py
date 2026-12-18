@@ -8,6 +8,7 @@ from collections import Counter
 from datetime import datetime, time, timedelta
 
 from data.dataset.reader import daily_bar_dataset_read_scope
+from server.projections.buy_screening import buy_screening_summary
 from server.services.account.account_board_permissions import (
     resolve_board_buy_permissions,
 )
@@ -160,7 +161,9 @@ def _evaluate(state, *, decision_date, market_date, clock):
         blockers.append("rehearsal_valuation_changed")
     raw_count = scan["raw_signal_count"]
     excluded = Counter(row["reason"] for row in scan["account_blocked_buys"])
+    screening = buy_screening_summary(scan, preview_ready=not blockers)
     result.update(
+        buy_screening=screening,
         raw_signal_count=raw_count,
         excluded_counts=dict(excluded),
         scan_input_fingerprint=scan["input_fingerprint"],
@@ -183,7 +186,9 @@ def _evaluate(state, *, decision_date, market_date, clock):
     return {
         **result,
         "status": "signals" if selected else "filtered" if raw_count else "no_signal",
-        "buy_count": counts["buy"],
+        "buy_count": None
+        if screening and screening["status"] == "incomplete"
+        else counts["buy"],
         "sell_count": counts["sell"],
         "required_quote_count": len(requirements),
         "required_quote_symbols": sorted(requirements),
@@ -213,8 +218,14 @@ def run_evening_rehearsal(state, schedule, clock, *, evaluated_at=None):
     db = state.db
     last = latest_rehearsal(db, target)
     if last and last.get("phase") == phase and last.get("market_date") == day:
-        if last["status"] != "blocked" and not (
-            phase == "nav" and last.get("pending_fund_nav_count")
+        needs_coverage = (last.get("buy_screening") or {}).get("status") in (
+            "incomplete",
+            "partial",
+        )
+        if (
+            not needs_coverage
+            and last["status"] != "blocked"
+            and not (phase == "nav" and last.get("pending_fund_nav_count"))
         ):
             return
         if now - datetime.fromisoformat(last["as_of"]) < _RETRY:

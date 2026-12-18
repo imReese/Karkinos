@@ -11,6 +11,7 @@ import {
   quoteTime,
   tradingPlanBlockerLabel,
   usePlanReview,
+  BuyScreeningNotice,
   MorningTicketReview,
   NotificationChannel,
 } from '../overview-feature-boundary';
@@ -568,6 +569,9 @@ export function OverviewStrategyRecommendation({
         >
           {warning}
         </p>
+      )}
+      {!marketClosed && !ticket && !conflict && (
+        <BuyScreeningNotice screen={plan?.buy_screening} locale={locale} />
       )}
       {!marketClosed && ticket && (
         <MorningTicketReview

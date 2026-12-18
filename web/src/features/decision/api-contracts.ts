@@ -1,4 +1,4 @@
-import type { TicketReview } from './ticket-review-contract';
+import type { BuyScreening, TicketReview } from './ticket-review-contract';
 import type { DailyTradingPlanBlockerSummary } from '../../shared/contracts/daily-operations';
 import type {
   AccountActionRecommendation,
@@ -354,6 +354,7 @@ export type PublishedTicketSummary = Pick<
 };
 
 export type DailyTradingPlanResponse = {
+  buy_screening?: BuyScreening | null;
   review_expires_at?: string | null;
   ticket_review?: TicketReview | null;
   notification?: {

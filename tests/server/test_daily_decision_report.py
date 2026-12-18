@@ -1159,3 +1159,56 @@ def test_ticket_plan_replays_original_float_arithmetic_without_amount_tolerance(
         ),
     ):
         assert verified_ticket_plan(candidate, invalid) is None
+
+
+def test_published_exit_preserves_incomplete_buy_screen_without_counting_policy_exclusions(
+    monkeypatch,
+):
+    monkeypatch.setattr(report, "_research_by_date", lambda _db, _dates: {})
+    scan = _scan()
+    payload = json.loads(scan["payload_json"])
+    payload.pop("output_fingerprint")
+    for signal in (*payload["selected_signals"], *payload["raw_signals"]):
+        signal["direction"] = "sell"
+    payload["full_market_truths"] = [
+        {
+            "strategy_id": "strategy:one",
+            "status": "blocked",
+            "blockers": ["full_market_evidence_incomplete"],
+            "excluded_reason_counts": {
+                "market_date_missing": 3,
+                "special_treatment_excluded": 2,
+                "one_lot_not_feasible_under_local_policy": 70,
+            },
+        }
+    ]
+    payload["output_fingerprint"] = "sha256:" + content_fingerprint(payload)
+    scan["payload_json"] = json.dumps(payload)
+    db = _DB(
+        [
+            scan,
+            _scan(run_id="scan:unrelated"),
+            _attempt(),
+            _evidence(outcome="manual_order_ticket_candidate", action_ids=[91]),
+        ]
+    )
+
+    daily = report.get_daily_decision_report(db, "2026-09-24")
+    summary = report.list_daily_decision_reports(
+        db, as_of=date(2026, 9, 24), limit=1, summary_only=True
+    )["reports"][0]
+    assert daily["status"] == "formal_candidate"
+    assert daily["authoritative_candidate_count"] == 1
+    assert (
+        summary["buy_screening"]
+        == daily["buy_screening"]
+        == {
+            "market_date": "2026-09-23",
+            "strategy_count": 1,
+            "status": "incomplete",
+            "gaps": [{"strategy_id": "strategy:one", "unresolved": 3}],
+        }
+    )
+    payload["full_market_truths"][0]["status"] = "complete"
+    scan["payload_json"] = json.dumps(payload)
+    assert report.get_daily_decision_report(db, "2026-09-24")["buy_screening"] is None

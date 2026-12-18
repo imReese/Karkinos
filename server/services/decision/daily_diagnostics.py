@@ -56,6 +56,33 @@ def _coverage(db, expected):
         return {"status": "missing"}
     latest = runs[0]
     data = json.loads(latest["payload_json"])
+    # A failed status request carries no history counts. Only reuse measurements
+    # for the same date and source pair and keep their original timestamp.
+    stats = {}
+    measured_at = None
+    for row in runs:
+        try:
+            candidate = object_dict(json.loads(row["payload_json"]))
+        except (ValueError, TypeError):
+            continue
+        if (
+            all(
+                candidate.get(field) == data.get(field)
+                for field in (
+                    "trade_date",
+                    "security_master_provider",
+                    "daily_bar_provider",
+                )
+            )
+            and candidate.get("full_market_uncovered_symbol_session_count") is not None
+        ):
+            stats = candidate
+            measured_at = row.get("finished_at")
+            break
+    session = object_dict(data.get("session_status"))
+    failure = object_dict(data.get("error")).get("message")
+    if not session and failure == "baostock_login_rejected":
+        session = {"primary": "login_rejected"}
     complete = (
         latest["status"] == "completed"
         and data.get("full_market_history_frozen") is True
@@ -72,9 +99,24 @@ def _coverage(db, expected):
             (r["finished_at"] for r in runs if r["status"] == "completed"), None
         ),
         "reason": next(iter(data.get("blockers") or []), None),
-        "uncovered": data.get("full_market_uncovered_symbol_session_count"),
-        "exchanges": data.get("uncovered_symbol_sessions_by_exchange") or {},
-        "halted": data.get("verified_halt_session_count"),
+        "measured_at": measured_at,
+        "uncovered": stats.get("full_market_uncovered_symbol_session_count"),
+        "exchanges": stats.get("uncovered_symbol_sessions_by_exchange") or {},
+        "halted": stats.get("verified_halt_session_count"),
+        "session_status": {
+            key: session[key]
+            for key in (
+                "primary",
+                "code",
+                "retry_at",
+                "cooling_down",
+                "unresolved_count",
+                "unresolved_symbols",
+                "exchange_failures",
+                "exchange_resolved_count",
+            )
+            if key in session
+        },
     }
 
 
@@ -180,6 +222,7 @@ def _decision(db, now, schedule):
             None,
         ),
         "candidates": (current or {}).get("authoritative_candidate_count"),
+        "buy_screening": (current or {}).get("buy_screening"),
         "supplement": preview["status"],
     }
 

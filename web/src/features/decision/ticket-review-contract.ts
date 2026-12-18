@@ -1,3 +1,12 @@
+// The server binds this assessment to one scan, never the latest provider poll.
+export type BuyScreening = {
+  status:
+    'incomplete' | 'partial' | 'selected' | 'account_blocked' | 'no_signal';
+  market_date: string | null;
+  strategy_count: number;
+  gaps: { strategy_id: string; unresolved: number | null }[];
+};
+
 export type AccountReview = {
   plan: {
     quantity: number;
@@ -34,6 +43,7 @@ export type TicketMark = {
 };
 
 export type TicketReview = {
+  buy_screening?: BuyScreening | null;
   day: string;
   scan_run_id: string;
   published_at: string;

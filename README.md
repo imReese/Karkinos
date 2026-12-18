@@ -230,6 +230,12 @@ minutes until midnight. Only diagnostic summaries are recorded. These runs
 do not contact quote providers or consume the morning attempt. Same-day
 account confirmation, live quotes and pre-trade risk remain mandatory.
 
+An exit ticket may appear while new buys are still blocked. The morning
+ticket, daily history and evening preview distinguish incomplete screening
+from a completed scan with no buys. In Daily diagnostics, expand **Suspension
+checks** to see the affected session, missing symbols and provider retry time.
+Later evidence does not add trades to a published morning decision.
+
 If a frozen selection changes, expand the day in **Decision** to inspect
 the changed inputs, selected and excluded stocks, and source signals.
 Up to eight examples per category accompany the totals. Earlier records
