@@ -898,36 +898,31 @@ def capture_baostock_stock_status(store, *, trade_date, bao_client=None, clock=N
 
     from data.market.capture import capture_provider_payload
     from data.providers.baostock import (
-        _SESSION_LOCK,
         BaoStockDailyBarUnavailableError,
-        _login,
-        _logout,
+        baostock_session,
     )
 
     now = clock or (lambda: datetime.now(timezone.utc))
     client = bao_client or importlib.import_module("baostock")
     started = now()
-    with _SESSION_LOCK:
-        _login(client)
-        try:
-            with contextlib.redirect_stdout(io.StringIO()):
-                result = client.query_all_stock(day=str(trade_date))
-                fields = list(result.fields)
-                rows = []
-                if str(result.error_code) != "0":
-                    raise BaoStockDailyBarUnavailableError(
-                        "stock_master_status_unavailable"
-                    )
-                while result.next():
-                    rows.append(dict(zip(fields, result.get_row_data(), strict=True)))
-                    if len(rows) > 20000:
-                        raise ValueError("stock_master_status_resource_limit")
-                if str(result.error_code) != "0":
-                    raise BaoStockDailyBarUnavailableError(
-                        "stock_master_status_pagination_unavailable"
-                    )
-        finally:
-            _logout(client)
+    with baostock_session(client):
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = client.query_all_stock(day=str(trade_date))
+            fields = list(result.fields)
+            rows = []
+            if str(result.error_code) != "0":
+                raise BaoStockDailyBarUnavailableError(
+                    "stock_master_status_unavailable"
+                )
+            while result.next():
+                rows.append(dict(zip(fields, result.get_row_data(), strict=True)))
+                if len(rows) > 20000:
+                    raise ValueError("stock_master_status_resource_limit")
+            if str(result.error_code) != "0":
+                raise BaoStockDailyBarUnavailableError(
+                    "stock_master_status_pagination_unavailable"
+                )
+
     completed = now()
     capture = capture_provider_payload(
         store,

@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import importlib
 import io
 import json
 import math
+import os
 import re
+import socket
 import threading
-from collections.abc import Callable
+from collections.abc import Buffer, Callable, Iterator
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from time import monotonic
+from types import ModuleType, SimpleNamespace
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -58,6 +64,9 @@ _FIELDS_TEXT = ",".join(_FIELDS)
 _SHANGHAI = ZoneInfo("Asia/Shanghai")
 _SIX_DIGIT_SYMBOL = re.compile(r"^[0-9]{6}$")
 _SESSION_LOCK = threading.Lock()
+_LOCK_WAIT = 2.0
+_IO_TIMEOUT = 8.0
+_SESSION_LIMIT = 120.0
 
 
 class BaoStockDailyBarError(RuntimeError):
@@ -150,51 +159,44 @@ class BaoStockDailyBarProvider:
         calls: list[dict[str, object]] = []
         failure = None
 
-        # BaoStock's SDK owns one module-global socket/session.  Serialize the
-        # complete login/query/logout lifecycle inside one process so concurrent
-        # Karkinos callers cannot overwrite each other's session state.
         progress = BatchProgress(self.descriptor, started_at)
-        with _SESSION_LOCK:
-            _login(client)
-            try:
-                for instrument, code in targets:
-                    saved = progress.read(code)
-                    if saved is None:
-                        result = _query(
-                            client,
-                            code=code,
-                            session=request.start_date,
-                            end_session=request.end_date,
-                        )
-                        raw_rows = _consume_result(result)
-                        fields = tuple(result.fields)
-                    else:
-                        raw_rows = saved["rows"]
-                        fields = tuple(saved["fields"])
-                    calls.append(
-                        {
-                            "code": code,
-                            "fields": list(fields),
-                            "rows": raw_rows,
-                        }
+        with baostock_session(client):
+            for instrument, code in targets:
+                saved = progress.read(code)
+                if saved is None:
+                    result = _query(
+                        client,
+                        code=code,
+                        session=request.start_date,
+                        end_session=request.end_date,
                     )
-                    try:
-                        parsed = _rows_from_result(
-                            raw_rows,
-                            fields=fields,
-                            instrument=instrument,
-                            expected_code=code,
-                            expected_session=request.start_date,
-                            expected_end=request.end_date,
-                        )
-                    except BaoStockDailyBarResponseError as exc:
-                        failure = exc
-                        break
-                    if saved is None:
-                        progress.save(code, calls[-1])
-                    rows.extend(parsed)
-            finally:
-                _logout(client)
+                    raw_rows = _consume_result(result)
+                    fields = tuple(result.fields)
+                else:
+                    raw_rows = saved["rows"]
+                    fields = tuple(saved["fields"])
+                calls.append(
+                    {
+                        "code": code,
+                        "fields": list(fields),
+                        "rows": raw_rows,
+                    }
+                )
+                try:
+                    parsed = _rows_from_result(
+                        raw_rows,
+                        fields=fields,
+                        instrument=instrument,
+                        expected_code=code,
+                        expected_session=request.start_date,
+                        expected_end=request.end_date,
+                    )
+                except BaoStockDailyBarResponseError as exc:
+                    failure = exc
+                    break
+                if saved is None:
+                    progress.save(code, calls[-1])
+                rows.extend(parsed)
 
         started_at = progress.started_at
         completed_at = _aware_utc(self._clock(), field="completed_at")
@@ -250,6 +252,107 @@ class BaoStockDailyBarProvider:
             raise BaoStockDailyBarUnavailableError("baostock_sdk_load_failed") from exc
         self._client = module
         return module
+
+
+class _SessionSocket(socket.socket):
+    """Limit only BaoStock sockets, including reads from a slow or closed peer."""
+
+    def __init__(self, family: int, kind: int) -> None:
+        super().__init__(family, kind)
+        self.deadline = monotonic() + _SESSION_LIMIT
+        self.settimeout(_IO_TIMEOUT)
+
+    def _remaining(self) -> float:
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("baostock_session_deadline")
+        return min(remaining, _IO_TIMEOUT)
+
+    def send(self, data: Buffer, flags: int = 0) -> int:
+        self.settimeout(self._remaining())
+        # The SDK calls send once and assumes the entire request was sent.
+        super().sendall(data, flags)
+        return memoryview(data).nbytes
+
+    def recv(self, bufsize: int, flags: int = 0) -> bytes:
+        self.settimeout(self._remaining())
+        chunk = super().recv(bufsize, flags)
+        if not chunk:
+            # The SDK waits for its terminator even when recv() returns EOF.
+            raise ConnectionError("baostock_incomplete_response")
+        return chunk
+
+
+@contextlib.contextmanager
+def _sdk_transport() -> Iterator[None]:
+    """Bind the SDK's socket factory for this exclusive session only."""
+    transport = vars(importlib.import_module("baostock.util.socketutil"))
+    context = vars(importlib.import_module("baostock.common.context"))
+    if transport.get("socket") is not socket or not callable(transport.get("send_msg")):
+        raise BaoStockDailyBarUnavailableError("baostock_transport_unavailable")
+    send = transport["send_msg"]
+
+    def checked_send(message: str) -> str:
+        # The SDK maps read failures to None, which ResultData.next() otherwise
+        # treats as successful end-of-pagination. Do not publish that prefix.
+        reply = send(message)
+        if not reply or not reply.strip():
+            raise BaoStockDailyBarUnavailableError("baostock_transport_failed")
+        return reply
+
+    transport["socket"] = SimpleNamespace(
+        socket=_SessionSocket, AF_INET=socket.AF_INET, SOCK_STREAM=socket.SOCK_STREAM
+    )
+    transport["send_msg"] = checked_send
+    try:
+        yield
+    finally:
+        transport["socket"] = socket
+        transport["send_msg"] = send
+        connection = context.get("default_socket")
+        if isinstance(connection, _SessionSocket):
+            context["default_socket"] = None
+            connection.close()
+
+
+@contextlib.contextmanager
+def _exclusive_sdk() -> Iterator[None]:
+    # The API and data worker use separate interpreters and share an egress IP.
+    path = Path.home() / ".karkinos" / "baostock.lock"
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError as exc:
+        raise BaoStockDailyBarUnavailableError("baostock_lock_unavailable") from exc
+    with os.fdopen(fd, "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise BaoStockDailyBarUnavailableError("baostock_session_busy") from exc
+        with _sdk_transport():
+            yield
+
+
+@contextlib.contextmanager
+def baostock_session(client: _BaoStockClient) -> Iterator[None]:
+    """Serialize login, all result pages and logout, even across local workers."""
+    if not _SESSION_LOCK.acquire(timeout=_LOCK_WAIT):
+        raise BaoStockDailyBarUnavailableError("baostock_session_busy")
+    try:
+        sdk = isinstance(client, ModuleType) and client.__name__ == "baostock"
+        with _exclusive_sdk() if sdk else contextlib.nullcontext():
+            _login(client)
+            try:
+                yield
+            except BaseException:
+                # Preserve the original failure (including provider deferrals).
+                with contextlib.suppress(BaoStockDailyBarUnavailableError):
+                    _logout(client)
+                raise
+            else:
+                _logout(client)
+    finally:
+        _SESSION_LOCK.release()
 
 
 def _login(client: _BaoStockClient) -> None:
@@ -318,12 +421,16 @@ def _consume_result(result: _Result) -> list[list[str]]:
             ):
                 raise BaoStockDailyBarResponseError("baostock_response_row_invalid")
             rows.append(list(row))
-    except BaoStockDailyBarResponseError:
+    except (BaoStockDailyBarResponseError, BaoStockDailyBarUnavailableError):
         raise
     except Exception as exc:
         raise BaoStockDailyBarResponseError(
             "baostock_response_iteration_failed"
         ) from exc
+    if str(result.error_code) != "0":
+        raise BaoStockDailyBarUnavailableError(
+            "baostock_history_pagination_unavailable"
+        )
     return rows
 
 

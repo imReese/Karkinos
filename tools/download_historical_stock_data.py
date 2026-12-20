@@ -99,7 +99,6 @@ class HistoricalDataPipeline:
         self._completed_symbols = self._load_checkpoint()
         self.ts_token = _read_tushare_token()
         self._ts_pro = None
-        self._bs_logged_in = False
 
     def _load_checkpoint(self) -> set[str]:
         if self.checkpoint_file.exists():
@@ -170,24 +169,23 @@ class HistoricalDataPipeline:
         try:
             import baostock as bs
 
-            if not self._bs_logged_in:
-                lg = bs.login()
-                if lg.error_code == "0":
-                    self._bs_logged_in = True
-                else:
-                    return None
+            from data.providers.baostock import baostock_session
 
-            rs = bs.query_history_k_data_plus(
-                bs_code,
-                "date,open,high,low,close,volume,amount",
-                start_date=self.start_date,
-                end_date=self.end_date,
-                frequency="d",
-                adjustflag="3",  # unadjusted raw
-            )
-            rows = []
-            while rs.error_code == "0" and rs.next():
-                rows.append(rs.get_row_data())
+            with baostock_session(bs):
+                rs = bs.query_history_k_data_plus(
+                    bs_code,
+                    "date,open,high,low,close,volume,amount",
+                    start_date=self.start_date,
+                    end_date=self.end_date,
+                    frequency="d",
+                    adjustflag="3",  # unadjusted raw
+                )
+                rows = []
+                while rs.error_code == "0" and rs.next():
+                    rows.append(rs.get_row_data())
+
+                if rs.error_code != "0":
+                    return None
 
             if rows:
                 df = pd.DataFrame(rows, columns=rs.fields)
@@ -291,15 +289,6 @@ class HistoricalDataPipeline:
         )
         return True
 
-    def close(self) -> None:
-        if self._bs_logged_in:
-            try:
-                import baostock as bs
-
-                bs.logout()
-            except Exception:
-                pass
-
 
 def main() -> None:
     parser = argparse.ArgumentParser(
@@ -369,7 +358,6 @@ def main() -> None:
             success_count += 1
         time.sleep(0.1)
 
-    pipeline.close()
     logger.info(
         "Ingestion completed: %d / %d successful. Checkpoint saved at %s",
         success_count,
