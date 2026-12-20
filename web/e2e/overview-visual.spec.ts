@@ -73,6 +73,8 @@ test('overview surfaces only manually reviewable strategy actions', async ({
 }, testInfo) => {
   await installOverviewFixture(page);
   const account = overviewFixture();
+  const day = overviewTradingPlanFixture.plan_date;
+  await page.clock.setFixedTime(new Date(`${day}T09:37:00+08:00`));
   await page.route('**/api/portfolio/state', (route) =>
     route.fulfill({
       json: {
@@ -81,7 +83,10 @@ test('overview surfaces only manually reviewable strategy actions', async ({
           ...account.overview,
           market_session: {
             ...account.overview.market_session,
-            status: 'after_close',
+            status: 'open',
+            market_date: day,
+            latest_completed_trade_date: '2026-09-10',
+            expected_quote_date: day,
           },
         },
       },
@@ -92,11 +97,24 @@ test('overview surfaces only manually reviewable strategy actions', async ({
     route.fulfill({
       json: {
         ...overviewTradingPlanFixture,
+        generated_at: `${day}T09:36:45+08:00`,
+        review_expires_at: `${day}T09:38:45+08:00`,
+        source_decision: 'review_required',
+        conclusion_status: 'manual_confirmation_ready',
+        primary_target: 'manual_review',
+        candidate_pool_count: 2,
         manual_ready_count: 2,
         order_intent_count: 2,
         account_action_recommendation: {
           ...overviewTradingPlanFixture.account_action_recommendation,
           status: 'manual_review_required',
+          reason_codes: ['strategy_action_ready'],
+          promoted_scan: {
+            ...overviewTradingPlanFixture.account_action_recommendation
+              .promoted_scan,
+            status: 'signals',
+            selected_signal_count: 2,
+          },
           actions: [
             {
               action_id: 'fixture-action',
