@@ -2327,6 +2327,11 @@ test('daily diagnostics loads on demand and separates service status from blocke
               code: '10001011',
               unresolved_count: 3,
               unresolved_symbols: ['600001', '600002', '600003'],
+              eastmoney: {
+                status: 'checked',
+                overlap_count: 3,
+                confirmed_count: 0,
+              },
             },
           },
           budget: {
@@ -2386,6 +2391,9 @@ test('daily diagnostics loads on demand and separates service status from blocke
     within(panel).getByText(/BaoStock · 访问受限.*待核实 3 只/),
   ).toBeVisible();
   await user.click(within(panel).getByText('停复牌核验'));
+  expect(
+    within(panel).getByText(/两源均有记录 3 只，整日停牌一致 0 只/),
+  ).toBeVisible();
   expect(within(panel).getByText(/600001 · 600002 · 600003/)).toBeVisible();
   expect(within(panel).getByText(/2026-12-15 · 买入 2 · 卖出 1/)).toBeVisible();
   await user.click(within(panel).getByText('次日预演 · 只读'));

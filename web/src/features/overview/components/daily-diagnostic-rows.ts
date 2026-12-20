@@ -37,6 +37,12 @@ export type DailyDiagnostics = {
       unresolved_count?: number;
       unresolved_symbols?: string[];
       exchange_resolved_count?: number;
+      eastmoney?: {
+        status?: 'checked' | 'conflict' | 'invalid' | 'unavailable';
+        overlap_count?: number;
+        confirmed_count?: number;
+        conflicts?: string[];
+      };
       exchange_failures?: string[];
     };
   };
@@ -589,6 +595,20 @@ function marketDiagnostics(
                   ? (zh ? '待核实样例 · ' : 'Examples · ') +
                     session.unresolved_symbols.join(' · ')
                   : null,
+                session.eastmoney?.status === 'conflict'
+                  ? (zh
+                      ? '东方财富与交易所记录冲突 · '
+                      : 'Exchange / Eastmoney conflict · ') +
+                    session.eastmoney.conflicts?.join(' · ')
+                  : session.eastmoney?.status === 'checked'
+                    ? zh
+                      ? `两源均有记录 ${session.eastmoney.overlap_count} 只，整日停牌一致 ${session.eastmoney.confirmed_count} 只（交易所与东方财富）`
+                      : `Exchange and Eastmoney · ${session.eastmoney.overlap_count} overlapping notices, ${session.eastmoney.confirmed_count} matching full-day halts`
+                    : session.eastmoney?.status
+                      ? zh
+                        ? '东方财富对照不可用'
+                        : 'Eastmoney comparison unavailable'
+                      : null,
                 session.exchange_resolved_count
                   ? (zh ? '交易所补证 ' : 'Exchange confirmations ') +
                     session.exchange_resolved_count

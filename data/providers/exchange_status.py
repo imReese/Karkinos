@@ -10,6 +10,7 @@ from data.market.capture import capture_provider_payload, read_provider_raw_payl
 from data.providers import sse_suspension as sse
 from data.providers import szse_memo_suspension as szse
 from data.providers.akshare_sdk import provider_network_env
+from data.providers.eastmoney_suspension import compare_suspensions
 
 # One complete Shanghai page and at most five single-name Shenzhen notices.
 # An oversized gap remains visible; never expand a provider outage into a crawl.
@@ -100,7 +101,9 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
                 szse.SZSE_MEMO_PAYLOAD_FORMAT,
             )
         )
-    refs = []
+    proofs = {}
+    markers = {}
+    captures = []
     failures = set()
     for provider, request, referer, adapter, fmt in requests_to_make:
         started = now()
@@ -129,6 +132,18 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
         except ValueError:
             failures.add(provider)
             continue
-        if "0" in observations.values():
-            refs.append(capture.capture_id)
-    return refs, sorted(failures)
+        captures.append(capture.capture_id)
+        markers.update({key.symbol: value for key, value in observations.items()})
+        confirmed = {key.symbol for key, value in observations.items() if value == "0"}
+        if confirmed:
+            proofs[capture.capture_id] = confirmed
+
+    comparison = compare_suspensions(
+        store, day=day, symbols=symbols, exchange_status=markers, clock=now
+    )
+    comparison["exchange_capture_ids"] = captures
+    conflicts = set(comparison.get("conflicts", ()))
+    # Admit only original, whole exchange captures. Never trim a conflicting
+    # page or promote an open notice just because a second feed lists it.
+    refs = [cid for cid, halted in proofs.items() if halted.isdisjoint(conflicts)]
+    return refs, sorted(failures), comparison

@@ -104,6 +104,26 @@ def market(tmp_path, monkeypatch):
         ),
     )
     monkeypatch.setattr("requests.get", exchange)
+    monkeypatch.setattr(
+        "data.providers.eastmoney_suspension._download",
+        lambda req: json.dumps(
+            {
+                "success": True,
+                "result": {
+                    "pages": 1,
+                    "count": 1,
+                    "data": [
+                        {
+                            "SECURITY_CODE": "600000",
+                            "SECUCODE": "600000.SH",
+                            "SUSPEND_START_TIME": DAY + " 09:30:00",
+                            "SUSPEND_END_TIME": DAY + " 15:00:00",
+                        }
+                    ],
+                },
+            }
+        ).encode(),
+    )
     monkeypatch.setattr(source, "fetch_market_daily_bars", bars, raising=False)
     monkeypatch.setattr(
         automation, "latest_verified_closed_trading_date", lambda *_: DAY
@@ -161,6 +181,13 @@ def test_denied_status_preserves_membership_and_recovers_from_exchange_after_res
         == 0
     )
     assert detail["exchange_resolved_count"] == 1
+    assert detail["eastmoney"]["confirmed_count"] == 1
+    assert (
+        detail["eastmoney"]["capture_id"]
+        not in market.store.get_market_universe_snapshot(trade_date=DAY)[
+            "source_capture_ids"
+        ]
+    )
     assert market.calls.count("primary") == market.calls.count("lists") == 1
     assert len(market.db.list_automation_alerts_sync()) == 1
     recovered = market.store.get_market_universe_snapshot(trade_date=DAY)
@@ -270,3 +297,47 @@ def test_history_measurement_does_not_mix_dates_or_disclose_provider_errors():
     assert result["status"] == "blocked" and result["uncovered"] == 2
     assert result["session_status"] == {"primary": "login_rejected"}
     assert "secret" not in str(result)
+
+
+def test_intraday_counterevidence_withholds_the_conflicting_exchange_capture(
+    market, tmp_path, monkeypatch
+):
+    from server.services.decision.daily_diagnostics import _coverage
+
+    monkeypatch.setattr("requests.get", lambda **kwargs: _sse_page(tmp_path))
+
+    def partial(request):
+        assert DAY in request["params"]["filter"]
+        return json.dumps(
+            {
+                "success": True,
+                "result": {
+                    "pages": 1,
+                    "count": 1,
+                    "data": [
+                        {
+                            "SECURITY_CODE": "600000",
+                            "SECUCODE": "600000.SH",
+                            "SUSPEND_START_TIME": DAY + " 10:30:00",
+                            "SUSPEND_END_TIME": DAY + " 11:00:00",
+                        }
+                    ],
+                },
+            }
+        ).encode()
+
+    monkeypatch.setattr("data.providers.eastmoney_suspension._download", partial)
+    result = market.service().run_due(now=master.NOW)
+    assert result["status"] == "failed"
+    details = _coverage(market.db, DAY)["session_status"]
+    assert details["unresolved_count"] == 1
+    assert details["eastmoney"] == {
+        "status": "conflict",
+        "listed_count": 1,
+        "overlap_count": 1,
+        "confirmed_count": 0,
+        "conflicts": ["600000"],
+    }
+    assert not stock_master_nontrading_instruments(
+        market.store.get_market_universe_snapshot(trade_date=DAY), session_date=DAY
+    )

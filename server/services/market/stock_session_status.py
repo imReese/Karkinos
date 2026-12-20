@@ -113,14 +113,19 @@ def _warn_if_due(db, day, now, details):
     denied = details.get("primary") == "access_denied"
     evening = now.date().isoformat() == day and now.time() >= time(21, 30)
     morning = now.date().isoformat() > day and time(8, 45) <= now.time() < time(9, 35)
-    if not (denied or (missing and (evening or morning))):
+    conflict = details.get("eastmoney", {}).get("status") == "conflict"
+    if not (denied or conflict or (missing and (evening or morning))):
         return
     try:
         db.upsert_automation_alert_sync(
             alert_key=f"stock_session_status:{day}",
             category="stock_session_status",
             severity="warning",
-            title="停复牌来源访问受限" if denied else "买入筛选所需的行情尚未完整",
+            title="停复牌来源记录冲突"
+            if conflict
+            else "停复牌来源访问受限"
+            if denied
+            else "买入筛选所需的行情尚未完整",
             detail=f"{day} · 请在每日运行诊断中核对交易状态与日线缺口。",
             source="market_universe_sync",
             payload={"trade_date": day, **details},
@@ -171,10 +176,11 @@ def refresh_session_status(
         supported = {s for s in targets if s.startswith(("6", "00", "30"))}
         if supported:
             contacted = True
-            extra, failures = source.capture_exchange_halts(
+            extra, failures, comparison = source.capture_exchange_halts(
                 objects, trade_date=day, symbols=supported
             )
             details["exchange_failures"] = failures
+            details["eastmoney"] = comparison
             if extra:
                 refs.extend(extra)
                 changed = True

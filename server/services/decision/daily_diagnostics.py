@@ -83,6 +83,33 @@ def _coverage(db, expected):
     failure = object_dict(data.get("error")).get("message")
     if not session and failure == "baostock_login_rejected":
         session = {"primary": "login_rejected"}
+    public_status = {
+        key: session[key]
+        for key in (
+            "primary",
+            "code",
+            "retry_at",
+            "cooling_down",
+            "unresolved_count",
+            "unresolved_symbols",
+            "exchange_failures",
+            "exchange_resolved_count",
+        )
+        if key in session
+    }
+    if comparison := object_dict(session.get("eastmoney")):
+        public_status["eastmoney"] = {
+            k: v
+            for k, v in comparison.items()
+            if k
+            in {
+                "status",
+                "listed_count",
+                "overlap_count",
+                "confirmed_count",
+                "conflicts",
+            }
+        }
     complete = (
         latest["status"] == "completed"
         and data.get("full_market_history_frozen") is True
@@ -103,20 +130,7 @@ def _coverage(db, expected):
         "uncovered": stats.get("full_market_uncovered_symbol_session_count"),
         "exchanges": stats.get("uncovered_symbol_sessions_by_exchange") or {},
         "halted": stats.get("verified_halt_session_count"),
-        "session_status": {
-            key: session[key]
-            for key in (
-                "primary",
-                "code",
-                "retry_at",
-                "cooling_down",
-                "unresolved_count",
-                "unresolved_symbols",
-                "exchange_failures",
-                "exchange_resolved_count",
-            )
-            if key in session
-        },
+        "session_status": public_status,
     }
 
 

@@ -333,10 +333,17 @@ def test_shenzhen_status_requires_a_closed_interval_for_the_requested_session(
         )
 
     monkeypatch.setattr("requests.get", get)
-    refs, failures = capture_exchange_halts(
+    import requests
+
+    def offline(_request):
+        raise requests.Timeout()
+
+    monkeypatch.setattr("data.providers.eastmoney_suspension._download", offline)
+    refs, failures, comparison = capture_exchange_halts(
         objects, trade_date=day.isoformat(), symbols=symbols, clock=lambda: NOW
     )
     assert failures == []
+    assert comparison["status"] == "unavailable"
     assert len(refs) == int(resumed)
     _, roster, _, _ = _capture(objects, roster_only=True)
     rows, _, _ = read_official_stock_master_captures(
