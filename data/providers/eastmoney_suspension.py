@@ -64,30 +64,71 @@ def _observations(body, day, symbols, captured_at):
     ):
         raise ValueError("eastmoney_status_page_incomplete")
     observations = {}
+    continuing = {}
+    seen = set()
     for row in rows:
         symbol = row["SECURITY_CODE"]
         if symbol not in symbols:
             continue
+        if symbol in seen:
+            raise ValueError("eastmoney_status_duplicate")
+        seen.add(symbol)
         identity = a_share_identity(symbol)
         exchange = {"SSE": "SH", "SZSE": "SZ"}.get((identity or {}).get("exchange", ""))
         if not exchange or row["SECUCODE"] != f"{symbol}.{exchange}":
             raise ValueError("eastmoney_status_identity_invalid")
         start = _instant(row["SUSPEND_START_TIME"])
-        end = _instant(row["SUSPEND_END_TIME"]) if row["SUSPEND_END_TIME"] else None
+        end = (
+            _instant(row["SUSPEND_END_TIME"])
+            if row["SUSPEND_END_TIME"] is not None
+            else None
+        )
         if end is not None and end <= start:
             raise ValueError("eastmoney_status_interval_invalid")
         # The dated endpoint can also list next-session announcements.
         if start >= close or (end and end <= opening):
             continue
-        if symbol in observations:
-            raise ValueError("eastmoney_status_duplicate")
         if start > opening or (end and end < close):
             observations[symbol] = "partial"
         elif end is None or end > captured_at:
             observations[symbol] = "open"
+            if (
+                row.get("SUSPEND_EXPIRE") == "连续停牌"
+                and start.date() < day
+                and start.time() == time(9, 30)
+                and row.get("SUSPEND_START_DATE") == f"{start.date()} 00:00:00"
+                and (end is None or end.date() > day)
+            ):
+                continuing[symbol] = start.date()
         else:
             observations[symbol] = "full"
-    return observations
+    return observations, continuing
+
+
+def read_suspensions(store, capture, day, symbols):
+    if (
+        capture.provider != "eastmoney"
+        or capture.operation != "stock_tfp_em"
+        or capture.adapter_version != "karkinos.eastmoney.suspension.v1"
+        or capture.payload_format != "http.response.body.v1"
+        or capture.record_count is not None
+        or json.loads(capture.request_json) != _request(day)
+    ):
+        raise ValueError("eastmoney_status_source_invalid")
+
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("eastmoney_status_duplicate_key")
+        return result
+
+    try:
+        body = json.loads(
+            read_provider_raw_payload(store, capture), object_pairs_hook=unique
+        )
+        return _observations(body, day, symbols, capture.started_at)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("eastmoney_status_invalid") from exc
 
 
 def compare_suspensions(store, *, day, symbols, exchange_status, clock):
@@ -111,10 +152,8 @@ def compare_suspensions(store, *, day, symbols, exchange_status, clock):
     )
     detail = {"capture_id": capture.capture_id}
     try:
-        observations = _observations(
-            json.loads(read_provider_raw_payload(store, capture)), day, symbols, started
-        )
-    except (KeyError, TypeError, ValueError, AttributeError):
+        observations, _ = read_suspensions(store, capture, day, symbols)
+    except ValueError:
         return {**detail, "status": "invalid"}
     shared = observations.keys() & exchange_status.keys()
     conflicts = sorted(

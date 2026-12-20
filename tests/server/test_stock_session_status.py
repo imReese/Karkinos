@@ -341,3 +341,66 @@ def test_intraday_counterevidence_withholds_the_conflicting_exchange_capture(
     assert not stock_master_nontrading_instruments(
         market.store.get_market_universe_snapshot(trade_date=DAY), session_date=DAY
     )
+
+
+def test_closing_checks_resolve_a_prior_continuation_after_primary_denial(
+    market, tmp_path, monkeypatch
+):
+    from data.providers import closing_status, eastmoney_suspension
+    from server.services.decision.daily_diagnostics import _coverage
+    from tests.data.providers.test_closing_status import START, _notice, _quote
+
+    initial = market.service().run_due(now=master.NOW)
+    assert (
+        json.loads(initial["payload_json"])[
+            "full_market_uncovered_symbol_session_count"
+        ]
+        == 1
+    )
+    obj, cap = sse._capture(
+        tmp_path,
+        rows=[
+            sse._row(
+                startStopDate=START.strftime("%Y%m%d"), endStopDate="", endStopReason=""
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        "requests.get",
+        lambda **kw: SimpleNamespace(
+            content=read_provider_raw_payload(obj, cap), raise_for_status=lambda: None
+        ),
+    )
+    monkeypatch.setattr(
+        eastmoney_suspension,
+        "_download",
+        lambda req: json.dumps(
+            {
+                "success": True,
+                "result": {"count": 1, "pages": 1, "data": [_notice("600000")]},
+            }
+        ).encode(),
+    )
+
+    def closing(request):
+        return _quote("sh600000", "sina" if "sinajs" in request["url"] else "tencent")
+
+    monkeypatch.setattr(closing_status, "_download", closing)
+    result = market.service().run_due(now=master.NOW + timedelta(hours=2))
+    payload = json.loads(result["payload_json"])
+    assert payload["full_market_uncovered_symbol_session_count"] == 0
+    status = _coverage(market.db, DAY)["session_status"]
+    assert status["cooling_down"] and market.calls.count("primary") == 1
+    assert status["primary"] == "access_denied" and status["unresolved_count"] == 0
+    assert status["eastmoney"]["closing_confirmed_count"] == 1
+    assert "capture_id" not in status["eastmoney"]
+    new = market.store.get_market_universe_snapshot(trade_date=DAY)
+    old = market.store.get_market_universe_snapshot(trade_date=DAY, as_of=master.NOW)
+    assert old["members"] == new["members"]
+    assert not stock_master_nontrading_instruments(old, session_date=DAY)
+    require_stock_master_capture_evidence(market.objects, new)
+    assert [
+        k.symbol for k in stock_master_nontrading_instruments(new, session_date=DAY)
+    ] == ["600000"]
+    assert not stock_master_nontrading_instruments(new, session_date=master.DAYS[0])
+    assert not market.db.get_action_tasks_sync()

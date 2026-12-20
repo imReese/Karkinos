@@ -924,10 +924,12 @@ class AKShareSource(OpenEndFundMixin, DataSource):
             store, trade_date=trade_date
         )
 
-    def capture_exchange_halts(self, store, *, trade_date, symbols):
+    def capture_exchange_halts(self, store, *, trade_date, symbols, allow_closing=True):
         from data.providers.exchange_status import capture_exchange_halts
 
-        return capture_exchange_halts(store, trade_date=trade_date, symbols=symbols)
+        return capture_exchange_halts(
+            store, trade_date=trade_date, symbols=symbols, allow_closing=allow_closing
+        )
 
     @staticmethod
     def _latest_completed_index_daily_row(

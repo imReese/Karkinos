@@ -2331,6 +2331,7 @@ test('daily diagnostics loads on demand and separates service status from blocke
                 status: 'checked',
                 overlap_count: 3,
                 confirmed_count: 0,
+                closing_confirmed_count: 0,
               },
             },
           },
@@ -2393,6 +2394,9 @@ test('daily diagnostics loads on demand and separates service status from blocke
   await user.click(within(panel).getByText('停复牌核验'));
   expect(
     within(panel).getByText(/两源均有记录 3 只，整日停牌一致 0 只/),
+  ).toBeVisible();
+  expect(
+    within(panel).getByText(/腾讯和新浪收盘记录共同确认连续停牌 0 只/),
   ).toBeVisible();
   expect(within(panel).getByText(/600001 · 600002 · 600003/)).toBeVisible();
   expect(within(panel).getByText(/2026-12-15 · 买入 2 · 卖出 1/)).toBeVisible();

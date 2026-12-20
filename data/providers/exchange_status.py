@@ -3,14 +3,20 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from datetime import date, datetime, timezone
 
 from core.types import InstrumentKey, InstrumentType
-from data.market.capture import capture_provider_payload, read_provider_raw_payload
+from data.market.capture import (
+    capture_provider_payload,
+    read_provider_capture,
+    read_provider_raw_payload,
+)
 from data.providers import sse_suspension as sse
 from data.providers import szse_memo_suspension as szse
 from data.providers.akshare_sdk import provider_network_env
-from data.providers.eastmoney_suspension import compare_suspensions
+from data.providers.closing_status import capture_closing_status, read_closing_status
+from data.providers.eastmoney_suspension import compare_suspensions, read_suspensions
 
 # One complete Shanghai page and at most five single-name Shenzhen notices.
 # An oversized gap remains visible; never expand a provider outage into a crawl.
@@ -37,25 +43,77 @@ def _read(store, capture, day, keys):
         )
     else:
         raise ValueError("stock_master_status_source_invalid")
-    return statuses.get(day, {})
+    observations = statuses.get(day, {})
+    # Keep the native replay's unknown marker intact. Only an unambiguous
+    # continuous notice starting before this session can use closing evidence.
+    candidates = {k.symbol for k, v in observations.items() if v == "unknown"}
+    starts = {}
+    if capture.provider == "sse_suspension":
+        counts = Counter(row["productCode"] for row in body["result"])
+        for row in body["result"]:
+            symbol = row["productCode"]
+            if (
+                symbol in candidates
+                and counts[symbol] == 1
+                and row["controlType"] == "TR"
+                and row["type"] == "LXTP"
+                and not row["stopTime"]
+                and not row["endStopDate"]
+                and not row["endStopReason"]
+            ):
+                starts[symbol] = datetime.strptime(
+                    row["startStopDate"], "%Y%m%d"
+                ).date()
+    elif symbol in candidates:
+        rows = json.loads(read_provider_raw_payload(store, capture))[0]["data"]
+        if len(rows) == 1:
+            row = rows[0]
+            if (
+                row["tpsj"] == "停牌"
+                and row["tpkssj"].endswith(" 开市")
+                and not row["fpkssj"]
+            ):
+                starts[symbol] = date.fromisoformat(row["tpkssj"].removesuffix(" 开市"))
+    return observations, {s: d for s, d in starts.items() if d < day}
 
 
-def merge_exchange_halts(store, captures, trade_date, metadata, activity):
+def _matching_notices(store, comparison, day, starts):
+    _, ongoing = read_suspensions(store, comparison, day, set(starts))
+    return {s for s, d in starts.items() if ongoing.get(s) == d}
+
+
+def merge_exchange_halts(store, captures, trade_date, metadata, activity, close_checks):
     """Only complete, uncontradicted session facts may exclude a stock."""
     if not trade_date:
         raise ValueError("stock_master_status_session_missing")
     day = date.fromisoformat(str(trade_date))
     keys = tuple(InstrumentKey(s, InstrumentType.STOCK) for s in sorted(metadata))
     observed = activity.setdefault(day, {})
-    seen = set()
+    pages = {}
+    starts = {}
     for capture in captures:
-        if capture.request_json in seen:
+        if capture.request_json in pages:
             raise ValueError("stock_master_status_observation_duplicate")
-        seen.add(capture.request_json)
-        observations = _read(store, capture, day, keys)
-        if "0" not in observations.values():
+        observations, open_notices = _read(store, capture, day, keys)
+        pages[capture.request_json] = (capture, observations)
+        starts.update(open_notices)
+    confirmed = set()
+    if close_checks:
+        comparisons = [c for c in close_checks if c.provider == "eastmoney"]
+        if len(comparisons) != 1:
+            raise ValueError("stock_master_comparison_required")
+        eligible = _matching_notices(store, comparisons[0], day, starts)
+        confirmed = read_closing_status(
+            store, [c for c in close_checks if c.provider != "eastmoney"], day, eligible
+        )
+    for capture, observations in pages.values():
+        if "0" not in observations.values() and not any(
+            k.symbol in confirmed for k in observations
+        ):
             raise ValueError("stock_master_no_full_day_halt")
         for key, status in observations.items():
+            if status == "unknown" and key.symbol in confirmed:
+                status = "0"
             previous = observed.get(key)
             if (
                 previous is not None
@@ -72,7 +130,9 @@ def merge_exchange_halts(store, captures, trade_date, metadata, activity):
                 )
 
 
-def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
+def capture_exchange_halts(
+    store, *, trade_date, symbols, clock=None, allow_closing=True
+):
     """Return only captures with positive evidence. Absence never establishes status."""
     import requests
 
@@ -102,6 +162,8 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
             )
         )
     proofs = {}
+    starts = {}
+    source_ids = {}
     markers = {}
     captures = []
     failures = set()
@@ -128,11 +190,13 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
             completed_at=now(),
         )
         try:
-            observations = _read(store, capture, day, keys)
+            observations, open_notices = _read(store, capture, day, keys)
         except ValueError:
             failures.add(provider)
             continue
         captures.append(capture.capture_id)
+        starts.update(open_notices)
+        source_ids.update({s: capture.capture_id for s in open_notices})
         markers.update({key.symbol: value for key, value in observations.items()})
         confirmed = {key.symbol for key, value in observations.items() if value == "0"}
         if confirmed:
@@ -146,4 +210,18 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
     # Admit only original, whole exchange captures. Never trim a conflicting
     # page or promote an open notice just because a second feed lists it.
     refs = [cid for cid, halted in proofs.items() if halted.isdisjoint(conflicts)]
+    if allow_closing and starts and comparison["status"] == "checked":
+        check = read_provider_capture(
+            store, store.resolve_ref(comparison["capture_id"])
+        )
+        eligible = _matching_notices(store, check, day, starts)
+        if eligible:
+            closing = capture_closing_status(store, day, eligible, now)
+            comparison["closing_confirmed_count"] = len(eligible) if closing else 0
+            if closing:
+                refs = sorted(
+                    set(refs).union(
+                        (source_ids[s] for s in eligible), closing, [check.capture_id]
+                    )
+                )
     return refs, sorted(failures), comparison

@@ -14,6 +14,8 @@ ENDPOINTS = (
     "baostock.query_history_k_data_plus",
     "bse_official.dayKline",
     "eastmoney.stock_zh_a_hist",
+    "sina.closing_status",
+    "tencent.closing_status",
     "eastmoney.stock_tfp_em",
     "eastmoney.fund_etf_hist_em",
     "eastmoney.index_zh_a_hist",
@@ -32,6 +34,8 @@ _DEFAULT_DAILY = {
 BSE_HISTORY_REQUESTS_PER_MINUTE = 20
 _ENDPOINT_DEFAULTS = {
     "tushare.daily": _DEFAULT_DAILY,
+    "sina.closing_status": {"minute": 1, "daily": 30},
+    "tencent.closing_status": {"minute": 1, "daily": 30},
     "eastmoney.stock_tfp_em": {"minute": 1, "daily": 30},
     "bse_official.dayKline": {
         "daily": 480,

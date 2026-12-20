@@ -623,9 +623,17 @@ def read_official_stock_master_captures(
     bse_pages = {}
     statuses = []
     exchange_statuses = []
+    close_checks = []
     for capture in captures:
         request = json.loads(capture.request_json)
         body = read_provider_raw_payload(store, capture)
+        if (capture.provider, capture.operation) in {
+            ("sina", "closing_status"),
+            ("tencent", "closing_status"),
+            ("eastmoney", "stock_tfp_em"),
+        }:
+            close_checks.append(capture)
+            continue
         if capture.operation == "suspension_status_probe" and capture.provider in {
             "sse_suspension",
             "szse_memo",
@@ -778,11 +786,16 @@ def read_official_stock_master_captures(
                     status_session_date=day,
                     status_capture_id=source_capture_id,
                 )
-    if exchange_statuses:
+    if exchange_statuses or close_checks:
         from data.providers.exchange_status import merge_exchange_halts
 
         merge_exchange_halts(
-            store, exchange_statuses, trade_date, metadata, verified_activity
+            store,
+            exchange_statuses,
+            trade_date,
+            metadata,
+            verified_activity,
+            close_checks,
         )
     if dated_activity is not None:
         dated_activity.update(verified_activity)

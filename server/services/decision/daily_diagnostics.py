@@ -107,6 +107,7 @@ def _coverage(db, expected):
                 "listed_count",
                 "overlap_count",
                 "confirmed_count",
+                "closing_confirmed_count",
                 "conflicts",
             }
         }

@@ -41,6 +41,7 @@ export type DailyDiagnostics = {
         status?: 'checked' | 'conflict' | 'invalid' | 'unavailable';
         overlap_count?: number;
         confirmed_count?: number;
+        closing_confirmed_count?: number;
         conflicts?: string[];
       };
       exchange_failures?: string[];
@@ -609,8 +610,13 @@ function marketDiagnostics(
                         ? '东方财富对照不可用'
                         : 'Eastmoney comparison unavailable'
                       : null,
+                session.eastmoney?.closing_confirmed_count != null
+                  ? zh
+                    ? `腾讯和新浪收盘记录共同确认连续停牌 ${session.eastmoney.closing_confirmed_count} 只`
+                    : `Tencent and Sina confirmed ${session.eastmoney.closing_confirmed_count} continuing suspensions at close`
+                  : null,
                 session.exchange_resolved_count
-                  ? (zh ? '交易所补证 ' : 'Exchange confirmations ') +
+                  ? (zh ? '本次补证合计 ' : 'Total resolved ') +
                     session.exchange_resolved_count
                   : null,
                 session.exchange_failures?.length

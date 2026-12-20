@@ -177,7 +177,12 @@ def refresh_session_status(
         if supported:
             contacted = True
             extra, failures, comparison = source.capture_exchange_halts(
-                objects, trade_date=day, symbols=supported
+                objects,
+                trade_date=day,
+                symbols=supported,
+                allow_closing=not any(
+                    c.operation == "closing_status" for c in captures
+                ),
             )
             details["exchange_failures"] = failures
             details["eastmoney"] = comparison
