@@ -885,11 +885,11 @@ def test_cross_day_prior_resolution_finds_previous_day_run_by_task_key(tmp_path)
 
 def test_exact_completed_run_requires_qualification(tmp_path):
     """An exact matching completed run ID in DB must still satisfy the qualification contract to be returned."""
-    from server.services.market.market_universe_automation import (
+    from server.ai_runtime.contracts import content_fingerprint
+    from server.services.market.market_universe_coverage import (
         MARKET_UNIVERSE_COVERAGE_POLICY_ID,
         automation_coverage_policy_dict,
         compute_market_coverage_evidence_fingerprint,
-        content_fingerprint,
     )
     from server.services.market.market_universe_truth import MarketUniversePolicy
 
@@ -1158,7 +1158,7 @@ def test_calendar_blocked_repeated_calls_preserve_record_without_rewriting(tmp_p
 
 def test_find_prior_run_handles_malformed_json_and_conflicting_task_key(tmp_path):
     """find_prior_market_universe_run skips malformed JSON and rejects conflicting explicit task_key."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         find_prior_market_universe_run,
     )
 
@@ -1241,7 +1241,7 @@ def test_find_prior_run_handles_malformed_json_and_conflicting_task_key(tmp_path
 
 def test_evidence_fingerprint_requires_snapshot_and_complete_date_receipts():
     """compute_market_coverage_evidence_fingerprint returns None on incomplete or empty coverage."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_coverage import (
         compute_market_coverage_evidence_fingerprint,
     )
 
@@ -1358,7 +1358,7 @@ def test_atomic_record_run_preserves_colliding_terminal_runs(tmp_path):
 
 def test_find_prior_run_pages_beyond_first_page_when_unrelated_runs_precede(tmp_path):
     """find_prior_market_universe_run pages beyond the 100-limit when matching row is deeper in history."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         find_prior_market_universe_run,
     )
 
@@ -1418,7 +1418,7 @@ def test_find_prior_run_ignores_falsy_task_key_and_does_not_admit_via_fallback(
     tmp_path,
 ):
     """find_prior_market_universe_run ignores falsy task keys and does not fall back to them."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         find_prior_market_universe_run,
     )
 
@@ -2031,7 +2031,7 @@ def test_validate_run_predecessor_ancestry_rejects_malformed_and_conflicting_ali
     tmp_path,
 ):
     """validate_run_predecessor_ancestry strictly enforces consistency across aliases, source_ref, and chain."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         validate_run_predecessor_ancestry,
     )
 
@@ -2218,7 +2218,7 @@ def test_find_prior_run_and_run_due_rejects_contradictory_historical_predecessor
     tmp_path,
 ):
     """find_prior_market_universe_run skips rows with contradictory ancestry."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         find_prior_market_universe_run,
     )
 
@@ -2311,7 +2311,7 @@ def test_ancestor_chain_traversal_supports_deep_acyclic_chains_beyond_ten_links(
     tmp_path,
 ):
     """validate_run_predecessor_ancestry traverses acyclic predecessor chains beyond ten links without artificial limits."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         find_prior_market_universe_run,
         validate_run_predecessor_ancestry,
     )
@@ -2596,7 +2596,7 @@ def test_listing_inside_history_window_produces_fingerprint_and_reuses_completed
     tmp_path,
 ):
     """When a stock lists midway through history window, complete coverage produces fingerprint and reuses completed."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_coverage import (
         compute_market_coverage_evidence_fingerprint,
     )
     from server.services.market.market_universe_truth import MarketUniversePolicy
@@ -2738,7 +2738,7 @@ def test_listing_inside_history_window_produces_fingerprint_and_reuses_completed
 
 def test_is_qualified_market_universe_coverage_run_strict_types():
     """is_qualified_market_universe_coverage_run strictly validates types and rejects malformed values."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_coverage import (
         MARKET_UNIVERSE_COVERAGE_POLICY_ID,
         is_qualified_market_universe_coverage_run,
     )
@@ -2967,7 +2967,7 @@ def test_historical_legacy_fixture_reuse_and_collision_consistency_preserves_lin
     tmp_path,
 ):
     """Historical keyless legacy runs qualify consistently across discovery, reuse, and collision handling."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         market_universe_legacy_candidate_ids,
     )
     from server.services.market.market_universe_truth import MarketUniversePolicy
@@ -3521,7 +3521,7 @@ def test_policy_fingerprint_changes_with_panel_size_and_rejects_cross_qualificat
 ):
     """Different panel_size configurations yield different policy fingerprints and reject cross-qualification."""
     from server.ai_runtime.contracts import content_fingerprint
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_coverage import (
         MARKET_UNIVERSE_COVERAGE_POLICY_ID,
         automation_coverage_policy_dict,
         is_qualified_market_universe_coverage_run,
@@ -3876,7 +3876,7 @@ def test_historical_coverage_under_omitted_panel_size_rejected_in_run_due_with_p
 ):
     """Real market evidence: a genuine historical completion (omitting panel_size from policy) is rejected by run_due under panel_size=40."""
     from server.contracts.content_identity import content_fingerprint
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_coverage import (
         MARKET_UNIVERSE_COVERAGE_POLICY_ID,
         compute_market_coverage_evidence_fingerprint,
     )
@@ -4042,7 +4042,7 @@ def test_pending_blocked_run_reuse_rejects_cross_scope_ancestors_at_multiple_dep
     tmp_path,
 ):
     """Pending blocked run reuse rejects candidate runs whose ancestry contains cross-scope ancestors at depth 1 or depth 2."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         validate_run_predecessor_ancestry,
     )
     from server.services.market.market_universe_truth import MarketUniversePolicy
@@ -4158,8 +4158,8 @@ def test_pending_blocked_run_reuse_rejects_cross_scope_ancestors_at_multiple_dep
 
 def test_pending_blocked_run_predicate_strictly_validates_task_key_identity():
     """Pending blocked run predicate strictly accepts keyless or scope-bound pending keys, rejecting arbitrary, malformed, or dated keys."""
-    from server.services.market.market_universe_automation import (
-        _is_matching_pending_blocked_run,
+    from server.services.market.market_universe_runs import (
+        is_matching_pending_blocked_run,
     )
 
     base_row = {
@@ -4176,7 +4176,7 @@ def test_pending_blocked_run_predicate_strictly_validates_task_key_identity():
 
     # 1. Keyless pending record passes
     assert (
-        _is_matching_pending_blocked_run(
+        is_matching_pending_blocked_run(
             base_row,
             run_date="2026-08-23",
             master_provider_name="fixture_master",
@@ -4195,7 +4195,7 @@ def test_pending_blocked_run_predicate_strictly_validates_task_key_identity():
             "payload": {**base_row["payload"], "task_key": valid_key},
         }
         assert (
-            _is_matching_pending_blocked_run(
+            is_matching_pending_blocked_run(
                 row,
                 run_date="2026-08-23",
                 master_provider_name="fixture_master",
@@ -4219,7 +4219,7 @@ def test_pending_blocked_run_predicate_strictly_validates_task_key_identity():
             "payload": {**base_row["payload"], "task_key": bad_key},
         }
         assert (
-            _is_matching_pending_blocked_run(
+            is_matching_pending_blocked_run(
                 row,
                 run_date="2026-08-23",
                 master_provider_name="fixture_master",
@@ -4233,7 +4233,7 @@ def test_ancestor_scope_validation_rejects_explicit_conflicts_and_foreign_run_ty
     tmp_path,
 ):
     """validate_run_predecessor_ancestry rejects explicit date/provider conflicts and foreign run types."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         find_prior_market_universe_run,
         validate_run_predecessor_ancestry,
     )
@@ -4314,7 +4314,7 @@ def test_ancestor_scope_validation_rejects_explicit_conflicts_and_foreign_run_ty
 
 def test_prior_discovery_ancestry_traversal_is_linear_and_scope_filtered(tmp_path):
     """find_prior_market_universe_run filters candidates by scope and caches ancestor validity to avoid quadratic lookups."""
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_runs import (
         find_prior_market_universe_run,
     )
 
@@ -4635,7 +4635,7 @@ def test_partial_receipt_with_verified_halts_skips_provider_and_has_no_blockers(
     )
     halts = svc._verified_session_halts(*args, as_of=completed)
     assert halts == {trade_date: (snap["snapshot_id"], frozenset({"600000"}))}
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_coverage import (
         compute_market_coverage_evidence_fingerprint,
     )
 
@@ -4899,7 +4899,7 @@ def test_tdx_provider_configured_truthfulness(monkeypatch):
 
 def test_is_qualified_market_universe_coverage_run_bounds_and_master_validation():
     from server.ai_runtime.contracts import content_fingerprint
-    from server.services.market.market_universe_automation import (
+    from server.services.market.market_universe_coverage import (
         MARKET_UNIVERSE_COVERAGE_POLICY_ID,
         is_qualified_market_universe_coverage_run,
     )

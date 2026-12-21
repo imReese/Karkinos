@@ -295,7 +295,10 @@ def test_history_measurement_does_not_mix_dates_or_disclose_provider_errors():
     )
     assert result["as_of"] == "latest" and result["measured_at"] == "measured"
     assert result["status"] == "blocked" and result["uncovered"] == 2
-    assert result["session_status"] == {"primary": "login_rejected"}
+    assert result["session_status"] == {
+        "primary": "login_rejected",
+        "verification": "unavailable",
+    }
     assert "secret" not in str(result)
 
 
@@ -480,4 +483,70 @@ def test_partial_recovery_rechecks_only_the_remaining_stock(
             trade_date=DAY, as_of=master.NOW + timedelta(hours=2)
         )
         == before
+    )
+
+
+def test_live_sync_finishes_after_its_last_observation(market, monkeypatch):
+    start = automation.get_shanghai_now(master.NOW)
+    end = start + timedelta(hours=1, seconds=10)
+    clock = iter([start, end])
+    convert = automation.get_shanghai_now
+    monkeypatch.setattr(
+        automation,
+        "get_shanghai_now",
+        lambda now=None: convert(now) if now else next(clock, end),
+    )
+    row = market.service().run_due()
+    assert row["started_at"] == start.isoformat()
+    assert row["finished_at"] == end.isoformat()
+
+
+@pytest.mark.parametrize(
+    "expected,status", [(DAY, "ready"), ("2026-09-21", "stale"), (None, "unavailable")]
+)
+def test_daily_verification_is_independent_of_provider_and_research_history(
+    expected, status
+):
+    from server.services.decision.daily_diagnostics import _coverage
+
+    def run(snapshot, stamp, resolved):
+        return {
+            "finished_at": stamp,
+            "status": "failed",
+            "payload_json": json.dumps(
+                {
+                    "trade_date": DAY,
+                    "market_universe_snapshot_id": snapshot,
+                    "security_master_provider": "akshare",
+                    "daily_bar_provider": "tushare",
+                    "full_market_uncovered_symbol_session_count": 120,
+                    "session_status": {
+                        "primary": "access_denied",
+                        "unresolved_count": 0,
+                        "exchange_resolved_count": resolved,
+                        "private_detail": "excluded",
+                    },
+                }
+            ),
+        }
+
+    rows = [
+        run("bound", "current", None),
+        run("unrelated", "wrong", 9),
+        run("bound", "recovered", 3),
+    ]
+    result = _coverage(
+        SimpleNamespace(list_automation_runs_sync=lambda **_: rows), expected
+    )
+    assert result["status"] == "blocked" and result["uncovered"] == 120
+    session = result["session_status"]
+    assert session["primary"] == "access_denied" and session["verification"] == status
+    assert session["last_recovery"] == {"resolved": 3, "as_of": "recovered"}
+    assert "private_detail" not in str(result)
+    rows.pop()
+    assert (
+        "last_recovery"
+        not in _coverage(
+            SimpleNamespace(list_automation_runs_sync=lambda **_: rows), expected
+        )["session_status"]
     )

@@ -32,7 +32,7 @@ from server.services.decision.daily_decision_morning_supplement import (
 )
 from server.services.decision.daily_decision_rehearsal import latest_rehearsal
 from server.services.decision.daily_decision_report import list_daily_decision_reports
-from server.services.market.market_universe_automation import (
+from server.services.market.market_universe_runs import (
     MARKET_UNIVERSE_AUTOMATION_RUN_TYPE,
 )
 
@@ -48,42 +48,13 @@ def _read(name: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         return {"status": "unavailable"}
 
 
-def _coverage(db, expected):
-    runs = db.list_automation_runs_sync(
-        run_type=MARKET_UNIVERSE_AUTOMATION_RUN_TYPE, limit=30
-    )
-    if not runs:
-        return {"status": "missing"}
-    latest = runs[0]
-    data = json.loads(latest["payload_json"])
-    # A failed status request carries no history counts. Only reuse measurements
-    # for the same date and source pair and keep their original timestamp.
-    stats = {}
-    measured_at = None
-    for row in runs:
-        try:
-            candidate = object_dict(json.loads(row["payload_json"]))
-        except (ValueError, TypeError):
-            continue
-        if (
-            all(
-                candidate.get(field) == data.get(field)
-                for field in (
-                    "trade_date",
-                    "security_master_provider",
-                    "daily_bar_provider",
-                )
-            )
-            and candidate.get("full_market_uncovered_symbol_session_count") is not None
-        ):
-            stats = candidate
-            measured_at = row.get("finished_at")
-            break
+def _session_status(data, expected, recovery):
+    """Project the closed session independently of the history and source states."""
     session = object_dict(data.get("session_status"))
     failure = object_dict(data.get("error")).get("message")
     if not session and failure == "baostock_login_rejected":
         session = {"primary": "login_rejected"}
-    public_status = {
+    public_status: dict[str, Any] = {
         key: session[key]
         for key in (
             "primary",
@@ -111,6 +82,72 @@ def _coverage(db, expected):
                 "conflicts",
             }
         }
+    if not session:
+        return {}
+    missing = session.get("unresolved_count")
+    if not expected or not data.get("trade_date") or data.get("error"):
+        verification = "unavailable"
+    elif data["trade_date"] != expected:
+        verification = "stale"
+    elif type(missing) is not int or missing < 0:
+        verification = "unavailable"
+    elif missing or object_dict(session.get("eastmoney")).get("status") == "conflict":
+        verification = "degraded"
+    else:
+        verification = "ready"
+    public_status["verification"] = verification
+    if recovery:
+        public_status["last_recovery"] = recovery
+    return public_status
+
+
+def _coverage(db, expected):
+    runs = db.list_automation_runs_sync(
+        run_type=MARKET_UNIVERSE_AUTOMATION_RUN_TYPE, limit=30
+    )
+    if not runs:
+        return {"status": "missing"}
+    latest = runs[0]
+    data = json.loads(latest["payload_json"])
+    stats: dict[str, Any] = {}
+    measured_at = None
+    recovery = None
+    # Do not present an older provider response as the latest attempt. A
+    # recovered snapshot can still explain a later, local-only verification.
+    snapshot = data.get("market_universe_snapshot_id")
+    for row in runs:
+        try:
+            candidate = object_dict(json.loads(row["payload_json"]))
+        except (ValueError, TypeError):
+            continue
+        if any(
+            candidate.get(field) != data.get(field)
+            for field in (
+                "trade_date",
+                "security_master_provider",
+                "daily_bar_provider",
+            )
+        ):
+            continue
+        if (
+            not stats
+            and candidate.get("full_market_uncovered_symbol_session_count") is not None
+        ):
+            stats = candidate
+            measured_at = row.get("finished_at")
+        if (
+            recovery is None
+            and snapshot
+            and candidate.get("market_universe_snapshot_id") == snapshot
+        ):
+            resolved = object_dict(candidate.get("session_status")).get(
+                "exchange_resolved_count"
+            )
+            if type(resolved) is int and resolved > 0:
+                recovery = {"resolved": resolved, "as_of": row.get("finished_at")}
+        if stats and (not snapshot or recovery):
+            break
+    public_status = _session_status(data, expected, recovery)
     complete = (
         latest["status"] == "completed"
         and data.get("full_market_history_frozen") is True

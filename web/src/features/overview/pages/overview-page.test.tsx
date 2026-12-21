@@ -2324,6 +2324,7 @@ test('daily diagnostics loads on demand and separates service status from blocke
             uncovered: 120,
             session_status: {
               primary: 'access_denied',
+              verification: 'degraded',
               code: '10001011',
               unresolved_count: 3,
               unresolved_symbols: ['600001', '600002', '600003'],
@@ -2388,9 +2389,8 @@ test('daily diagnostics loads on demand and separates service status from blocke
     within(panel).getAllByText('冻结行情后选集发生变化').length,
   ).toBeGreaterThan(0);
   expect(within(panel).getByText('剩余低峰时段不足')).toBeVisible();
-  expect(
-    within(panel).getByText(/BaoStock · 访问受限.*待核实 3 只/),
-  ).toBeVisible();
+  expect(within(panel).getByText('BaoStock · 访问受限')).toBeVisible();
+  expect(within(panel).getByText(/待核实 3 只/)).toBeVisible();
   await user.click(within(panel).getByText('停复牌核验'));
   expect(
     within(panel).getByText(/两源均有记录 3 只，整日停牌一致 0 只/),

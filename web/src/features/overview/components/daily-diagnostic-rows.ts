@@ -32,6 +32,8 @@ export type DailyDiagnostics = {
     measured_at?: string | null;
     session_status?: {
       primary?: string;
+      verification?: 'ready' | 'degraded' | 'stale' | 'unavailable';
+      last_recovery?: { resolved: number; as_of?: string | null };
       code?: string | null;
       retry_at?: string | null;
       unresolved_count?: number;
@@ -112,6 +114,7 @@ const statusCopy: Record<string, [string, string]> = {
   access_denied: ['访问受限', 'Access denied'],
   login_rejected: ['登录失败', 'Login rejected'],
   received: ['已获取', 'Received'],
+  unavailable: ['待核实', 'Unavailable'],
   awaiting_status: ['待发布', 'Awaiting publication'],
   no_signal: ['无信号', 'No signals'],
   filtered: ['已筛除', 'Filtered'],
@@ -523,12 +526,111 @@ export function diagnosticsRows(
   ];
 }
 
+function suspensionRows(
+  history: DailyDiagnostics['history'],
+  locale: Locale,
+): DiagnosticItem[] {
+  const session = history.session_status;
+  if (!session?.primary) return [];
+  const zh = locale === 'zh';
+  const primary =
+    session.primary === 'pending' ? 'awaiting_status' : session.primary;
+  const recovery = session.last_recovery;
+  const verification = session.verification ?? 'unavailable';
+  return [
+    {
+      title: zh ? '停复牌核验' : 'Suspension checks',
+      state: { status: verification, as_of: history.as_of },
+      summary: [
+        history.trade_date,
+        session.unresolved_count != null
+          ? zh
+            ? `待核实 ${session.unresolved_count} 只`
+            : `${session.unresolved_count} unverified`
+          : zh
+            ? '尚无缺口统计'
+            : 'Coverage not measured',
+        recovery
+          ? (zh ? '最近补证 ' : 'Last recovery · ') +
+            recovery.resolved +
+            (zh ? ' 只' : '')
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+      details: [
+        session.unresolved_symbols?.length
+          ? (zh ? '待核实样例 · ' : 'Examples · ') +
+            session.unresolved_symbols.join(' · ')
+          : null,
+        session.eastmoney?.status === 'conflict'
+          ? (zh
+              ? '东方财富与交易所记录冲突 · '
+              : 'Exchange / Eastmoney conflict · ') +
+            session.eastmoney.conflicts?.join(' · ')
+          : session.eastmoney?.status === 'checked'
+            ? zh
+              ? `两源均有记录 ${session.eastmoney.overlap_count} 只，整日停牌一致 ${session.eastmoney.confirmed_count} 只（交易所与东方财富）`
+              : `Exchange and Eastmoney · ${session.eastmoney.overlap_count} overlapping notices, ${session.eastmoney.confirmed_count} matching full-day halts`
+            : session.eastmoney?.status
+              ? zh
+                ? '东方财富对照不可用'
+                : 'Eastmoney comparison unavailable'
+              : null,
+        session.eastmoney?.closing_confirmed_count != null
+          ? zh
+            ? `腾讯和新浪收盘记录共同确认连续停牌 ${session.eastmoney.closing_confirmed_count} 只`
+            : `Tencent and Sina confirmed ${session.eastmoney.closing_confirmed_count} continuing suspensions at close`
+          : null,
+
+        recovery?.as_of
+          ? (zh ? '最近补证记录 · ' : 'Last recovery record · ') +
+            localTime(recovery.as_of)
+          : null,
+        session.exchange_failures?.length
+          ? zh
+            ? '交易所查询未完成'
+            : 'Exchange lookups incomplete'
+          : null,
+      ],
+      action:
+        verification === 'ready'
+          ? null
+          : zh
+            ? '查看买入筛选结果。未核实的缺口可能影响排名。'
+            : 'Check buy screening. Missing evidence can affect ranks.',
+    },
+    {
+      title: zh ? '停复牌主源' : 'Primary suspension feed',
+      state: {
+        status: primary === 'received' ? 'ready' : primary,
+        as_of: history.as_of,
+      },
+      summary: 'BaoStock · ' + status(primary, locale),
+      details: [
+        session.code
+          ? (zh ? '来源代码 ' : 'Provider code ') + session.code
+          : null,
+        session.retry_at
+          ? (zh ? '主源最早重试 · ' : 'Primary eligible after · ') +
+            localTime(session.retry_at)
+          : null,
+      ],
+      action:
+        verification === 'ready' && primary !== 'received'
+          ? zh
+            ? '本交易日的停复牌已核验，主源状态单独跟踪。'
+            : 'This session is verified. The primary feed is tracked separately.'
+          : null,
+    },
+  ];
+}
+
 function marketDiagnostics(
   { daily_bars: bars, history, budget }: DailyDiagnostics,
   locale: Locale,
 ): { title: string; rows: DiagnosticItem[] } {
   const zh = locale === 'zh';
-  const session = history.session_status;
   const quotas = Object.entries(budget.groups ?? {});
   const exhausted = quotas.filter(([, group]) => group.remaining === 0);
   const operations = Object.entries(budget.sdk?.endpoints ?? {});
@@ -556,90 +658,9 @@ function marketDiagnostics(
               ? '检查最新交易日的行情回执'
               : 'Review the last closed session’s receipt',
       },
-      ...(session?.primary
-        ? [
-            {
-              title: zh ? '停复牌核验' : 'Suspension checks',
-              state: {
-                status:
-                  session.unresolved_count === 0
-                    ? 'ready'
-                    : session.unresolved_count
-                      ? 'degraded'
-                      : session.primary === 'pending'
-                        ? 'awaiting_status'
-                        : session.primary,
-                as_of: history.as_of,
-              },
-              summary: [
-                'BaoStock · ' +
-                  status(
-                    session.primary === 'pending'
-                      ? 'awaiting_status'
-                      : session.primary,
-                    locale,
-                  ),
-                session.unresolved_count != null
-                  ? zh
-                    ? `待核实 ${session.unresolved_count} 只`
-                    : `${session.unresolved_count} unverified`
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(' · '),
-              details: [
-                history.trade_date,
-                session.code
-                  ? (zh ? '来源代码 ' : 'Provider code ') + session.code
-                  : null,
-                session.unresolved_symbols?.length
-                  ? (zh ? '待核实样例 · ' : 'Examples · ') +
-                    session.unresolved_symbols.join(' · ')
-                  : null,
-                session.eastmoney?.status === 'conflict'
-                  ? (zh
-                      ? '东方财富与交易所记录冲突 · '
-                      : 'Exchange / Eastmoney conflict · ') +
-                    session.eastmoney.conflicts?.join(' · ')
-                  : session.eastmoney?.status === 'checked'
-                    ? zh
-                      ? `两源均有记录 ${session.eastmoney.overlap_count} 只，整日停牌一致 ${session.eastmoney.confirmed_count} 只（交易所与东方财富）`
-                      : `Exchange and Eastmoney · ${session.eastmoney.overlap_count} overlapping notices, ${session.eastmoney.confirmed_count} matching full-day halts`
-                    : session.eastmoney?.status
-                      ? zh
-                        ? '东方财富对照不可用'
-                        : 'Eastmoney comparison unavailable'
-                      : null,
-                session.eastmoney?.closing_confirmed_count != null
-                  ? zh
-                    ? `腾讯和新浪收盘记录共同确认连续停牌 ${session.eastmoney.closing_confirmed_count} 只`
-                    : `Tencent and Sina confirmed ${session.eastmoney.closing_confirmed_count} continuing suspensions at close`
-                  : null,
-                session.exchange_resolved_count
-                  ? (zh ? '本次补证合计 ' : 'Total resolved ') +
-                    session.exchange_resolved_count
-                  : null,
-                session.exchange_failures?.length
-                  ? zh
-                    ? '交易所查询未完成'
-                    : 'Exchange lookups incomplete'
-                  : null,
-                session.retry_at
-                  ? (zh ? '主源最早重试 · ' : 'Primary eligible after · ') +
-                    localTime(session.retry_at)
-                  : null,
-              ],
-              action:
-                session.unresolved_count === 0
-                  ? null
-                  : zh
-                    ? '查看买入筛选结果。未核实的缺口可能影响排名。'
-                    : 'Check buy screening. Missing evidence can affect ranks.',
-            },
-          ]
-        : []),
+      ...suspensionRows(history, locale),
       {
-        title: zh ? '历史覆盖' : 'History coverage',
+        title: zh ? '全市场研究历史' : 'Full-market research history',
         state: history,
         summary:
           history.uncovered != null
@@ -664,8 +685,8 @@ function marketDiagnostics(
           history.status === 'ready'
             ? null
             : zh
-              ? '检查缺口所属交易所、停牌证据和数据源'
-              : 'Check exchange coverage, suspensions and data sources',
+              ? '按交易所核对历史缺口。今日筛选结果请查看“今日正式决策”。'
+              : 'Check historical gaps by exchange. See Daily decision for today’s screening result.',
       },
       {
         title: zh ? '数据源额度' : 'Provider budget',

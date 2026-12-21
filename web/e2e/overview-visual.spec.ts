@@ -228,7 +228,17 @@ test('opening daily diagnostics keeps the overview summary in place', async ({
           row_count: 5020,
           provider: 'fixture',
         },
-        history: { status: 'blocked', uncovered: 120 },
+        history: {
+          status: 'blocked',
+          trade_date: '2026-12-14',
+          uncovered: 120,
+          session_status: {
+            primary: 'access_denied',
+            verification: 'ready',
+            unresolved_count: 0,
+            last_recovery: { resolved: 3, as_of: '2026-12-14T17:51:42+08:00' },
+          },
+        },
         budget: {
           groups: { example: { used: 100, limit: 100, remaining: 0 } },
         },
@@ -255,6 +265,9 @@ test('opening daily diagnostics keeps the overview summary in place', async ({
     await trigger.click();
     await expect(drawer.getByText('冻结行情后选集发生变化')).toBeVisible();
     await expect(drawer.getByText(/12\/15.*09:35.*09:45/)).toBeVisible();
+    await expect(drawer.getByText(/待核实 0 只.*最近补证 3 只/)).toBeVisible();
+    await expect(drawer.getByText('BaoStock · 访问受限')).toBeVisible();
+    await expect(drawer.getByText('全市场研究历史')).toBeVisible();
     expect(await summary.boundingBox()).toEqual(before);
     const rect = (await drawer.boundingBox())!;
     expect(rect.width).toBeLessThanOrEqual(Math.min(560, viewport.width));
