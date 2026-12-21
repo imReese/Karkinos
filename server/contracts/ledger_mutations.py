@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
+from domain.portfolio_accounting import trade_cash_impact
 from server.contracts.content_identity import content_fingerprint
 from server.contracts.financial_values import FinancialValueInput
 
@@ -251,8 +252,8 @@ def validate_trade_settlement_economics(
         commission=_decimal("commission", command.commission),
     )
     total_fee = _decimal("fee_breakdown.total_fee", fee_breakdown["total_fee"])
-    expected_net = (
-        -(gross + total_fee) if entry_type == "trade_buy" else gross - total_fee
+    expected_net = trade_cash_impact(
+        "buy" if entry_type == "trade_buy" else "sell", gross, total_fee
     )
     actual_net = _decimal("net_cash_impact", command.net_cash_impact)
     if not _nearly_equal(actual_net, expected_net):
@@ -403,7 +404,7 @@ def _validate_trade_entry(entry: LedgerEntryDraft, *, commission: Decimal) -> No
             commission=commission,
         )
         total_fee = _decimal("fee_breakdown.total_fee", fee_breakdown["total_fee"])
-    expected_net = -(gross + total_fee) if direction == "buy" else gross - total_fee
+    expected_net = trade_cash_impact(direction, gross, total_fee)
     if not _nearly_equal(net_cash, expected_net):
         raise ValueError(
             "trade net_cash_impact must equal signed gross amount and total fees"

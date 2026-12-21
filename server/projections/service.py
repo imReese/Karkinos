@@ -13,6 +13,7 @@ from core.types import InstrumentType
 from domain.portfolio_accounting import (
     moving_average_cost_after_buy,
     realized_pnl_after_sell,
+    trade_cash_impact,
 )
 from domain.position_presence import (
     is_economically_zero_quantity,
@@ -530,7 +531,7 @@ def _apply_buy(
 ) -> None:
     if position.quantity == ZERO:
         position.closed_at = None
-    added_cost = quantity * price + commission
+    added_cost = -trade_cash_impact("buy", quantity * price, commission)
     projection.cash -= added_cost
     position.avg_cost = moving_average_cost_after_buy(
         current_quantity=position.quantity,
@@ -563,7 +564,7 @@ def _apply_sell(
             f"Sell quantity {quantity} exceeds position {position.quantity} for {position.symbol}"
         )
 
-    net_proceeds = quantity * price - commission
+    net_proceeds = trade_cash_impact("sell", quantity * price, commission)
     projection.cash += net_proceeds
     position.realized_pnl += realized_pnl_after_sell(
         average_cost=position.avg_cost,

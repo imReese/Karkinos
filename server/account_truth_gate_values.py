@@ -14,6 +14,7 @@ from account_truth.broker_evidence import (
     StoredBrokerEvidenceEvent,
 )
 from account_truth.reconciliation import KarkinosLedgerFact
+from domain.portfolio_accounting import trade_cash_impact
 from server.ledger.models import LedgerEntry
 
 _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
@@ -152,9 +153,9 @@ def ledger_net_cash_impact(
 
     total_cost = fee + tax + transfer_fee
     if entry.entry_type == "trade_buy":
-        return -(gross_amount + total_cost)
+        return trade_cash_impact("buy", gross_amount, total_cost)
     if entry.entry_type == "trade_sell":
-        return gross_amount - total_cost
+        return trade_cash_impact("sell", gross_amount, total_cost)
     if entry.entry_type in {"cash_withdraw", "cash_withdrawal", "withdraw", "fee"}:
         return -abs(decimal_or_zero(entry.amount))
     return decimal_or_zero(entry.amount)

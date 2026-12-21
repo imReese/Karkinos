@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Any, Protocol
 
+from domain.portfolio_accounting import trade_cash_impact
 from execution.manual_trade_fees import (
     MANUAL_FEE_INPUT_RULE_ID,
     MANUAL_FEE_INPUT_RULE_VERSION,
@@ -295,11 +296,7 @@ def _manual_trade_write(
         price=price,
         commission=float(commission),
         gross_amount=gross_amount,
-        net_cash_impact=(
-            -(gross_amount + total_fee)
-            if request.direction == "buy"
-            else gross_amount - total_fee
-        ),
+        net_cash_impact=trade_cash_impact(request.direction, gross_amount, total_fee),
         fee_breakdown_json=json.dumps(
             fee_breakdown,
             ensure_ascii=False,

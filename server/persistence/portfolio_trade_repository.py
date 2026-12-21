@@ -6,6 +6,7 @@ import sqlite3
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from domain.portfolio_accounting import trade_cash_impact
 from server.contracts.financial_values import (
     DEFAULT_CURRENCY_CODE,
     EXACT_DECIMAL_WRITE_PROVENANCE,
@@ -199,11 +200,7 @@ def validate_manual_trade_write(command: ManualTradeWrite) -> None:
     expected_gross = quantity * price
     if not _financially_equal(gross_amount, expected_gross):
         raise ValueError("gross amount drifted from quantity and price")
-    expected_cash = (
-        -(expected_gross + total_fee)
-        if command.direction == "buy"
-        else expected_gross - total_fee
-    )
+    expected_cash = trade_cash_impact(command.direction, expected_gross, total_fee)
     if not _financially_equal(net_cash_impact, expected_cash):
         raise ValueError("net cash impact drifted from trade economics")
 

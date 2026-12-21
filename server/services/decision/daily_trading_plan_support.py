@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
+from domain.portfolio_accounting import trade_cash_impact
+
 _BLOCKER_CATEGORY_ORDER = {
     "account_truth": 0,
     "market_data": 1,
@@ -20,7 +22,7 @@ def ticket_amounts(
 ) -> tuple[Decimal, Decimal]:
     """Use the quoted price and the fee owner's precision for both plan and review."""
     gross = quantity * price
-    return gross, (gross if side == "sell" else -gross) - fee
+    return gross, trade_cash_impact(side, gross, fee)
 
 
 def blocker_summary(blockers: list[dict[str, Any]]) -> list[dict[str, Any]]:

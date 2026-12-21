@@ -8,6 +8,8 @@ import json
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from domain.portfolio_accounting import trade_cash_impact
+
 MANUAL_EXECUTION_LEDGER_DRAFT_SCHEMA_VERSION = (
     "karkinos.manual_execution_ledger_draft.v1"
 )
@@ -112,11 +114,7 @@ def compute_execution_cash_impact(
 
     gross_amount = fill_price * quantity
     total_cost = fee + tax + transfer_fee
-    net_cash_impact = (
-        -(gross_amount + total_cost)
-        if normalized_side == "buy"
-        else gross_amount - total_cost
-    )
+    net_cash_impact = trade_cash_impact(normalized_side, gross_amount, total_cost)
     return gross_amount, total_cost, net_cash_impact
 
 

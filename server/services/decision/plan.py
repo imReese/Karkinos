@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import Decimal
+from math import isfinite
 from typing import Any
 
+from domain.portfolio_accounting import moving_average_cost_after_buy
 from execution.manual_trade_fees import (
     resolve_manual_trade_fee_breakdown,
 )
@@ -321,8 +323,10 @@ def _order_intent_preview(
         price=price,
         symbol=str(candidate.get("symbol") or ""),
     )
-    fee_breakdown = fee.fee_breakdown_json if fee is not None else {}
-    total_fee = float(fee.total_fee) if fee is not None else 0.0
+    if fee is None or not isfinite(fee.total_fee) or fee.total_fee < 0:
+        return None
+    fee_breakdown = fee.fee_breakdown_json
+    total_fee = float(fee.total_fee)
     gross, net = ticket_amounts(
         side, Decimal(str(quantity)), Decimal(str(price)), Decimal(str(total_fee))
     )
@@ -403,13 +407,12 @@ def _order_intent_preview(
             side=side,
             quantity=quantity,
             price=price,
+            total_fee=total_fee,
         ),
         "constraint_checks": constraint_checks,
         "fee_breakdown": fee_breakdown,
-        "fee_rule_id": getattr(fee, "fee_rule_id", None) if fee is not None else None,
-        "fee_rule_version": (
-            getattr(fee, "fee_rule_version", None) if fee is not None else None
-        ),
+        "fee_rule_id": fee.fee_rule_id,
+        "fee_rule_version": fee.fee_rule_version,
         "risk_gate_status": candidate.get("risk_gate_status"),
         "manual_confirmation_status": candidate.get("manual_confirmation_status"),
         "submission_status": submission_status,
@@ -464,6 +467,7 @@ def _position_effect(
     side: str,
     quantity: float,
     price: float,
+    total_fee: float,
 ) -> dict[str, Any]:
     current_quantity = _position_float(position, "quantity", "shares")
     current_avg_cost = _position_float(position, "avg_cost", "average_cost")
@@ -483,7 +487,15 @@ def _position_effect(
 
     quantity_after = current_quantity + quantity
     estimated_avg_cost = (
-        ((current_quantity * current_avg_cost) + (quantity * price)) / quantity_after
+        float(
+            moving_average_cost_after_buy(
+                current_quantity=Decimal(str(current_quantity)),
+                current_average_cost=Decimal(str(current_avg_cost)),
+                fill_quantity=Decimal(str(quantity)),
+                fill_price=Decimal(str(price)),
+                total_fee=Decimal(str(total_fee)),
+            )
+        )
         if quantity_after > 0
         else None
     )

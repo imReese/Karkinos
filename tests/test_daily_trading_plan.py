@@ -285,7 +285,7 @@ def test_trading_plan_turns_manual_ready_candidate_into_order_intent_preview() -
         "current_avg_cost": 8.0,
         "current_market_value": 2000.0,
         "estimated_quantity_after": 500.0,
-        "estimated_avg_cost_after": pytest.approx(9.2),
+        "estimated_avg_cost_after": pytest.approx((200 * 8 + 3000 + 5.03) / 500),
         "cost_basis_method": "weighted_average_preview",
     }
     assert intent["submission_status"] == "manual_confirmation_required"
@@ -723,3 +723,49 @@ def test_stock_ticket_amounts_reconcile_at_the_quoted_decimal_price(side):
     assert all(
         item["estimated_gross_amount"] == 971.0 for item in intent["constraint_checks"]
     )
+
+
+def test_trade_preview_and_filled_book_share_buy_cost_and_cash():
+    from datetime import datetime
+    from decimal import Decimal
+
+    from core.event_bus import EventBus
+    from core.events import FillEvent
+    from core.types import OrderSide, Symbol
+    from domain.portfolio import Portfolio
+
+    candidate = _candidate(allocation_quantity=300.0)
+    plan = _plan(candidate=candidate)
+    intent = plan["order_intents"][0]
+    assert intent["submission_status"] == "manual_confirmation_required"
+    book = Portfolio(EventBus(), initial_cash=Decimal(str(plan["available_cash"])))
+    symbol = Symbol(candidate["symbol"])
+    book.on_fill(
+        FillEvent(
+            timestamp=datetime.fromisoformat(intent["market_quote_timestamp"]),
+            symbol=symbol,
+            side=OrderSide.BUY,
+            fill_id="actual",
+            order_id="manual",
+            fill_price=Decimal(str(intent["estimated_price"])),
+            fill_quantity=Decimal(str(intent["estimated_quantity"])),
+            commission=Decimal(str(intent["estimated_total_fee"])),
+            fee_breakdown=intent["fee_breakdown"],
+            slippage=Decimal(0),
+        )
+    )
+    assert (
+        float(book.positions[symbol].avg_cost)
+        == intent["position_effect"]["estimated_avg_cost_after"]
+    )
+    assert book.cash == Decimal(str(intent["available_cash_after"]))
+
+
+def test_unquoted_stock_fee_never_creates_a_free_confirmation(monkeypatch):
+    monkeypatch.setattr(
+        "server.services.decision.plan.resolve_manual_trade_fee_breakdown",
+        lambda *a, **kw: None,
+    )
+    plan = _plan()
+    assert not plan["order_intents"] and not plan["manual_ready_count"]
+    assert plan["blocked_count"] == 1

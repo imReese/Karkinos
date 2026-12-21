@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from domain.portfolio_accounting import trade_cash_impact
 from server.models import (
     AccountOverview,
     ActivityItem,
@@ -192,14 +193,11 @@ def ledger_entry_structured_explainability_fields(entry: dict) -> dict:
         gross_amount = ledger_entry_notional(entry)
     total_fee = _ledger_entry_trade_total_fee(entry)
 
-    if entry_type == "trade_buy":
-        net_cash_impact = optional_float(entry.get("net_cash_impact"))
-        if net_cash_impact is None:
-            net_cash_impact = -(gross_amount + total_fee)
-    else:
-        net_cash_impact = optional_float(entry.get("net_cash_impact"))
-        if net_cash_impact is None:
-            net_cash_impact = gross_amount - total_fee
+    net_cash_impact = optional_float(entry.get("net_cash_impact"))
+    if net_cash_impact is None:
+        net_cash_impact = trade_cash_impact(
+            "buy" if entry_type == "trade_buy" else "sell", gross_amount, total_fee
+        )
 
     return {
         "quantity": quantity,

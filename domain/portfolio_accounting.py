@@ -8,7 +8,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import Decimal, DecimalException, Inexact, localcontext
-from typing import Any
+from typing import Any, TypeVar
+
+# Legacy command payloads keep their float precision for replay. Ledger and
+# simulation callers pass Decimals and never round through a float.
+_Amount = TypeVar("_Amount", Decimal, float)
 
 _ADDITIONAL_TRADE_FEE_KEYS = (
     ("subscription_fee",),
@@ -55,6 +59,15 @@ def _breakdown_decimal(breakdown: Mapping[str, Any], *keys: str) -> Decimal | No
     return None
 
 
+def trade_cash_impact(side: str, gross_amount: _Amount, total_fee: _Amount) -> _Amount:
+    """Signed book cash for one fill at the caller's recorded precision."""
+    if side == "buy":
+        return -(gross_amount + total_fee)
+    if side == "sell":
+        return gross_amount - total_fee
+    raise ValueError("trade_side_invalid")
+
+
 def moving_average_cost_after_buy(
     *,
     current_quantity: Decimal,
@@ -65,7 +78,7 @@ def moving_average_cost_after_buy(
 ) -> Decimal:
     """Return the fee-inclusive moving-average unit cost after a buy fill."""
     previous_cost = current_quantity * current_average_cost
-    added_cost = fill_quantity * fill_price + total_fee
+    added_cost = -trade_cash_impact("buy", fill_quantity * fill_price, total_fee)
     return (previous_cost + added_cost) / (current_quantity + fill_quantity)
 
 
@@ -77,7 +90,10 @@ def realized_pnl_after_sell(
     total_fee: Decimal,
 ) -> Decimal:
     """Return realized P/L for a sell fill after all recorded sell-side fees."""
-    return fill_quantity * fill_price - total_fee - average_cost * fill_quantity
+    return (
+        trade_cash_impact("sell", fill_quantity * fill_price, total_fee)
+        - average_cost * fill_quantity
+    )
 
 
 def share_distribution_quantity(

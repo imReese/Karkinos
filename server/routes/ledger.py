@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException
 
+from domain.portfolio_accounting import trade_cash_impact
 from execution.manual_trade_fees import (
     MANUAL_FEE_INPUT_RULE_ID,
     MANUAL_FEE_INPUT_RULE_VERSION,
@@ -42,12 +43,6 @@ from server.projections.ledger_correction_read import (
 
 def _manual_fee_breakdown(fee: float) -> dict[str, str]:
     return manual_fee_input_payload(fee)
-
-
-def _net_cash_impact(direction: str, gross_amount: float, fee: float) -> float:
-    if direction == "buy":
-        return -(gross_amount + fee)
-    return gross_amount - fee
 
 
 def _build_trade_entry(body: LedgerTradeCreate, *, config=None) -> LedgerEntry:
@@ -92,7 +87,7 @@ def _build_trade_entry(body: LedgerTradeCreate, *, config=None) -> LedgerEntry:
         amount=gross_amount,
         commission=commission,
         gross_amount=gross_amount,
-        net_cash_impact=_net_cash_impact(direction, gross_amount, total_fee),
+        net_cash_impact=trade_cash_impact(direction, gross_amount, total_fee),
         fee_breakdown=fee_breakdown,
         fee_rule_id=fee_rule_id,
         fee_rule_version=fee_rule_version,
@@ -206,8 +201,8 @@ def _validate_trade_settlement(
 
     gross = Decimal(str(gross_amount))
     total_fee = Decimal(fee_breakdown["total_fee"])
-    expected_net = (
-        -(gross + total_fee) if entry.entry_type == "trade_buy" else gross - total_fee
+    expected_net = trade_cash_impact(
+        "buy" if entry.entry_type == "trade_buy" else "sell", gross, total_fee
     )
     actual_net = Decimal(str(body.net_cash_impact))
     if abs(expected_net - actual_net) > Decimal("0.005"):

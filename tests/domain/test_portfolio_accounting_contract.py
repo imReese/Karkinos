@@ -147,6 +147,20 @@ def test_configured_total_fee_matches_live_rebuild_and_persisted_projection() ->
             )
         )
 
+        # Reconcile every session, including the partial sale, not just the terminal balance.
+        session = build_portfolio_projection(projection_entries)
+        assert session.cash == live_portfolio.cash
+        prior = session.positions["600519"]
+        for book in (
+            position,
+            live_portfolio.positions[Symbol("600519")],
+            risk_manager.positions[Symbol("600519")],
+        ):
+            assert book.quantity == prior.quantity
+            assert book.avg_cost == prior.avg_cost
+            assert book.commission_paid == prior.commission_paid
+            assert book.realized_pnl == prior.realized_pnl
+
     projection = build_portfolio_projection(
         projection_entries,
         initial_cash=0,

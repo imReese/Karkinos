@@ -11,7 +11,11 @@ from core.event_bus import EventBus
 from core.events import FillEvent, OrderIntentEvent, SignalEvent
 from core.types import ZERO, InstrumentType, OrderSide, Settlement, Symbol
 from domain.instrument import Instrument
-from domain.portfolio_accounting import share_distribution_quantity, total_trade_fee
+from domain.portfolio_accounting import (
+    share_distribution_quantity,
+    total_trade_fee,
+    trade_cash_impact,
+)
 from domain.position import Position
 
 logger = logging.getLogger(__name__)
@@ -192,11 +196,9 @@ class Portfolio:
             settlement=instrument.settlement if instrument else Settlement.T_PLUS_1,
         )
 
-        # 更新资金
-        if event.side == OrderSide.BUY:
-            self.cash -= event.fill_price * event.fill_quantity + total_fee
-        else:
-            self.cash += event.fill_price * event.fill_quantity - total_fee
+        self.cash += trade_cash_impact(
+            event.side.value, event.fill_price * event.fill_quantity, total_fee
+        )
 
     def initialize_settlement_date(self, session_date: date | datetime) -> None:
         """在首次交易/撮合前初始化结算日，不解冻现有持仓。"""

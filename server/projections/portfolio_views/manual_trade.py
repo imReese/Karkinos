@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from domain.portfolio_accounting import trade_cash_impact
 from execution.manual_trade_fees import (
     MANUAL_FEE_INPUT_RULE_ID,
     MANUAL_FEE_INPUT_RULE_VERSION,
@@ -20,9 +21,7 @@ def manual_trade_fee_breakdown(commission: float) -> dict[str, str]:
 def manual_trade_net_cash_impact(
     *, direction: str, gross_amount: float, total_fee: float
 ) -> float:
-    if direction == "buy":
-        return -(gross_amount + total_fee)
-    return gross_amount - total_fee
+    return trade_cash_impact(direction, gross_amount, total_fee)
 
 
 def manual_trade_preview_payload(config, body: TradeCreate) -> dict:

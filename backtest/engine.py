@@ -56,7 +56,7 @@ from domain.a_share_limits import (
 )
 from domain.instrument import Instrument
 from domain.portfolio import Portfolio
-from domain.portfolio_accounting import total_trade_fee
+from domain.portfolio_accounting import total_trade_fee, trade_cash_impact
 from domain.trading_rules import (
     A_SHARE_TRADING_RULES_POLICY_ID,
     TradingRule,
@@ -1340,9 +1340,7 @@ class BacktestEngine:
             ):
                 raise ValueError("backtest_fill_cost_invalid")
             notional = fill.fill_price * fill.fill_quantity
-            cash_debit = (
-                notional + fee if order.side is OrderSide.BUY else fee - notional
-            )
+            cash_debit = -trade_cash_impact(order.side.value, notional, fee)
             if cash_debit <= self.portfolio.cash:
                 position = self.portfolio.positions.get(order.symbol)
                 available = position.available_qty if position is not None else ZERO
