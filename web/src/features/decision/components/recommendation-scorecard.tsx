@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import { ExecutionBreakdown, type TicketResults } from './ticket-analysis';
 import { apiClient } from '../../../shared/api/client';
 import { isShadowStrategy } from '../../../shared/strategy-display';
 import {
@@ -19,6 +20,9 @@ type Sample = {
   buy_excess_count: number;
   buy_mean_net_pct: number | null;
   buy_net_count: number;
+  buy_net_win_rate?: number | null;
+  sell_mean_avoided_move_pct?: number | null;
+  sell_observed_count?: number;
   buy_payoff_ratio: number | null;
   worst_buy_drawdown_pct: number | null;
   buy_drawdown_count: number;
@@ -30,6 +34,9 @@ type Scorecard = {
   session_count: number;
   sessions: Record<string, number>;
   ticket_count: number;
+  ticket_results?: TicketResults;
+  buy_screening_counts?: Record<string, number>;
+  blocked_buy_counts?: Record<string, number>;
   execution_counts: Record<string, number>;
   strategies: {
     strategy_id: string;
@@ -106,6 +113,23 @@ export function RecommendationScorecard({ locale }: { locale: Locale }) {
                 <>· {executionSummary(data.execution_counts, locale)}</>
               )}
             </p>
+            {data.buy_screening_counts && (
+              <p>
+                {zh ? '买入筛选不完整' : 'Incomplete buy screens'}{' '}
+                {(data.buy_screening_counts.incomplete ?? 0) +
+                  (data.buy_screening_counts.partial ?? 0)}{' '}
+                {zh ? '日' : 'days'} ·{' '}
+                {zh ? '板块权限未确认' : 'Unverified board permissions'}{' '}
+                {data.blocked_buy_counts?.board_permission_unknown ?? 0}{' '}
+                {zh ? '条' : 'signals'}
+              </p>
+            )}
+            {data.ticket_results && data.ticket_count > 0 && (
+              <ExecutionBreakdown
+                results={data.ticket_results}
+                locale={locale}
+              />
+            )}
             {data.strategies.length === 0 && (
               <p className="app-muted">
                 {zh
@@ -176,6 +200,24 @@ export function RecommendationScorecard({ locale }: { locale: Locale }) {
                           measured(v.buy_mean_net_pct, v.buy_net_count),
                       ],
                       [
+                        zh ? '假设买入净胜率' : 'Modeled buy win rate',
+                        (v: Sample) =>
+                          measured(
+                            v.buy_net_win_rate == null
+                              ? null
+                              : v.buy_net_win_rate * 100,
+                            v.buy_net_count,
+                          ),
+                      ],
+                      [
+                        zh ? '卖出后平均避跌' : 'Mean decline after sell',
+                        (v: Sample) =>
+                          measured(
+                            v.sell_mean_avoided_move_pct ?? null,
+                            v.sell_observed_count ?? 0,
+                          ),
+                      ],
+                      [
                         zh ? '假设买入盈亏比' : 'Modeled buy payoff ratio',
                         (v: Sample) => v.buy_payoff_ratio?.toFixed(2) ?? '—',
                       ],
@@ -196,8 +238,8 @@ export function RecommendationScorecard({ locale }: { locale: Locale }) {
             ))}
             <p className="app-muted">
               {zh
-                ? '括号内为样本数。方向、同源市场超额与单票收盘回撤从次日开盘算起。假设买入从冻结报价起算，按当前费率和滑点估算双边成本。区间可能重叠，不能当作账户收益。'
-                : 'Counts in parentheses. Direction, matched-market excess and per-ticket close drawdown start at the next open. Modeled buys use frozen quotes and current round-trip costs. Overlapping windows do not measure account returns.'}
+                ? '括号内为样本数。方向、同源市场超额与单票收盘回撤从次日开盘算起。卖出后下跌记为正。假设买入从冻结报价起算，按当前费率和滑点估算双边成本。区间可能重叠，不能当作账户收益。'
+                : 'Counts in parentheses. Direction, matched-market excess and per-ticket close drawdown start at the next open. A decline after a sell is positive. Modeled buys use frozen quotes and current round-trip costs. Overlapping windows do not measure account returns.'}
             </p>
             <div className="border-t border-[var(--app-divider)] pt-2">
               <p className="font-semibold">

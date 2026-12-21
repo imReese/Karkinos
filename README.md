@@ -267,15 +267,30 @@ hour saves one review when all ticket closing marks can be verified that day.
 The hypothetical difference at the original limits includes estimated ticket
 fees. Daily details show current fill links. Missing links leave execution unknown.
 
+Expand a formal ticket to see the first quote visible after publication, the
+last fresh observation known five minutes later, and the first price within
+the original limit. The quote feed must match the verified decision freeze
+or the later verified poll used to set the ticket price. Source time, successful
+fetch completion and local insertion must all precede each cutoff. Morning
+samples stop at 11:30 Shanghai time. Intervals between qualifying observations
+do not prove continuous availability, an order or a fill. The daily phone
+receipt reports only a recorded send attempt and never asserts delivery.
+
 **Strategy scorecard** covers the last 40 verified sessions. It separates
 observed tickets from pending and unavailable outcomes. The modeled buy payoff
 ratio divides the mean gain by the absolute mean loss. Overlapping ticket
-windows cannot be compounded into portfolio returns.
+windows cannot be compounded into portfolio returns. Only paired quotes enter
+timing rates. Linked fill price improvement uses actual filled quantities and
+excludes fees. The separate modeled limit-to-close difference uses planned
+quantities and estimated fees.
 
 **Compare rankings** compares liquidity with 20-session risk-adjusted momentum
 under identical book constraints. This measures hypothetical new entries against
-available cash, excluding dividends and actual fill constraints. Historical
-backtests keep their recorded clocks. Independent final admission requires a
+available cash, excluding dividends and actual fill constraints. With a complete matched pool, the cash comparison adds CNY 1,000 or 3,000 to
+both cash and equity and repeats the liquidity allocation with unchanged board,
+lot and holding constraints. It never releases expected sale proceeds or changes
+the account. Pairwise correlations use 20 daily returns of the selected entries.
+Historical backtests keep their recorded clocks. Independent final admission requires a
 positive net return in addition to the existing benchmark and risk checks.
 
 ## Development

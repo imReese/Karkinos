@@ -9,14 +9,16 @@ import { apiClient } from '../../../shared/api/client';
 import { RecommendationScorecard } from './recommendation-scorecard';
 import { BuyScreeningNotice, type BuyScreening } from './buy-screening';
 import { notificationReceiptLabel } from './ticket-review';
-import type { AccountReview, TicketMark } from '../ticket-review-contract';
+import {
+  DailyCandidateList,
+  type DailyReportCandidate,
+} from './daily-candidate-list';
 import { formatPublicCode } from '../../../shared/public-labels';
 import { formatInstrumentDisplayLabel } from '../../../shared/instrument-display';
 import { StatusBadge } from '../../../shared/ui/workbench';
 
 import {
   CandidateOutcomeView,
-  TicketComparison,
   RankingComparison,
   CloseReview,
   type CloseSnapshot,
@@ -28,22 +30,6 @@ import {
 
 const PAGE_SIZE = 20;
 const BLOCKED_PAGE_SIZE = 25;
-export type DailyReportCandidate = {
-  last_observation?: TicketMark | null;
-  account_review?: AccountReview | null;
-  kind: 'formal_signal';
-  decision_date: string;
-  frozen_market_date: string | null;
-  symbol: string;
-  direction: string;
-  scan_run_id: string;
-  signal_id: number;
-  action_id: number;
-  source_ref: string;
-  frozen_price: number | null;
-  report_authoritative: boolean;
-};
-
 export type DailyReportBlockedSignal = {
   kind: 'account_blocked_signal';
   decision_date: string;
@@ -75,6 +61,7 @@ export type DailyReportResearchOperation = {
 };
 
 export type DailyDecisionReport = {
+  intraday_delivery?: string;
   buy_screening?: BuyScreening | null;
   tracking_active?: boolean;
   close_review?: CloseSnapshot;
@@ -558,6 +545,26 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                         </details>
                       </div>
                       <DecisionRunEvidence report={visible} locale={locale} />
+                      {visible.intraday_delivery && (
+                        <p className="app-muted">
+                          {locale === 'zh'
+                            ? '盘中手机提醒'
+                            : 'Intraday phone alert'}{' '}
+                          ·{' '}
+                          {visible.intraday_delivery === 'no_attempt'
+                            ? locale === 'zh'
+                              ? '未记录外发尝试'
+                              : 'No send attempt recorded'
+                            : visible.intraday_delivery === 'expired'
+                              ? locale === 'zh'
+                                ? '已过期，未发送'
+                                : 'Expired before sending'
+                              : notificationReceiptLabel(
+                                  visible.intraday_delivery,
+                                  locale,
+                                )}
+                        </p>
+                      )}
                       <CloseReview
                         snapshot={visible.close_review}
                         difference={
@@ -565,65 +572,12 @@ export function DailyDecisionReportPanel({ locale }: { locale: 'zh' | 'en' }) {
                         }
                         locale={locale}
                       />
-                      {visible.candidates.length === 0 ? (
-                        <p>{labels.noCandidate}</p>
-                      ) : (
-                        <div className="grid min-w-0 gap-3 lg:grid-cols-2">
-                          {visible.candidates.map((candidate) => (
-                            <div
-                              key={candidate.source_ref}
-                              className="min-w-0 border-t border-[var(--app-divider)] pt-2"
-                            >
-                              <span className="font-semibold text-[var(--app-text)]">
-                                {formatInstrumentDisplayLabel(candidate)} ·{' '}
-                                {locale === 'zh' &&
-                                candidate.direction === 'buy'
-                                  ? '买入'
-                                  : locale === 'zh' &&
-                                      candidate.direction === 'sell'
-                                    ? '卖出'
-                                    : candidate.direction}
-                              </span>{' '}
-                              ·{' '}
-                              {candidate.report_authoritative
-                                ? labels.formal
-                                : labels.orphan}
-                              {candidate.report_authoritative &&
-                              candidate.account_review ? (
-                                <TicketComparison
-                                  referenceDate={candidate.frozen_market_date}
-                                  referenceClose={candidate.frozen_price}
-                                  review={candidate.account_review}
-                                  observation={candidate.last_observation}
-                                  difference={
-                                    outcomes.get(candidate.source_ref)
-                                      ?.limit_close_difference
-                                  }
-                                  locale={locale}
-                                />
-                              ) : typeof candidate.frozen_price === 'number' ? (
-                                <div>
-                                  {labels.frozen} (
-                                  {candidate.frozen_market_date ?? '--'}):{' '}
-                                  {candidate.frozen_price.toFixed(2)}
-                                </div>
-                              ) : null}
-                              <details className="break-all">
-                                <summary className="cursor-pointer">
-                                  {labels.source}
-                                </summary>
-                                <span className="font-mono">
-                                  {candidate.source_ref}
-                                </span>
-                              </details>
-                              <CandidateOutcomeView
-                                outcome={outcomes.get(candidate.source_ref)}
-                                locale={locale}
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      <DailyCandidateList
+                        candidates={visible.candidates}
+                        labels={labels}
+                        outcomes={outcomes}
+                        locale={locale}
+                      />
                       {visible.research_previews.flatMap((research) =>
                         research.operations.map((operation) => (
                           <div key={operation.source_ref}>

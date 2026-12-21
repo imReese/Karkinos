@@ -64,3 +64,33 @@ export type TicketReview = {
     actual: AccountReview['actual'];
   }>;
 };
+
+export type VisibleQuote = {
+  price: string;
+  timestamp: string;
+  visible_at: string;
+  within_limit: boolean;
+  delay_seconds: number;
+};
+
+export type TicketTiming = {
+  status: 'pending' | 'paired' | 'incomplete' | 'unavailable';
+  reference_kind?: 'scheduler_poll' | 'decision_freeze';
+  published_at?: string;
+  checkpoint_at?: string;
+  first?: VisibleQuote | null;
+  five_minutes?: VisibleQuote | null;
+  first_within?: VisibleQuote | null;
+  return_after_five?: VisibleQuote | null;
+  samples?: number;
+  within_samples?: number;
+  bracketed_seconds?: number;
+};
+
+export type PriceAttribution = {
+  fill_vs_limit?: string;
+  fill_improvement_bps?: number;
+  modeled_gross?: string;
+  modeled_fee?: string;
+  modeled_net?: string;
+};

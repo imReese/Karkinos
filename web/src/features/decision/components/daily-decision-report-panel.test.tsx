@@ -288,6 +288,7 @@ test('shows observed denominator beside all formal candidates and explains legac
     ...missing,
     report_date: '2026-09-22',
     status: 'formal_candidate',
+    intraday_delivery: 'no_attempt',
     close_review: {
       as_of: '2026-09-22T16:12:00+08:00',
       limit_close_difference: '12.13',
@@ -304,6 +305,36 @@ test('shows observed denominator beside all formal candidates and explains legac
           change_from_limit_pct: 1,
           provider: 'fixture',
         },
+        timing: {
+          status: 'paired',
+          reference_kind: 'decision_freeze',
+          published_at: '2026-09-22T09:37:00+08:00',
+          first: {
+            price: '22.10',
+            timestamp: '2026-09-22T09:37:20+08:00',
+            visible_at: '2026-09-22T09:37:22+08:00',
+            within_limit: false,
+            delay_seconds: 22,
+          },
+          five_minutes: {
+            price: '22.02',
+            timestamp: '2026-09-22T09:41:15+08:00',
+            visible_at: '2026-09-22T09:41:17+08:00',
+            within_limit: false,
+            delay_seconds: 257,
+          },
+          first_within: {
+            price: '22.00',
+            timestamp: '2026-09-22T09:43:21+08:00',
+            visible_at: '2026-09-22T09:43:23+08:00',
+            within_limit: true,
+            delay_seconds: 383,
+          },
+          within_samples: 1,
+          samples: 3,
+          bracketed_seconds: 0,
+        },
+        attribution: { fill_vs_limit: '30.00', fill_improvement_bps: 45.45 },
         account_review: {
           plan: {
             quantity: 400,
@@ -431,6 +462,13 @@ test('shows observed denominator beside all formal candidates and explains legac
   expect(await screen.findByText(/正式候选 2 · 已评估 1/)).toBeTruthy();
   expect(screen.getByText(/早盘限价 09:36:27 · 400 股 .*22\.00/)).toBeVisible();
   expect(screen.getByText(/部分成交 300 股 · 均价 .*21\.90/)).toBeVisible();
+  expect(screen.getByText(/盘中手机提醒 · 未记录外发尝试/)).toBeVisible();
+  expect(screen.getByText(/关联成交较限价的价差贡献/)).toHaveTextContent(
+    /30.00/,
+  );
+  fireEvent.click(screen.getByText(/早盘时机 · 首次限价内 09:43:23/));
+  expect(screen.getByText(/首次等待 383 秒/)).toBeVisible();
+  expect(screen.getByText('09:41:17')).toBeVisible();
   expect(screen.getByText(/记录佣金 .*5\.00/)).toBeVisible();
   expect(
     screen.getByText(/发布后观察价 .*10:05.*较原限价 \+1\.00%/),
@@ -473,6 +511,40 @@ test('scorecard separates missing evidence from losses and shows paired ranking 
       missing_run: 30,
     },
     ticket_count: 2,
+    ticket_results: {
+      buy: {
+        tickets: 1,
+        paired: 1,
+        pending: 0,
+        unavailable: 0,
+        first_within: 0,
+        five_within: 1,
+        returned_after_five: 0,
+        freeze_pairs: 1,
+        linked_count: 1,
+        fill_vs_limit: '7.80',
+        modeled_count: 1,
+        modeled_net: '17.80',
+        modeled_gross: '23.00',
+        modeled_fee: '5.20',
+      },
+      sell: {
+        tickets: 1,
+        paired: 0,
+        pending: 0,
+        unavailable: 1,
+        first_within: 0,
+        five_within: 0,
+        returned_after_five: 0,
+        freeze_pairs: 0,
+        linked_count: 0,
+        fill_vs_limit: null,
+        modeled_count: 0,
+        modeled_net: null,
+        modeled_gross: null,
+        modeled_fee: null,
+      },
+    },
     execution_counts: { no_linked_record: 1, partial: 1 },
     strategies: [
       {
@@ -523,6 +595,9 @@ test('scorecard separates missing evidence from losses and shows paired ranking 
       /正式候选日 1 · 无信号 2 · 阻断 4 · 失败 3 · 无记录 30/,
     ),
   ).toBeVisible();
+  expect(screen.getByText('执行时机与价差归因')).toBeVisible();
+  expect(screen.getByText(/首次限价内 0 \/ 1 · 第五分钟 1 \/ 1/)).toBeVisible();
+  expect(screen.getByText(/成交价差贡献 — \(0\)/)).toBeVisible();
   expect(screen.getByText(/暂无关联记录 1 · 部分成交 1/)).toBeVisible();
   expect(screen.getByText('1 / 2 · 50.0%')).toBeVisible();
   expect(screen.getByText('-0.38% (1)')).toBeVisible();

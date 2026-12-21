@@ -4,7 +4,13 @@ import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../../../shared/api/client';
 import { formatCurrency, formatTimestamp } from '../../../shared/format';
 import { quoteTime } from './ticket-review';
-import type { AccountReview, TicketMark } from '../ticket-review-contract';
+import { TicketAnalysis } from './ticket-analysis';
+import type {
+  AccountReview,
+  TicketMark,
+  TicketTiming,
+  PriceAttribution,
+} from '../ticket-review-contract';
 import { formatPublicCode } from '../../../shared/public-labels';
 
 export const OUTCOME_HORIZONS = ['T+1', 'T+5', 'T+20'] as const;
@@ -132,6 +138,8 @@ export function CloseReview({
 }
 
 export function TicketComparison({
+  timing,
+  attribution,
   referenceClose,
   referenceDate,
   observation,
@@ -143,6 +151,8 @@ export function TicketComparison({
   referenceClose?: number | null;
   referenceDate?: string | null;
   review: AccountReview;
+  timing?: TicketTiming;
+  attribution?: PriceAttribution;
   difference?: string | null;
   locale: 'zh' | 'en';
 }) {
@@ -240,6 +250,11 @@ export function TicketComparison({
           </span>
         )}
       </div>
+      <TicketAnalysis
+        timing={timing}
+        attribution={attribution}
+        locale={locale}
+      />
     </div>
   );
 }
@@ -323,12 +338,28 @@ type RankingPeriod = {
   status: 'observed' | 'pending' | 'unavailable';
   net_pct?: number;
 };
+type RankedEntry = { symbol: string; shares: number };
+function entryNames(entries: RankedEntry[]) {
+  return (
+    entries.map((row) => row.symbol + ' × ' + row.shares).join(' · ') || '—'
+  );
+}
+
 type RankingResult = {
+  entries?: RankedEntry[];
+  max_entry_correlation?: number | null;
   entry_count: number;
   'T+5': RankingPeriod;
   'T+20': RankingPeriod;
 };
 export type RankingReview = {
+  available_cash?: string;
+  total_slots?: number;
+  held_slots?: number;
+  reserve_ratio?: string;
+  board_excluded_count?: number;
+  targets?: Record<string, string | null>;
+  funding_scenarios?: Array<{ extra_cash: number; entries: RankedEntry[] }>;
   market_date: string;
   comparable: number;
   permitted: number;
@@ -429,6 +460,80 @@ export function RankingComparison({
                 )}
               </tbody>
             </table>
+            {data.targets && (
+              <p className="app-muted">
+                {zh ? '主要观察日' : 'Primary checkpoint'} · T+5{' '}
+                {data.targets['T+5'] ??
+                  (zh ? '日历待核验' : 'Calendar pending')}{' '}
+                · T+20{' '}
+                {data.targets['T+20'] ??
+                  (zh ? '日历待核验' : 'Calendar pending')}
+              </p>
+            )}
+            {data.liquidity.entries && (
+              <details className="py-1 [overflow-wrap:anywhere]">
+                <summary className="cursor-pointer py-1.5 font-medium">
+                  {zh ? '入选明细与资金情景' : 'Selections and cash scenarios'}
+                </summary>
+                <p className="app-muted">
+                  {zh
+                    ? '仅研究 · 原有持仓占用席位，未成交卖单不释放现金。'
+                    : 'Research only. Held positions occupy slots. Pending exits release no cash.'}
+                </p>
+                <p>
+                  {zh ? '占用席位' : 'Slots used'} {data.held_slots} /{' '}
+                  {data.total_slots} · {zh ? '预留后现金' : 'After reserve'}{' '}
+                  {formatCurrency(Number(data.available_cash))} ·{' '}
+                  {zh ? '板块限制' : 'Board restrictions'}{' '}
+                  {data.board_excluded_count}
+                </p>
+                {(['liquidity', 'risk_adjusted_momentum'] as const).map(
+                  (key) => (
+                    <div className="my-2" key={key}>
+                      <b>
+                        {key === 'liquidity'
+                          ? zh
+                            ? '流动性'
+                            : 'Liquidity'
+                          : zh
+                            ? '风险调整动量'
+                            : 'Risk-adjusted momentum'}
+                      </b>
+                      <p>{entryNames(data[key].entries ?? [])}</p>
+                      <p className="app-muted">
+                        {zh
+                          ? '新仓间最高相关系数（20 日）'
+                          : 'Highest pair correlation (20 sessions)'}{' '}
+                        {data[key].max_entry_correlation?.toFixed(2) ?? '—'}
+                      </p>
+                    </div>
+                  ),
+                )}
+                {data.funding_scenarios?.length ? (
+                  <>
+                    <p className="font-semibold">
+                      {zh
+                        ? '假设追加现金 · 原流动性排序'
+                        : 'Extra cash · original liquidity priority'}
+                    </p>
+                    {data.funding_scenarios.map((row) => (
+                      <p
+                        className="flex flex-wrap justify-between gap-x-3 py-1"
+                        key={row.extra_cash}
+                      >
+                        <span>+{formatCurrency(row.extra_cash)}</span>
+                        <span>{entryNames(row.entries)}</span>
+                      </p>
+                    ))}
+                    <p className="app-muted">
+                      {zh
+                        ? '仅在原可比股票池内按冻结收盘价重新分配整手，未纳入新增标的或实际成交。不会改变账户或正式票据。'
+                        : 'Reallocates whole lots at frozen closes within the same comparable pool. No additional names, actual fills or account changes.'}
+                    </p>
+                  </>
+                ) : null}
+              </details>
+            )}
             <details>
               <summary className="cursor-pointer">
                 {zh ? '查看收益计算口径' : 'How returns are calculated'}
