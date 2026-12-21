@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, TypedDict
 from zoneinfo import ZoneInfo
 
 from core.types import AssetClass
@@ -18,7 +18,13 @@ _SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 QuoteRefresher = Callable[..., Awaitable[Any]]
 
 
-def quote_selection_guard(prepared: Mapping[str, Any]) -> dict[str, Any]:
+class QuoteSelectionGuard(TypedDict, total=False):
+    expected_quote_selection_fingerprint: str
+    expected_signal_selection_fingerprint: str
+    prepared_scan: Mapping[str, Any]
+
+
+def quote_selection_guard(prepared: Mapping[str, Any]) -> QuoteSelectionGuard:
     """Keep the exact full-scan check for older preparations and empty selections."""
     scope = prepared.get("quote_selection_fingerprint")
     if (
@@ -26,7 +32,9 @@ def quote_selection_guard(prepared: Mapping[str, Any]) -> dict[str, Any]:
         and prepared.get("signal_selection_fingerprint")
         and prepared.get("selected_signals")
     ):
-        guard: dict[str, Any] = {"expected_quote_selection_fingerprint": str(scope)}
+        guard: QuoteSelectionGuard = {
+            "expected_quote_selection_fingerprint": str(scope)
+        }
     else:
         guard = {
             "expected_signal_selection_fingerprint": str(

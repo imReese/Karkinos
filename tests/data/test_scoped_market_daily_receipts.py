@@ -530,3 +530,190 @@ def test_legacy_full_market_receipt_for_partial_universe_upgrades_to_scoped_ab(
     assert receipt_a is not None
     assert receipt_a["symbols"] == ["600001"]
     assert receipt_a.get("scope_type") != "scoped"
+
+
+def test_review_reuses_only_unchanged_verified_receipts_across_worker_threads(
+    tmp_path, monkeypatch
+):
+    import asyncio
+
+    from data.market_daily_store import daily_receipt_verification_scope
+
+    store = DataStore(tmp_path / "market")
+    for ingest, symbol in [
+        (store.ingest_market_daily_batch, "600001"),
+        (store.ingest_scoped_market_daily_batch, "600002"),
+    ]:
+        ingest(
+            trade_date=_TRADE_DATE,
+            provider_name="unit_fixture",
+            bars=_create_bars([(symbol, 10.0)]),
+        )
+    checks = []
+    check = store._verify_market_daily_receipt
+
+    def verify(conn, receipt):
+        checks.append(receipt["receipt_fingerprint"])
+        return check(conn, receipt)
+
+    monkeypatch.setattr(store, "_verify_market_daily_receipt", verify)
+
+    def read():
+        return resolve_daily_bar_receipts(
+            data_store=store, start_date=_TRADE_DATE, end_date=_TRADE_DATE
+        )
+
+    async def review():
+        with daily_receipt_verification_scope():
+            # An unverified read cannot prime the first verification.
+            store.list_market_daily_ingestion_receipts(
+                start_date=_TRADE_DATE, end_date=_TRADE_DATE, verify=False
+            )
+            original = await asyncio.to_thread(read)
+            assert len(original) == len(checks) == 2
+            original[0]["symbols"].clear()
+            fresh = read()
+            assert fresh[0]["symbols"] == ["600001"] and len(checks) == 2
+            store.ingest_scoped_market_daily_batch(
+                trade_date=_TRADE_DATE,
+                provider_name="unit_fixture",
+                bars=_create_bars([("600003", 20.0)]),
+            )
+            expanded = await asyncio.to_thread(read)
+            assert {s for r in expanded for s in r["symbols"]} == {
+                "600001",
+                "600002",
+                "600003",
+            }
+            assert len(checks) > 2
+            total = len(checks)
+        with daily_receipt_verification_scope():
+            assert read() == expanded and len(checks) > total
+
+    asyncio.run(review())
+
+
+@pytest.mark.parametrize("symbol", ["600001", "600002"])
+def test_unchanged_receipt_cannot_hide_a_committed_bar_change(tmp_path, symbol):
+
+    from data.market_daily_store import daily_receipt_verification_scope
+
+    store = DataStore(tmp_path / "market")
+    store.ingest_market_daily_batch(
+        trade_date=_TRADE_DATE,
+        provider_name="unit_fixture",
+        bars=_create_bars([("600001", 10.0)]),
+    )
+    store.ingest_scoped_market_daily_batch(
+        trade_date=_TRADE_DATE,
+        provider_name="unit_fixture",
+        bars=_create_bars([("600002", 20.0)]),
+    )
+
+    def read():
+        return resolve_daily_bar_receipts(
+            data_store=store, start_date=_TRADE_DATE, end_date=_TRADE_DATE
+        )
+
+    with daily_receipt_verification_scope():
+        assert len(read()) == 2
+        with sqlite3.connect(store._meta_path) as writer:
+            assert (
+                writer.execute(
+                    "UPDATE market_bars SET close=close+1 WHERE symbol=?", (symbol,)
+                ).rowcount
+                == 1
+            )
+        with pytest.raises(ValueError, match="market_daily_ingestion_receipt_drift"):
+            read()
+
+
+def test_receipt_reuse_never_crosses_database_or_file_identity(tmp_path):
+
+    from data.market_daily_store import daily_receipt_verification_scope
+
+    primary = DataStore(tmp_path / "primary")
+    replacement = DataStore(tmp_path / "replacement")
+    for store in (primary, replacement):
+        store.ingest_market_daily_batch(
+            trade_date=_TRADE_DATE,
+            provider_name="unit_fixture",
+            bars=_create_bars([("600001", 10.0)]),
+        )
+
+    def read(store):
+        return store.list_market_daily_ingestion_receipts(
+            start_date=_TRADE_DATE, end_date=_TRADE_DATE
+        )
+
+    assert read(primary) == read(replacement)
+    with sqlite3.connect(replacement._meta_path) as conn:
+        conn.execute("UPDATE market_bars SET close=12.50")
+    with daily_receipt_verification_scope():
+        assert read(primary)
+        with pytest.raises(ValueError, match="market_daily_ingestion_receipt_drift"):
+            read(replacement)
+        (tmp_path / "primary").rename(tmp_path / "old")
+        (tmp_path / "replacement").rename(tmp_path / "primary")
+        with pytest.raises(ValueError, match="market_daily_ingestion_receipt_drift"):
+            read(primary)
+
+
+def test_observer_unavailable_falls_back_to_full_verification(tmp_path, monkeypatch):
+
+    from data import market_daily_store as daily
+
+    store = DataStore(tmp_path / "market")
+    store.ingest_market_daily_batch(
+        trade_date=_TRADE_DATE,
+        provider_name="unit_fixture",
+        bars=_create_bars([("600001", 10.0)]),
+    )
+    connect = daily.connect_meta_sqlite
+
+    def unavailable(*args, **kwargs):
+        if kwargs.get("serialized_observer"):
+            raise sqlite3.OperationalError("no read-only observer")
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(daily, "connect_meta_sqlite", unavailable)
+    with daily.daily_receipt_verification_scope():
+        assert store.list_market_daily_ingestion_receipts(
+            start_date=_TRADE_DATE, end_date=_TRADE_DATE
+        )
+        with sqlite3.connect(store._meta_path) as conn:
+            conn.execute("UPDATE market_bars SET close=12.50")
+        with pytest.raises(ValueError, match="market_daily_ingestion_receipt_drift"):
+            store.list_market_daily_ingestion_receipts(
+                start_date=_TRADE_DATE, end_date=_TRADE_DATE
+            )
+
+
+def test_concurrent_revision_cannot_be_cached_as_verified(tmp_path, monkeypatch):
+
+    from data.market_daily_store import daily_receipt_verification_scope
+
+    store = DataStore(tmp_path / "market")
+    store.ingest_market_daily_batch(
+        trade_date=_TRADE_DATE,
+        provider_name="unit_fixture",
+        bars=_create_bars([("600001", 10.0)]),
+    )
+    verify = store._verify_market_daily_receipt
+
+    def change_after_check(conn, receipt):
+        result = verify(conn, receipt)
+        if result:
+            with sqlite3.connect(store._meta_path) as writer:
+                writer.execute("UPDATE market_bars SET close=11.00")
+        return result
+
+    monkeypatch.setattr(store, "_verify_market_daily_receipt", change_after_check)
+    with daily_receipt_verification_scope():
+        for _ in range(2):
+            with pytest.raises(
+                ValueError, match="market_daily_ingestion_receipt_drift"
+            ):
+                store.list_market_daily_ingestion_receipts(
+                    start_date=_TRADE_DATE, end_date=_TRADE_DATE
+                )

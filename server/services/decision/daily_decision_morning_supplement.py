@@ -7,9 +7,11 @@ import json
 import os
 from collections.abc import Callable, Mapping
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from data.dataset.reader import daily_bar_dataset_read_scope
+from data.market_daily_store import daily_receipt_verification_scope
 from server.contracts.content_identity import content_fingerprint
 from server.services.automation.automation_control import AutomationControlService
 from server.services.decision.daily_decision_evidence_composition import (
@@ -318,7 +320,7 @@ async def _preview_morning_supplement(
             )
         )
 
-    with daily_bar_dataset_read_scope():
+    with daily_bar_dataset_read_scope(), daily_receipt_verification_scope():
         preparation = await asyncio.to_thread(
             build_daily_candidate_preparation_check, state, run_date=run_date
         )
@@ -378,11 +380,10 @@ async def _preview_morning_supplement(
             }
         decision, plan = await plan_reader(state)
         final = await asyncio.to_thread(
-            scanner.run_once,
+            partial(scanner.run_once, **quote_selection_guard(prepared)),
             decision_date=run_date,
             portfolio_summary=_portfolio(decision),
             persist_actions=False,
-            **quote_selection_guard(prepared),
         )
         latest_decision, latest_plan = await plan_reader(state)
         blockers = _scan_blockers(final) + current_blockers(

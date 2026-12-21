@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
+from functools import partial
+from time import perf_counter
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
 from data.dataset.reader import daily_bar_dataset_read_scope
+from data.market_daily_store import daily_receipt_verification_scope
 from server.contracts.content_identity import content_fingerprint
 from server.projections.portfolio_read_snapshot import PortfolioReadSnapshotRejected
 from server.services.account.valuation_snapshot import (
@@ -33,6 +37,8 @@ if TYPE_CHECKING:
     from server.services.strategy_scan.daily_candidate_quote_freeze import (
         DailyCandidateQuoteFreezeService,
     )
+
+logger = logging.getLogger(__name__)
 
 _MARKET_REVISION_CONFLICT = (
     "persisted market facts changed while building the read snapshot"
@@ -133,8 +139,9 @@ def build_daily_decision_evidence_automation_service(
     initial_read_pending = True
 
     async def read_plan() -> tuple[dict[str, Any], dict[str, Any]]:
-        with daily_bar_dataset_read_scope():
+        with daily_bar_dataset_read_scope(), daily_receipt_verification_scope():
             nonlocal initial_read_pending
+            read_started = perf_counter()
             try:
                 decision, trading_plan = await plan_reader(state)
             except Exception as exc:
@@ -183,13 +190,16 @@ def build_daily_decision_evidence_automation_service(
                     ):
                         cached = None
                 if cached is None:
+                    scan_started = perf_counter()
                     prepared = await asyncio.to_thread(
                         scanner.run_once,
                         decision_date=decision_date,
                         portfolio_summary=portfolio,
                         persist_actions=False,
                     )
+                    freeze_started = perf_counter()
                     quote_freeze = await quote_freezer.run_once(prepared)
+                    quotes_ready = perf_counter()
                     decision, trading_plan = await plan_reader(state)
                     final_portfolio = object_dict(
                         object_dict(decision.get("summary")).get("portfolio")
@@ -198,13 +208,14 @@ def build_daily_decision_evidence_automation_service(
                         f"daily_candidate_quote_freeze:{item}"
                         for item in quote_freeze.get("blockers") or []
                     ]
+                    final_started = perf_counter()
                     final_scan = await asyncio.to_thread(
-                        scanner.run_once,
+                        partial(scanner.run_once, **quote_selection_guard(prepared)),
                         decision_date=decision_date,
                         portfolio_summary=final_portfolio,
-                        **quote_selection_guard(prepared),
                         additional_blockers=quote_blockers,
                     )
+                    final_finished = perf_counter()
                     decision, trading_plan = await plan_reader(state)
                     final_portfolio = object_dict(
                         object_dict(decision.get("summary")).get("portfolio")
@@ -213,6 +224,19 @@ def build_daily_decision_evidence_automation_service(
                         scanner.current_input_blockers,
                         scan=final_scan,
                         portfolio_summary=final_portfolio,
+                    )
+                    # Local timings only: keep wall-clock observations out of
+                    # replay identities and the financial decision itself.
+                    logger.info(
+                        "Daily decision read %s: initial=%.3fs prepare=%.3fs "
+                        "quotes=%.3fs reprice=%.3fs final_scan=%.3fs review=%.3fs",
+                        decision_date,
+                        scan_started - read_started,
+                        freeze_started - scan_started,
+                        quotes_ready - freeze_started,
+                        final_started - quotes_ready,
+                        final_finished - final_started,
+                        perf_counter() - final_finished,
                     )
                     if final_input_blockers:
                         final_scan = {

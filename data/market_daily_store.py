@@ -5,10 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import Lock
 
 import pandas as pd
 
@@ -184,6 +187,90 @@ def _receipt_row_count(val: object) -> int:
         return int(str(val))
     except (ValueError, TypeError):
         return 0
+
+
+class _ReceiptVerification:
+    """One decision read. Only the read-only revision observer crosses threads."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._observer: sqlite3.Connection | None = None
+        self._file: tuple[Path, int, int] | None = None
+        self._version: int | None = None
+        self._verified: set[str] = set()
+        self._closed = False
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._verified.clear()
+            if self._observer is not None:
+                self._observer.close()
+
+    def _revision(self, path: Path) -> int | None:
+        # Only compare data_version on one connection. A missing observer or
+        # different database falls back to the ordinary full replay.
+        if self._closed:
+            return None
+        try:
+            path = path.resolve()
+            stat = path.stat()
+            identity = (path, stat.st_dev, stat.st_ino)
+            if self._observer is None:
+                self._observer = connect_meta_sqlite(
+                    path, readonly=True, serialized_observer=True
+                )
+                self._file = identity
+            elif self._file != identity:
+                return None
+            return int(self._observer.execute("PRAGMA data_version").fetchone()[0])
+        except (OSError, sqlite3.Error):
+            return None
+
+    def check(
+        self, path: Path, raw: tuple[str, ...], verify: Callable[[], None]
+    ) -> None:
+        # Keep the observer lock off the expensive verification path. Each
+        # caller still reads its own receipt rows on its own connection.
+        with self._lock:
+            before = self._revision(path)
+            if (
+                before is not None
+                and self._version == before
+                and self._verified.issuperset(raw)
+            ):
+                return
+        verify()
+        if before is None:
+            return
+        with self._lock:
+            after = self._revision(path)
+            if after is None:
+                return
+            if after != before:
+                # Never store a mixed-revision proof or let it authorize a scan.
+                raise ValueError("market_daily_ingestion_receipt_drift")
+            if self._version != before:
+                self._verified.clear()
+                self._version = before
+            self._verified.update(raw)
+
+
+_RECEIPT_VERIFICATION: ContextVar[_ReceiptVerification | None] = ContextVar(
+    "decision_receipt_verification", default=None
+)
+
+
+@contextmanager
+def daily_receipt_verification_scope() -> Iterator[None]:
+    """Isolate repeat verification to one plan read, including its worker calls."""
+    scope = _ReceiptVerification()
+    token = _RECEIPT_VERIFICATION.set(scope)
+    try:
+        yield
+    finally:
+        _RECEIPT_VERIFICATION.reset(token)
+        scope.close()
 
 
 class MarketDailyIngestionMixin:
@@ -690,6 +777,44 @@ class MarketDailyIngestionMixin:
                 raise ValueError("market_daily_ingestion_receipt_drift")
             return payload
 
+    @contextmanager
+    def _receipt_reader(self, verify: bool) -> Iterator[sqlite3.Connection]:
+        # Detect replacement between opening the reader and opening/reusing
+        # its separate observer. Never let that proof escape to another task.
+        scope = _RECEIPT_VERIFICATION.get() if verify else None
+        initial = self._meta_path.stat() if scope else None
+        with closing(connect_meta_sqlite(self._meta_path)) as conn:
+            conn.row_factory = sqlite3.Row
+            yield conn
+            if scope and initial:
+                current = self._meta_path.stat()
+                if (initial.st_dev, initial.st_ino) != (current.st_dev, current.st_ino):
+                    scope.close()
+                    raise ValueError("market_daily_ingestion_receipt_drift")
+
+    def _receipt_payloads(
+        self, conn: sqlite3.Connection, rows: list[sqlite3.Row], *, verify: bool
+    ) -> list[dict[str, object]]:
+        raw = tuple(str(row["receipt_json"]) for row in rows)
+        payloads = [json.loads(text) for text in raw]
+        if any(not isinstance(payload, dict) for payload in payloads):
+            raise ValueError("market_daily_ingestion_receipt_invalid")
+
+        def verify_all() -> None:
+            if any(
+                not self._verify_market_daily_receipt(conn, payload)
+                for payload in payloads
+            ):
+                raise ValueError("market_daily_ingestion_receipt_drift")
+
+        if verify and raw:
+            scope = _RECEIPT_VERIFICATION.get()
+            if scope is None:
+                verify_all()
+            else:
+                scope.check(self._meta_path, raw, verify_all)
+        return payloads
+
     def list_market_daily_scoped_receipts(
         self,
         *,
@@ -698,8 +823,7 @@ class MarketDailyIngestionMixin:
         verify: bool = True,
     ) -> list[dict[str, object]]:
         """Read date/provider filtered scoped receipts for deterministic replay."""
-        with connect_meta_sqlite(self._meta_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._receipt_reader(verify) as conn:
             scoped_exists = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_daily_scoped_receipts'"
             ).fetchone()
@@ -722,15 +846,7 @@ class MarketDailyIngestionMixin:
                 """,
                 tuple(params),
             ).fetchall()
-            payloads = [json.loads(str(row["receipt_json"])) for row in rows]
-            if any(not isinstance(payload, dict) for payload in payloads):
-                raise ValueError("market_daily_ingestion_receipt_invalid")
-            if verify and any(
-                not self._verify_market_daily_receipt(conn, payload)
-                for payload in payloads
-            ):
-                raise ValueError("market_daily_ingestion_receipt_drift")
-            return payloads
+            return self._receipt_payloads(conn, rows, verify=verify)
 
     def list_market_daily_ingestion_receipts(
         self,
@@ -742,8 +858,7 @@ class MarketDailyIngestionMixin:
     ) -> list[dict[str, object]]:
         """Read a date-ordered receipt window for deterministic replay."""
 
-        with connect_meta_sqlite(self._meta_path) as conn:
-            conn.row_factory = sqlite3.Row
+        with self._receipt_reader(verify) as conn:
             rows = conn.execute(
                 """
                 SELECT receipt_json FROM market_daily_ingestion_receipts
@@ -752,15 +867,7 @@ class MarketDailyIngestionMixin:
                 """,
                 (provider_name, provider_name, str(start_date), str(end_date)),
             ).fetchall()
-            payloads = [json.loads(str(row["receipt_json"])) for row in rows]
-            if any(not isinstance(payload, dict) for payload in payloads):
-                raise ValueError("market_daily_ingestion_receipt_invalid")
-            if verify and any(
-                not self._verify_market_daily_receipt(conn, payload)
-                for payload in payloads
-            ):
-                raise ValueError("market_daily_ingestion_receipt_drift")
-            return payloads
+            return self._receipt_payloads(conn, rows, verify=verify)
 
     def list_market_daily_ingestion_receipt_providers(
         self,
