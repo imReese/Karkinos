@@ -51,7 +51,9 @@ def create_runtime_app(**kwargs: Any):
     """Uvicorn factory with an explicit startup-failure channel to its parent."""
     try:
         from server.app import create_app
+        from server.runtime_environment import record_development_revision
 
+        record_development_revision()
         app = create_app(**kwargs)
     except BaseException as exc:
         _report_startup_failure(exc)
@@ -234,6 +236,10 @@ def _run_runtime(
     config: Any,
     overrides: dict[str, Any],
 ) -> None:
+    if args.data_worker or args.research_worker:
+        from server.runtime_environment import record_development_revision
+
+        record_development_revision()
     if args.data_worker:
         import asyncio
 

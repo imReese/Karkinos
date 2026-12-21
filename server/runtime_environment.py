@@ -105,3 +105,29 @@ def load_selected_runtime_environment_file(
     snapshot = load_runtime_environment(explicit_path)
     os.environ.update(snapshot.values)
     return snapshot.file_loaded
+
+
+def record_development_revision() -> None:
+    """Bind a process to its Python checkout at startup, including local edits."""
+    if os.environ.get("KARKINOS_WORKSPACE_ROLE") != "development":
+        return
+    import hashlib
+    import subprocess
+
+    root = Path(__file__).resolve().parents[1]
+    if not (root / ".git").exists():
+        return
+
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(
+            ["git", *args], cwd=root, timeout=5, stderr=subprocess.DEVNULL
+        )
+
+    try:
+        head = git("rev-parse", "HEAD").decode("ascii").strip()
+        diff = git("diff", "--no-ext-diff", "--no-textconv", "HEAD", "--", "*.py")
+        if diff:
+            head += "+" + hashlib.sha256(diff).hexdigest()[:12]
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        head = "unknown"
+    os.environ["KARKINOS_DEV_REVISION"] = head

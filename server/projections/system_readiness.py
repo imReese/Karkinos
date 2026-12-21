@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -65,6 +66,16 @@ def build_system_readiness(
     states["api"] = _state(
         "ready" if api_observed else "not_evaluated", as_of=current.isoformat()
     )
+    revision = (
+        (
+            os.environ.get("KARKINOS_DEV_REVISION")
+            or os.environ.get("KARKINOS_RELEASE_SHA")
+        )
+        if api_observed
+        else None
+    )
+    if revision:
+        states["api"]["revision"] = revision
     valuation = None
     failure_codes = ["valuation_unavailable"]
     market_session: dict[str, Any] = {"status": "unknown", "is_open": False}
@@ -188,8 +199,23 @@ def build_system_readiness(
                 fresh = (
                     stamp is not None and 0 <= (current - stamp).total_seconds() < 90
                 )
+                expected = (
+                    os.environ.get(
+                        f"KARKINOS_{key.removesuffix('_heartbeat').upper()}_INSTANCE"
+                    )
+                    if api_observed
+                    else None
+                )
+                observed = (heartbeat or {}).get("source_revision") or (
+                    heartbeat or {}
+                ).get("release_sha")
+                mismatch = bool(
+                    (expected and (heartbeat or {}).get("instance") != expected)
+                    or (revision and (revision == "unknown" or revision != observed))
+                )
                 ready = (
-                    fresh
+                    not mismatch
+                    and fresh
                     and heartbeat is not None
                     and heartbeat.get("status") == "ready"
                 )
@@ -198,10 +224,16 @@ def build_system_readiness(
                     as_of=heartbeat.get("as_of") if heartbeat else None,
                     latest_attempt=heartbeat,
                     blockers=(
-                        () if ready else ("worker_heartbeat_missing_stale_or_stopped",)
+                        ()
+                        if ready
+                        else ("worker_instance_or_revision_mismatch",)
+                        if mismatch
+                        else ("worker_heartbeat_missing_stale_or_stopped",)
                     ),
                     safe_next_action="inspect_worker",
                 )
+                if observed:
+                    states[name]["revision"] = observed
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
         failure_codes = ["readiness_evidence_unavailable"]
         states["valuation_read"] = _state("unavailable", blockers=failure_codes)

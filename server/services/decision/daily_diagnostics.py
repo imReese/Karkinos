@@ -8,7 +8,8 @@ from collections.abc import Callable
 from datetime import date, datetime, timezone
 from typing import Any
 
-from data.market_daily_store import latest_stock_receipt_status
+from data.dataset.catalog import DatasetCatalog
+from data.market_daily_store import latest_stock_receipt_status, stock_receipt_ranges
 from server.persistence.ai_shadow_research_worker_jobs import (
     AiShadowResearchWorkerJobStore,
 )
@@ -101,6 +102,32 @@ def _session_status(data, expected, recovery):
     return public_status
 
 
+def _research_ranges(root, observed):
+    """One widest declared basket per ending year. Never sum overlapping datasets."""
+    catalog = DatasetCatalog(root)
+    if not catalog.path.exists():
+        return {"status": "missing", "ranges": []}
+    widest = {}
+    for item in catalog.list_daily_bar_datasets(cutoff_lte=observed):
+        if item.registered_at > observed:
+            continue
+        year = item.end_date.year
+        if year not in widest or widest[year].instrument_count < item.instrument_count:
+            widest[year] = item
+    return {
+        "status": "available",
+        "ranges": [
+            {
+                "first_day": entry.start_date.isoformat(),
+                "last_day": entry.end_date.isoformat(),
+                "instruments": entry.instrument_count,
+                "dataset_id": entry.ref.dataset_id,
+            }
+            for _, entry in sorted(widest.items(), reverse=True)
+        ],
+    }
+
+
 def _coverage(db, expected):
     runs = db.list_automation_runs_sync(
         run_type=MARKET_UNIVERSE_AUTOMATION_RUN_TYPE, limit=30
@@ -148,6 +175,7 @@ def _coverage(db, expected):
         if stats and (not snapshot or recovery):
             break
     public_status = _session_status(data, expected, recovery)
+    history = object_dict(data.get("history_recovery"))
     complete = (
         latest["status"] == "completed"
         and data.get("full_market_history_frozen") is True
@@ -165,10 +193,16 @@ def _coverage(db, expected):
         ),
         "reason": next(iter(data.get("blockers") or []), None),
         "measured_at": measured_at,
+        "coverage_start": stats.get("verified_history_start_date"),
         "uncovered": stats.get("full_market_uncovered_symbol_session_count"),
         "exchanges": stats.get("uncovered_symbol_sessions_by_exchange") or {},
         "halted": stats.get("verified_halt_session_count"),
         "session_status": public_status,
+        "recovery": {
+            k: history[k]
+            for k in ("attempted", "recovered_rows", "retry_at", "cooling_down")
+            if k in history
+        },
     }
 
 
@@ -303,6 +337,8 @@ def build_daily_diagnostics(
         name: {
             "status": subsystems.get(name, {}).get("status", "unavailable"),
             "as_of": subsystems.get(name, {}).get("as_of"),
+            "revision": subsystems.get(name, {}).get("revision"),
+            "reason": next(iter(subsystems.get(name, {}).get("blockers") or ()), None),
         }
         for name in (
             "api",
@@ -336,6 +372,19 @@ def build_daily_diagnostics(
         if expected
         else {"status": "unavailable"},
         "history": _read("history", lambda: _coverage(db, expected)),
+        "receipt_inventory": _read(
+            "receipt_inventory",
+            lambda: {
+                "status": "available",
+                "ranges": stock_receipt_ranges(
+                    db.path.parent / "meta.db", through=today
+                ),
+            },
+        ),
+        "research_inventory": _read(
+            "research_inventory",
+            lambda: _research_ranges(db.path.parent / "research", observed),
+        ),
         "budget": _read(
             "budget",
             lambda: market_daily_provider_call_budget_status(

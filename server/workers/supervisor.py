@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+import uuid
 from contextlib import contextmanager
 from typing import Literal
 
@@ -47,9 +48,13 @@ def supervised_worker(
     command = [sys.executable, "-m", "server", f"--{worker}-worker"]
     if env_file is not None:
         command += ["--env-file", env_file]
+    # The reloader and its child API processes inherit this same launch identity.
+    instance_key = f"KARKINOS_{worker.upper()}_WORKER_INSTANCE"
+    previous = os.environ.get(instance_key)
     stop = threading.Event()
     read_fd, write_fd = os.pipe()
     process = None
+    os.environ[instance_key] = uuid.uuid4().hex
 
     def start():
         return subprocess.Popen(
@@ -80,6 +85,10 @@ def supervised_worker(
     try:
         yield
     finally:
+        if previous is None:
+            os.environ.pop(instance_key, None)
+        else:
+            os.environ[instance_key] = previous
         stop.set()
         monitor.join()
         os.close(write_fd)

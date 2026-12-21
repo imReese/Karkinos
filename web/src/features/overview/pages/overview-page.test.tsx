@@ -2319,6 +2319,30 @@ test('daily diagnostics loads on demand and separates service status from blocke
             row_count: 5579,
             provider: 'fixture',
           },
+          receipt_inventory: {
+            status: 'available',
+            ranges: [
+              {
+                provider_name: 'fixture',
+                first_day: '2025-01-02',
+                last_day: '2025-12-31',
+                sessions: 243,
+                min_rows: 158,
+                max_rows: 166,
+              },
+            ],
+          },
+          research_inventory: {
+            status: 'available',
+            ranges: [
+              {
+                first_day: '2025-01-02',
+                last_day: '2025-12-31',
+                instruments: 5247,
+                dataset_id: 'example',
+              },
+            ],
+          },
           history: {
             status: 'blocked',
             uncovered: 120,
@@ -2407,6 +2431,14 @@ test('daily diagnostics loads on demand and separates service status from blocke
     within(panel).getByText(/剩 43 个工作日，至少需 60 个交易日/),
   ).toBeVisible();
   expect(within(panel).getByText(/example · 100 \/ 100/)).not.toBeVisible();
+  await user.click(within(panel).getByText('全市场研究历史'));
+  expect(
+    within(panel).getByText(/主库日线 · fixture.*每日 158–166 条/),
+  ).toBeVisible();
+  expect(
+    within(panel).getByText(/研究目录 · 2025-01-02.*个标的/),
+  ).toBeVisible();
+  expect(within(panel).getByText(/不保证逐日覆盖/)).toBeVisible();
   await user.click(within(panel).getByText('数据源额度'));
   expect(within(panel).getByText(/example · 100 \/ 100/)).toBeTruthy();
   await user.click(within(panel).getByRole('button', { name: '刷新状态' }));

@@ -11,6 +11,10 @@ from server.persistence.connection import is_sqlite_lock_contention
 
 
 async def run_with_presence(controls, key: str, owner: str, work) -> None:
+    instance = os.environ.get(
+        f"KARKINOS_{key.removesuffix('_heartbeat').upper()}_INSTANCE"
+    )
+
     def write(status):
         controls.set_value(
             key,
@@ -19,6 +23,8 @@ async def run_with_presence(controls, key: str, owner: str, work) -> None:
                 "owner": owner,
                 "as_of": datetime.now(timezone.utc).isoformat(),
                 "release_sha": os.environ.get("KARKINOS_RELEASE_SHA"),
+                "instance": instance,
+                "source_revision": os.environ.get("KARKINOS_DEV_REVISION"),
             },
         )
 

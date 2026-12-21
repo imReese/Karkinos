@@ -12,10 +12,12 @@ import {
   reasonLabel,
   status,
   tone,
-  type DiagnosticItem,
-  type DailyDiagnostics,
-  type Locale,
 } from './daily-diagnostic-rows';
+import type {
+  DiagnosticItem,
+  DailyDiagnostics,
+  Locale,
+} from './daily-diagnostic-types';
 
 const statusColors = {
   success: 'text-[var(--app-success-text)]',

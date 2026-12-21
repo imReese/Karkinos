@@ -3,110 +3,14 @@ import { formatPublicCode } from '../../../shared/public-labels';
 import {
   screeningSummary,
   screeningIncomplete,
-  type BuyScreening,
 } from '../overview-feature-boundary';
 
-type Section = {
-  status?: string;
-  as_of?: string | null;
-  reason?: string | null;
-  last_success_at?: string | null;
-  next_at?: string | null;
-};
+import type {
+  DiagnosticItem,
+  DailyDiagnostics,
+  Locale,
+} from './daily-diagnostic-types';
 
-export type DailyDiagnostics = {
-  as_of: string;
-  runtime: Section & { components?: Record<string, Section> };
-  account: Section & { manual_action?: string };
-  daily_bars: Section & {
-    trade_date?: string;
-    expected_date?: string;
-    row_count?: number;
-    provider?: string;
-  };
-  history: Section & {
-    trade_date?: string;
-    uncovered?: number;
-    exchanges?: Record<string, number>;
-    halted?: number;
-    measured_at?: string | null;
-    session_status?: {
-      primary?: string;
-      verification?: 'ready' | 'degraded' | 'stale' | 'unavailable';
-      last_recovery?: { resolved: number; as_of?: string | null };
-      code?: string | null;
-      retry_at?: string | null;
-      unresolved_count?: number;
-      unresolved_symbols?: string[];
-      exchange_resolved_count?: number;
-      eastmoney?: {
-        status?: 'checked' | 'conflict' | 'invalid' | 'unavailable';
-        overlap_count?: number;
-        confirmed_count?: number;
-        closing_confirmed_count?: number;
-        conflicts?: string[];
-      };
-      exchange_failures?: string[];
-    };
-  };
-  budget: Section & {
-    sdk?: {
-      enforcing: boolean;
-      endpoints: Record<
-        string,
-        {
-          used: number;
-          limits: { daily?: number };
-          retry_at?: string | null;
-          background_retry_at?: string | null;
-        }
-      >;
-    };
-    delayed?: { count: number; next_at: string | null };
-    groups?: Record<string, { used: number; limit: number; remaining: number }>;
-    reset_at?: string;
-  };
-  rehearsal?: Section & {
-    phase?: string;
-    decision_date?: string;
-    buy_screening?: BuyScreening | null;
-    buy_count?: number | null;
-    sell_count?: number;
-    raw_signal_count?: number;
-    holding_count?: number;
-    required_quote_count?: number;
-    required_quote_symbols?: string[];
-    pending_fund_nav_count?: number;
-    excluded_counts?: Record<string, number>;
-    blockers?: string[];
-  };
-  research: Section & {
-    run_date?: string;
-    attempts?: number;
-    first_blocker?: string;
-    start_before?: string;
-  };
-  new_forward_window?: {
-    status: string;
-    checkpoint?: string;
-    minimum_observations?: number;
-    remaining_weekdays?: number;
-    available_sessions?: number;
-    calendar_verified?: boolean;
-  };
-  decision: Section & {
-    buy_screening?: BuyScreening | null;
-    candidates?: number;
-    supplement?: string;
-  };
-  window: Section & {
-    window_start?: string;
-    window_end?: string;
-    official_calendar_verified?: boolean;
-  };
-};
-
-export type Locale = 'zh' | 'en';
 const statusCopy: Record<string, [string, string]> = {
   ready: ['就绪', 'Ready'],
   signals: ['预演有信号', 'Signals'],
@@ -273,14 +177,6 @@ export function reasonLabel(code: string, locale: Locale) {
     reasons[key]?.[locale === 'zh' ? 0 : 1] ?? formatPublicCode(key, locale)
   );
 }
-
-export type DiagnosticItem = {
-  title: string;
-  state: Section;
-  summary: string;
-  details?: Array<string | null | undefined>;
-  action: string | null;
-};
 
 export function diagnosticsRows(
   data: DailyDiagnostics,
@@ -512,7 +408,15 @@ export function diagnosticsRows(
               components[key] ?? key,
               status(v.status, locale),
               localTime(v.as_of),
-            ].join(' · '),
+              v.revision?.replace(/^([a-f0-9]{8})[a-f0-9]{32}/, '$1'),
+              v.reason === 'worker_instance_or_revision_mismatch'
+                ? zh
+                  ? '启动实例或版本不匹配'
+                  : 'Instance or revision mismatch'
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' · '),
           ),
           action:
             runtime.status === 'ready'
@@ -627,7 +531,13 @@ function suspensionRows(
 }
 
 function marketDiagnostics(
-  { daily_bars: bars, history, budget }: DailyDiagnostics,
+  {
+    daily_bars: bars,
+    history,
+    budget,
+    receipt_inventory,
+    research_inventory,
+  }: DailyDiagnostics,
   locale: Locale,
 ): { title: string; rows: DiagnosticItem[] } {
   const zh = locale === 'zh';
@@ -669,7 +579,12 @@ function marketDiagnostics(
               (zh ? ' 个证券交易日' : ' symbol sessions')
             : '—',
         details: [
-          history.trade_date,
+          history.coverage_start && history.trade_date
+            ? (zh ? '缺口统计区间 · ' : 'Coverage window · ') +
+              history.coverage_start +
+              ' – ' +
+              history.trade_date
+            : history.trade_date,
           history.measured_at
             ? (zh ? '覆盖统计时间 · ' : 'Coverage measured · ') +
               localTime(history.measured_at)
@@ -677,8 +592,55 @@ function marketDiagnostics(
           ...Object.entries(history.exchanges ?? {}).map(
             ([exchange, n]) => exchange + ' · ' + n.toLocaleString(),
           ),
+          history.recovery?.attempted != null
+            ? (zh ? '历史补数 · 检查 ' : 'Historical retry · checked ') +
+              history.recovery.attempted +
+              (zh ? ' 日，补入 ' : ' sessions, added ') +
+              (history.recovery.recovered_rows ?? 0) +
+              (zh ? ' 行' : ' rows')
+            : null,
+          history.recovery?.retry_at && history.status === 'blocked'
+            ? (zh ? '下次允许补数 · ' : 'Next retry allowed · ') +
+              localTime(history.recovery.retry_at)
+            : null,
           history.halted != null
             ? (zh ? '已核实停牌 ' : 'Verified halts ') + history.halted
+            : null,
+          ...(receipt_inventory?.ranges ?? []).map((r) =>
+            [
+              zh ? '主库日线' : 'Daily batches',
+              r.provider_name,
+              r.first_day + ' – ' + r.last_day,
+              r.sessions + (zh ? ' 个交易日' : ' sessions'),
+              (zh ? '每日 ' : 'Daily ') +
+                r.min_rows.toLocaleString() +
+                '–' +
+                r.max_rows.toLocaleString() +
+                (zh ? ' 条' : ' rows'),
+            ].join(' · '),
+          ),
+          ...(research_inventory?.ranges ?? []).map((r) =>
+            [
+              zh ? '研究目录' : 'Research catalog',
+              r.first_day + ' – ' + r.last_day,
+              r.instruments.toLocaleString() +
+                (zh ? ' 个标的' : ' instruments'),
+            ].join(' · '),
+          ),
+          receipt_inventory?.status === 'unavailable'
+            ? zh
+              ? '主库日线范围暂不可读'
+              : 'Daily ranges unavailable'
+            : null,
+          research_inventory?.status === 'unavailable'
+            ? zh
+              ? '研究目录暂不可读'
+              : 'Research catalog unavailable'
+            : null,
+          receipt_inventory || research_inventory
+            ? zh
+              ? '研究目录按结束年份列出标的数最多的单个数据集。批次和目录仅说明已收录范围，不保证逐日覆盖或当时可用。'
+              : 'The catalog shows the largest basket per ending year. Index entries do not prove daily coverage or historical availability.'
             : null,
         ],
         action:

@@ -55,3 +55,47 @@ def test_create_app_registers_service_health_before_static_fallback(
     static_route = next(route for route in routes if route.name == "static")
 
     assert routes.index(health_route) < routes.index(static_route)
+
+
+def test_readiness_rejects_recent_heartbeat_from_a_previous_supervisor_or_revision(
+    tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    from server.db import AppDatabase
+    from server.persistence.runtime_controls import RuntimeControlRepository
+    from server.projections.system_readiness import build_system_readiness
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    controls = RuntimeControlRepository(db.path)
+    now = datetime.now(timezone.utc)
+    monkeypatch.setenv("KARKINOS_DATA_WORKER_INSTANCE", "this-boot")
+    monkeypatch.setenv("KARKINOS_DEV_REVISION", "this-source")
+
+    def status(instance, revision):
+        controls.set_value(
+            "data_worker_heartbeat",
+            dict(
+                status="ready",
+                as_of=now.isoformat(),
+                instance=instance,
+                source_revision=revision,
+            ),
+        )
+        return build_system_readiness(db.path, now=now, api_observed=True)[
+            "subsystems"
+        ]["background_worker"]
+
+    assert status("last-boot", "this-source")["status"] == "unavailable"
+    assert status("this-boot", "last-source")["blockers"] == [
+        "worker_instance_or_revision_mismatch"
+    ]
+    assert status(None, None)["status"] == "unavailable"
+    assert status("this-boot", "this-source")["status"] == "ready"
+    assert (
+        build_system_readiness(db.path, now=now)["subsystems"]["background_worker"][
+            "status"
+        ]
+        == "ready"
+    )
