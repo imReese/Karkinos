@@ -21,6 +21,7 @@ from execution.manual_trade_fees import (
 from server.ai_runtime.contracts import content_fingerprint
 from server.ai_runtime.formula_dsl import (
     FORMULA_AST_CONTRACT,
+    FormulaValidationError,
     evaluate_formula,
     expression_lookback_rows,
     formula_requires_cross_section,
@@ -58,8 +59,6 @@ SIGNAL_SELECTION_POLICY = (
     "exits_first_fail_closed_on_multi_strategy_sell_symbol_conflict_"
     "then_shared_cash_full_lots_20d_median_amount_desc_then_symbol_asc"
 )
-_RESTRICTED_BOARDS = frozenset({"chinext", "star", "beijing"})
-_DEFAULT_CASH_BUFFER_RATIO = Decimal("0.03")
 
 
 def promoted_scan_evaluation_policy_fingerprint(
@@ -177,119 +176,6 @@ def evaluate_strategy_signals(
     return signals
 
 
-def quote_selection_scope(
-    *,
-    inputs: Mapping[str, Any],
-    raw_signals: list[dict[str, Any]],
-    blocked_buys: list[dict[str, str]],
-    selected: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Bind the quote request independently of changes to board-ineligible buys.
-
-    Repricing a holding can move the one-lot cutoff. A buy already denied by
-    board policy cannot compete for cash or a slot. Keep all other raw signals,
-    including unselected alternatives, in their original order.
-    """
-    denied = {
-        (row["strategy_id"], row["symbol"])
-        for row in blocked_buys
-        if row.get("reason")
-        in {"board_permission_unknown", "board_permission_disabled"}
-        and row.get("board") in _RESTRICTED_BOARDS
-    }
-
-    def excluded(row):
-        return (row["strategy_id"], row["symbol"]) in denied
-
-    # The final scan rebinds equity and market truth to the updated valuation.
-    # The ledger, permissions, strategy, daily data and safety policy must agree.
-    scope = dict(inputs)
-    del scope["signal_selection_fingerprint"]
-    scope["portfolio_binding"] = {
-        key: value
-        for key, value in inputs["portfolio_binding"].items()
-        if key
-        not in {
-            "valuation_snapshot_id",
-            "bound_equity",
-            "capital_constraint_fingerprint",
-        }
-    }
-    scope["strategy_bindings"] = [
-        {
-            key: value
-            for key, value in item.items()
-            if key != "universe_truth_fingerprint"
-        }
-        for item in inputs["strategy_bindings"]
-    ]
-    scope["raw_signals"] = [
-        row for row in raw_signals if row["direction"] != "buy" or not excluded(row)
-    ]
-    scope["account_blocked_buys"] = [row for row in blocked_buys if not excluded(row)]
-    # The raw source weights above stay bound. With a concrete reservation,
-    # mark-to-market drift can change its effective weight but not its lots.
-    scope["selected_signals"] = [
-        {k: v for k, v in row.items() if k != "target_weight"}
-        if row.get("allocation_quantity") and not row.get("portfolio_policy_id")
-        else row
-        for row in selected
-    ]
-    return scope
-
-
-def select_ranked_signals(
-    signals: list[dict[str, Any]],
-    *,
-    allocation_slots: int,
-) -> list[dict[str, Any]]:
-    exits = sorted(
-        (item for item in signals if item["direction"] == "sell"),
-        key=lambda item: (str(item["symbol"]), str(item["strategy_id"])),
-    )
-    buys = sorted(
-        (item for item in signals if item["direction"] == "buy"),
-        key=liquidity_rank,
-    )
-    selected_buys: list[dict[str, Any]] = []
-    seen_symbols: set[str] = set()
-    for item in buys:
-        symbol = str(item["symbol"])
-        if symbol in seen_symbols:
-            continue
-        seen_symbols.add(symbol)
-        selected_buys.append(item)
-        if len(selected_buys) == allocation_slots:
-            break
-    return [*exits, *selected_buys]
-
-
-def aggregate_ranked_signals(
-    signals: list[dict[str, Any]],
-    *,
-    allocation_slots: int,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Rank signals and surface ambiguous account-level exits without choosing one."""
-
-    exit_strategy_ids_by_symbol: dict[str, list[str]] = {}
-    for signal in signals:
-        if signal.get("direction") != "sell":
-            continue
-        exit_strategy_ids_by_symbol.setdefault(str(signal["symbol"]), []).append(
-            str(signal["strategy_id"])
-        )
-    blockers = [
-        "promoted_strategy_exit_signal_conflict:"
-        f"{symbol}:{','.join(sorted(set(strategy_ids)))}"
-        for symbol, strategy_ids in sorted(exit_strategy_ids_by_symbol.items())
-        if len(strategy_ids) > 1
-    ]
-    return (
-        select_ranked_signals(signals, allocation_slots=allocation_slots),
-        blockers,
-    )
-
-
 def active_action_blockers(
     blockers: Sequence[str],
     selected_signals: Sequence[Mapping[str, Any]],
@@ -359,415 +245,6 @@ def active_action_blockers(
     return list(dict.fromkeys(relevant))
 
 
-def board_buy_blocker(
-    symbol: str,
-    permission_evidence: Any,
-    decision_date: str,
-) -> str | None:
-    """Resolve a stock's current buy permission independently of UI projection."""
-    identity = normalize_a_share_members([symbol])
-    board = identity[0]["board"] if identity else "unknown"
-    if board == "unknown":
-        return "board_permission_unknown"
-    if board not in _RESTRICTED_BOARDS:
-        return None
-    evidence = permission_evidence if isinstance(permission_evidence, Mapping) else {}
-    current = (
-        evidence.get("status") == "current"
-        and evidence.get("resolved_for_date") == decision_date
-        and _prefixed_sha256(evidence.get("evidence_fingerprint"))
-        and isinstance(evidence.get("boards"), Mapping)
-    )
-    permission = evidence["boards"].get(board) if current else None
-    if permission != "enabled":
-        return (
-            "board_permission_disabled"
-            if permission == "disabled"
-            else "board_permission_unknown"
-        )
-    if board == "star":
-        # The downstream account allocator still rounds STAR orders to
-        # 100 shares; STAR's minimum buy order is 200 shares.
-        return "unsupported_trade_unit"
-    return None
-
-
-def account_eligible_signals(
-    signals: list[dict[str, Any]],
-    *,
-    config: Any,
-    decision_date: str,
-    portfolio: Mapping[str, Any],
-    policy: MarketUniversePolicy,
-    cash_buffer_ratio: Decimal,
-    db: Any = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """Keep research signals intact while choosing only affordable account buys."""
-    signals, profile_blocked = policy_entry_signals(
-        signals, portfolio=portfolio, decision_date=decision_date, db=db
-    )
-    # Sealed portfolios keep their reviewed cost model and grant. A manual
-    # source, alone or mixed, always uses the same account budget and slots.
-    buys = [row for row in signals if row.get("direction") == "buy"]
-    if buys and all(row.get("portfolio_policy_id") for row in buys):
-        selected, blocked, _ = _portfolio_account_signals(
-            signals,
-            portfolio=portfolio,
-            cash_buffer_ratio=cash_buffer_ratio,
-            decision_date=decision_date,
-            db=db,
-        )
-    else:
-        selected, blocked = allocate_ranked_account_signals(
-            signals,
-            ranked_buys=sorted(buys, key=liquidity_rank),
-            config=config,
-            decision_date=decision_date,
-            portfolio=portfolio,
-            policy=policy,
-            cash_buffer_ratio=cash_buffer_ratio,
-            db=db,
-        )
-    return selected, [*profile_blocked, *blocked]
-
-
-def policy_entry_signals(signals, *, portfolio, decision_date, db):
-    """Apply the frozen entry universe before ranking, preserving exit maintenance."""
-    from domain.instrument import entry_board_symbols
-    from domain.research_targets import FORMULA_PORTFOLIO_POLICY_ID
-    from server.contracts.recommendation_publication import validate_entry_board_policy
-    from server.services.account.account_board_permissions import (
-        entry_board_policy_blocker,
-    )
-
-    selected, blocked, profiles = [], [], {}
-    for row in signals:
-        if row.get("direction") != "buy" or not row.get("portfolio_policy_id"):
-            selected.append(row)
-            continue
-        identity = str(row["strategy_id"])
-        if identity not in profiles:
-            try:
-                if row["portfolio_policy_id"] != FORMULA_PORTFOLIO_POLICY_ID:
-                    raise ValueError("portfolio_policy_conflict")
-                state = db.get_strategy_promotion_state_sync(identity)
-                payload = json_object(state.get("payload_json"))
-                profile = validate_entry_board_policy(
-                    payload["readiness"]["deployment_validation"].get(
-                        "entry_board_policy"
-                    )
-                )
-                permissions = portfolio.get("board_buy_permissions")
-                blocker = entry_board_policy_blocker(
-                    profile, permissions, decision_date=decision_date
-                )
-                profiles[identity] = profile, blocker
-            except (
-                AttributeError,
-                KeyError,
-                LookupError,
-                TypeError,
-                ValueError,
-            ) as exc:
-                profiles[identity] = None, str(exc)
-        profile, blocker = profiles[identity]
-        if not blocker and str(row["symbol"]) not in entry_board_symbols(
-            profile["allowed_boards"], [str(row["symbol"])]
-        ):
-            blocker = "frozen_entry_board_policy"
-        if blocker:
-            blocked.append(
-                {
-                    "strategy_id": identity,
-                    "symbol": str(row["symbol"]),
-                    "reason": blocker,
-                }
-            )
-        else:
-            selected.append(row)
-    return selected, blocked
-
-
-def liquidity_rank(row):
-    return (
-        -float(row["ranking_liquidity"]),
-        str(row["symbol"]),
-        str(row["strategy_id"]),
-    )
-
-
-def allocate_ranked_account_signals(
-    signals,
-    *,
-    ranked_buys,
-    config,
-    decision_date,
-    portfolio,
-    policy,
-    cash_buffer_ratio,
-    db,
-):
-    """Reserve one shared account budget in the caller's explicit priority order."""
-    from domain.instrument import make_research_stock
-    from domain.research_targets import allocate_formula_targets
-
-    exits = [row for row in signals if row.get("direction") == "sell"]
-    exit_symbols = {str(row["symbol"]) for row in exits}
-    cash = _nonnegative_decimal(portfolio.get("cash"))
-    equity = _nonnegative_decimal(portfolio.get("total_equity"))
-    held = portfolio.get("stock_symbols") or []
-    values = portfolio.get("stock_position_market_values")
-    if values is None and not held:
-        values = {}
-    reason = None
-    if (
-        portfolio.get("fact_authority") != "persisted_valuation_snapshot"
-        or cash is None
-        or equity is None
-        or equity <= 0
-    ):
-        reason = "cash_evidence_missing"
-    if not isinstance(values, Mapping) or any(
-        not _nonnegative_decimal(values.get(symbol)) for symbol in held
-    ):
-        reason = reason or "position_value_evidence_missing"
-    position_values = {}
-    if isinstance(values, Mapping):
-        for symbol, value in values.items():
-            parsed = _nonnegative_decimal(value)
-            if parsed is None:
-                reason = "position_value_evidence_missing"
-                break
-            if parsed:
-                position_values[str(symbol)] = parsed
-    available = (
-        max(Decimal(0), cash - equity * cash_buffer_ratio)
-        if cash is not None and equity is not None
-        else Decimal(0)
-    )
-    if len(position_values) >= policy.allocation_slots:
-        # No sale has filled. Keep an explicit reason even when there are
-        # no exits or accepted entries to show on the decision report.
-        reason = reason or "position_limit"
-    selected, blocked, seen = [], [], set()
-    for row in ranked_buys:
-        symbol = str(row["symbol"])
-        if symbol in seen:
-            continue
-        seen.add(symbol)
-        blocker = reason or (
-            "account_exit_signal_conflict" if symbol in exit_symbols else None
-        )
-        if blocker:
-            blocked.append(
-                {
-                    "strategy_id": str(row["strategy_id"]),
-                    "symbol": symbol,
-                    "reason": blocker,
-                }
-            )
-            continue
-        current_portfolio = {
-            **portfolio,
-            "cash": available,
-            "stock_position_market_values": position_values,
-            "stock_symbols": list(position_values),
-        }
-        if row.get("portfolio_policy_id"):
-            accepted, rejected, allocation = _portfolio_account_signals(
-                [row],
-                portfolio=current_portfolio,
-                cash_buffer_ratio=Decimal(0),
-                decision_date=decision_date,
-                db=db,
-            )
-            selected.extend(accepted)
-            blocked.extend(rejected)
-        else:
-            board_reason = board_buy_blocker(
-                symbol, portfolio.get("board_buy_permissions"), decision_date
-            )
-            if board_reason:
-                identity = normalize_a_share_members([symbol])
-                blocked.append(
-                    {
-                        "strategy_id": row["strategy_id"],
-                        "symbol": symbol,
-                        "board": identity[0]["board"] if identity else "unknown",
-                        "reason": board_reason,
-                    }
-                )
-                continue
-            if len(position_values) >= policy.allocation_slots:
-                continue
-            price = _nonnegative_decimal(row.get("frozen_close"))
-            weight = _nonnegative_decimal(
-                row.get("target_weight", Decimal(1) / policy.allocation_slots)
-            )
-            if (
-                price is None
-                or price <= 0
-                or weight is None
-                or weight <= 0
-                or weight > 1
-            ):
-                blocked.append(
-                    {
-                        "strategy_id": str(row["strategy_id"]),
-                        "symbol": symbol,
-                        "reason": "frozen_price_or_target_invalid",
-                    }
-                )
-                continue
-
-            def cost(instrument, quote_price, quantity):
-                paid = modeled_stock_amount(
-                    config, instrument, quote_price, quantity, direction="buy"
-                )
-                if paid is None:
-                    return None
-                return max(paid, quote_price * quantity * (1 + policy.fee_buffer_rate))
-
-            lot = max(
-                make_research_stock(symbol, symbol).lot_size, Decimal(policy.lot_size)
-            )
-            weight = min(weight, Decimal(1) / policy.allocation_slots)
-            allocation = allocate_formula_targets(
-                entries=[symbol],
-                exits=sorted(exit_symbols),
-                position_values=position_values,
-                prices={symbol: price},
-                liquidity={symbol: Decimal(str(row["ranking_liquidity"]))},
-                lot_sizes={symbol: lot},
-                cash=available,
-                equity=equity,
-                buy_cost=cost,
-                max_positions=policy.allocation_slots,
-                max_symbol_weight=weight,
-                cash_buffer_ratio=Decimal(0),
-            )
-            quantity = allocation["entry_quantities"].get(symbol)
-            if quantity is None:
-                why = allocation["rejected_entries"].get(symbol, "already_held")
-                if why == "cash_or_lot_constraint":
-                    minimum = cost(symbol, price, lot)
-                    if minimum is None:
-                        why = "cost_quote_unavailable"
-                    elif available < minimum:
-                        why = "insufficient_cash_for_one_lot"
-            else:
-                why = entry_cost_blocker(config, symbol, price, quantity)
-            if why:
-                blocked.append(
-                    {"strategy_id": row["strategy_id"], "symbol": symbol, "reason": why}
-                )
-                continue
-            # Tasks persist weights as floats. For a partial reservation the
-            # nearest float can round below the exact lot (e.g. 1000/10500).
-            # Use the first representable weight covering the reserved amount,
-            # bounded by the original cap. The plan also caps the share count.
-            task_weight = float(weight)
-            if (quantity + lot) * price <= weight * equity:
-                partial = float(allocation["target_weights"][symbol])
-                if Decimal(str(partial)) * equity < quantity * price:
-                    partial = math.nextafter(partial, math.inf)
-                task_weight = min(task_weight, partial)
-            selected.append(
-                {
-                    **row,
-                    "target_weight": task_weight,
-                    "allocation_quantity": int(quantity),
-                }
-            )
-        if allocation is not None and symbol in allocation["entry_quantities"]:
-            # A policy-selected but account-blocked top name keeps its slot;
-            # replacing it with another name would change the validated ranking.
-            position_values[symbol] = allocation["entry_quantities"][symbol] * Decimal(
-                str(row["frozen_close"])
-            )
-            available -= allocation["purchase_costs"][symbol]
-    return [*exits, *selected], blocked
-
-
-def cash_buffer_ratio(config: Any) -> Decimal:
-    configured = getattr(config, "trading_plan_min_cash_buffer_ratio", None)
-    if configured is None:
-        configured = getattr(config, "min_cash_buffer_ratio", None)
-    ratio = _nonnegative_decimal(configured)
-    return ratio if ratio is not None and ratio <= 1 else _DEFAULT_CASH_BUFFER_RATIO
-
-
-def buy_candidates_cash_requirement(
-    buys: Sequence[Mapping[str, Any]],
-    *,
-    config: Any,
-    policy: Any,
-    live_quotes_by_symbol: Mapping[str, Decimal],
-    live_equity: Decimal,
-) -> Decimal | None:
-    """Compute fee-inclusive cash required by candidate buys without netting sells."""
-    from domain.instrument import make_research_stock
-
-    total_required = Decimal("0")
-    policy_lot_size = int(getattr(policy, "lot_size", 100) or 100)
-    config_lot_size = getattr(config, "lot_size", None)
-    for row in buys:
-        symbol = str(row["symbol"])
-        price = (
-            live_quotes_by_symbol.get(symbol)
-            or _nonnegative_decimal(row.get("frozen_close"))
-            or Decimal("0")
-        )
-        if price <= 0:
-            return None
-        lot_size = make_research_stock(symbol, symbol).lot_size
-        if (
-            isinstance(config_lot_size, int)
-            and not isinstance(config_lot_size, bool)
-            and config_lot_size > 0
-        ):
-            lot_size = max(lot_size, config_lot_size)
-        lot_size = max(lot_size, policy_lot_size)
-        planned_qty = _nonnegative_decimal(
-            row.get("allocation_quantity") or row.get("quantity")
-        )
-        quantity = (
-            max(planned_qty, Decimal(lot_size))
-            if planned_qty is not None and planned_qty > 0
-            else Decimal(lot_size)
-        )
-        if "allocation_quantity" in row and not row.get("portfolio_policy_id"):
-            if (
-                not planned_qty
-                or planned_qty % lot_size
-                or price * lot_size > live_equity / policy.allocation_slots
-                or entry_cost_blocker(config, symbol, price, planned_qty)
-            ):
-                return None
-            paid = modeled_stock_amount(
-                config, symbol, price, planned_qty, direction="buy"
-            )
-            if paid is None:
-                return None
-            total_required += paid
-            continue
-        gross = price * quantity
-        asset_class = str(row.get("asset_class") or "stock").strip().lower() or "stock"
-        fee = resolve_manual_trade_fee_breakdown(
-            config,
-            asset_class=asset_class,
-            direction="buy",
-            quantity=float(quantity),
-            price=float(price),
-            symbol=symbol,
-        )
-        configured_fee = (
-            _nonnegative_decimal(fee.total_fee) if fee is not None else None
-        )
-        total_required += gross + (configured_fee or Decimal("0"))
-    return total_required
-
-
 def portfolio_scan_binding(
     portfolio: Mapping[str, Any],
     *,
@@ -805,7 +282,7 @@ def portfolio_scan_binding(
     return result
 
 
-def _nonnegative_decimal(value: Any) -> Decimal | None:
+def nonnegative_decimal(value: Any) -> Decimal | None:
     if isinstance(value, bool) or value is None:
         return None
     try:
@@ -813,15 +290,6 @@ def _nonnegative_decimal(value: Any) -> Decimal | None:
     except (InvalidOperation, ValueError):
         return None
     return number if number.is_finite() and number >= 0 else None
-
-
-def _prefixed_sha256(value: Any) -> bool:
-    text = str(value or "")
-    return (
-        len(text) == 71
-        and text.startswith("sha256:")
-        and all(character in "0123456789abcdef" for character in text[7:])
-    )
 
 
 def decision_window_blockers(
@@ -1143,6 +611,8 @@ def evaluate_promoted_strategy_market(
             unavailable_policy_history.append(blocker)
             continue
         try:
+            if not isinstance(formula_ast, Mapping):
+                raise FormulaValidationError("formula_must_be_object")
             formula_ast = validate_formula_ast(formula_ast, universe_size=universe_size)
             truth = build_full_market_universe_truth(
                 snapshot=snapshot,
@@ -1269,169 +739,6 @@ def positive_float(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) and parsed > 0 else None
 
 
-def _portfolio_account_signals(
-    signals, *, portfolio, cash_buffer_ratio, decision_date, db
-):
-    """The same complete-capital kernel, adapted to current account facts."""
-    from domain.instrument import make_research_stock
-    from domain.research_targets import (
-        FORMULA_PORTFOLIO_POLICY_ID,
-        allocate_formula_targets,
-    )
-    from server.persistence.strategy_research import StrategyResearchAuditStore
-    from server.services.account.reviewed_fee_schedule import (
-        resolve_frozen_deployment_fee_schedule,
-    )
-
-    exits = [row for row in signals if row["direction"] == "sell"]
-    buys, blocked = {}, []
-    values = portfolio.get("stock_position_market_values")
-    equity = _nonnegative_decimal(portfolio.get("total_equity"))
-    cash = _nonnegative_decimal(portfolio.get("cash"))
-    reason = None
-    if not isinstance(values, Mapping) or any(
-        s not in values for s in portfolio.get("stock_symbols", [])
-    ):
-        reason = "position_value_evidence_missing"
-    if (
-        portfolio.get("fact_authority") != "persisted_valuation_snapshot"
-        or equity is None
-        or equity <= 0
-        or cash is None
-    ):
-        reason = "cash_evidence_missing"
-    calculators, capitals, validated_limits = {}, [], []
-    for row in sorted(
-        signals,
-        key=lambda item: (
-            -float(item.get("ranking_liquidity", 0)),
-            str(item["symbol"]),
-            str(item["strategy_id"]),
-        ),
-    ):
-        if row["direction"] != "buy":
-            continue
-        symbol = row["symbol"]
-        blocker = reason
-        if row.get("portfolio_policy_id") != FORMULA_PORTFOLIO_POLICY_ID:
-            blocker = blocker or "portfolio_policy_conflict"
-        if blocker is None:
-            try:
-                identity = row["strategy_id"]
-                if identity not in calculators:
-                    state = db.get_strategy_promotion_state_sync(identity)
-                    payload = json_object(state.get("payload_json"))
-                    validation = payload["readiness"]["deployment_validation"]
-                    final = StrategyResearchAuditStore(db._path).get_sealed_test(
-                        validation["final_evaluation_id"]
-                    )
-                    binding = final["evidence"]["reservation"]
-                    resolution = resolve_frozen_deployment_fee_schedule(
-                        db, binding["fee_schedule"], tuple(r["symbol"] for r in signals)
-                    )
-                    if not (
-                        date.fromisoformat(resolution.review.effective_start_date)
-                        <= date.fromisoformat(decision_date)
-                        <= date.fromisoformat(resolution.review.effective_end_date)
-                    ):
-                        blocker = "reviewed_fee_schedule_action_date_not_covered"
-                    else:
-                        calculators[identity] = resolution.commission_calc
-                        capitals.append(Decimal(str(validation["initial_cash"])))
-                        validated_limits.append(
-                            binding["publication_grant"]["risk_limits"]
-                        )
-                if blocker is None:
-                    buys.setdefault(symbol, row)
-            except (ValueError, KeyError, TypeError, LookupError, AttributeError):
-                blocker = "validated_account_execution_binding_unavailable"
-        if blocker:
-            blocked.append(
-                {
-                    "strategy_id": str(row["strategy_id"]),
-                    "symbol": str(symbol),
-                    "reason": blocker,
-                }
-            )
-    if not buys:
-        return exits, blocked, None
-    scoped_equity = min(equity, *capitals)
-    held_values = [
-        Decimal(str(value)) for value in values.values() if Decimal(str(value)) > 0
-    ]
-    for limits in validated_limits:
-        if (
-            len(held_values) > limits["max_positions"]
-            or sum(held_values, Decimal(0)) / scoped_equity
-            > Decimal(str(limits["max_gross_weight"]))
-            or max(held_values, default=Decimal(0)) / scoped_equity
-            > Decimal(str(limits["max_symbol_weight"]))
-        ):
-            blocked.extend(
-                {
-                    "strategy_id": str(row["strategy_id"]),
-                    "symbol": symbol,
-                    "reason": "current_portfolio_exceeds_publication_risk_bounds",
-                }
-                for symbol, row in buys.items()
-            )
-            return exits, blocked, None
-    prices = {symbol: Decimal(str(row["frozen_close"])) for symbol, row in buys.items()}
-    instruments = {symbol: make_research_stock(symbol, symbol) for symbol in buys}
-
-    from server.services.backtest.backtest_costs import quote_formula_purchase
-
-    def cost(symbol, price, quantity):
-        return quote_formula_purchase(
-            calculators[buys[symbol]["strategy_id"]],
-            instruments[symbol],
-            symbol,
-            price,
-            quantity,
-        )
-
-    try:
-        decision = allocate_formula_targets(
-            entries=list(buys),
-            exits=[row["symbol"] for row in exits],
-            position_values={s: Decimal(str(value)) for s, value in values.items()},
-            prices=prices,
-            liquidity={
-                s: Decimal(str(row["ranking_liquidity"])) for s, row in buys.items()
-            },
-            lot_sizes={s: item.lot_size for s, item in instruments.items()},
-            cash=cash,
-            equity=scoped_equity,
-            buy_cost=cost,
-            cash_buffer_ratio=cash_buffer_ratio,
-        )
-    except ValueError as exc:
-        blocked.extend(
-            {
-                "strategy_id": str(row["strategy_id"]),
-                "symbol": symbol,
-                "reason": "validated_cost_or_portfolio_constraint:" + str(exc),
-            }
-            for symbol, row in buys.items()
-        )
-        return exits, blocked, None
-    selected = []
-    for symbol in decision["selected_entries"]:
-        selected.append(
-            {
-                **buys[symbol],
-                "target_weight": float(
-                    decision["target_weights"][symbol] * scoped_equity / equity
-                ),
-            }
-        )
-    blocked.extend(
-        {"strategy_id": str(buys[s]["strategy_id"]), "symbol": s, "reason": why}
-        for s, why in decision["rejected_entries"].items()
-    )
-    return [*exits, *selected], blocked, decision
-
-
 def market_evaluation_cache_key(
     *,
     market_date: str,
@@ -1473,7 +780,7 @@ def market_evaluation_cache_key(
     receipts_key = tuple(sorted(str(r) for r in receipt_fingerprints if r))
     dates_key = tuple(str(d) for d in trading_dates)
     held_key = tuple(sorted(str(s) for s in held_symbols if s))
-    equity_dec = _nonnegative_decimal(total_equity)
+    equity_dec = nonnegative_decimal(total_equity)
     equity_key = str(equity_dec) if equity_dec is not None else str(total_equity)
     return (
         market_date,
@@ -1495,12 +802,8 @@ __all__ = [
     "PROMOTED_STRATEGY_SCAN_EVALUATION_POLICY_VERSION",
     "SHANGHAI_TIME_ZONE",
     "SIGNAL_SELECTION_POLICY",
-    "account_eligible_signals",
     "active_action_blockers",
-    "aggregate_ranked_signals",
     "automation_safety_blockers",
-    "board_buy_blocker",
-    "cash_buffer_ratio",
     "decision_window_blockers",
     "evaluate_promoted_strategy_market",
     "evaluate_strategy_signals",
@@ -1508,13 +811,11 @@ __all__ = [
     "history_start",
     "json_object",
     "market_evaluation_cache_key",
-    "policy_entry_signals",
     "portfolio_scan_binding",
     "positive_float",
     "prior_verified_trading_date",
     "promoted_history_start",
     "promoted_scan_evaluation_policy_fingerprint",
     "resolve_daily_bar_receipt_provider",
-    "select_ranked_signals",
     "truth_projection",
 ]

@@ -11,8 +11,8 @@ import pytest
 
 from server.ai_runtime.contracts import content_fingerprint
 from server.services.market.market_universe_truth import MarketUniversePolicy
+from server.services.strategy_scan.universe.allocation import cash_buffer_ratio
 from server.services.strategy_scan.universe.evaluation import (
-    cash_buffer_ratio,
     market_evaluation_cache_key,
     portfolio_scan_binding,
     promoted_scan_evaluation_policy_fingerprint,
@@ -662,3 +662,40 @@ def test_validation_reuses_evaluation_cache_without_recomputing(monkeypatch) -> 
     )
     assert eval_mock.call_count == 0
     assert "promoted_strategy_scan_market_universe_changed" in blockers_changed
+
+
+@pytest.mark.parametrize("stock_first", [True, False])
+def test_cash_validation_uses_only_stock_prices_for_overlapping_symbols(stock_first):
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from server.services.strategy_scan.universe.validation import _current_stock_prices
+
+    stock = {
+        "symbol": "000001",
+        "instrument_type": "stock",
+        "asset_type": "stock",
+        "price": "12.34",
+    }
+    other = {
+        "symbol": "000001",
+        "instrument_type": "index",
+        "asset_type": "index",
+        "price": "3456.78",
+    }
+    quotes = [stock, other] if stock_first else [other, stock]
+    quotes.extend(
+        [
+            {"symbol": "000002", "asset_type": "fund", "price": "2.4"},
+            {"symbol": "000003", "price": "1.2"},
+            {
+                "symbol": "000004",
+                "instrument_type": "stock",
+                "asset_type": "fund",
+                "price": "1.2",
+            },
+        ]
+    )
+    assert _current_stock_prices(
+        SimpleNamespace(get_latest_quotes_sync=lambda: quotes)
+    ) == {"000001": Decimal("12.34")}

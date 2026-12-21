@@ -2323,7 +2323,7 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
 
     # Re-allocation control when T-1 closes / allocation already require configured fees
     from server.services.portfolio.allocation import allocate_action_tasks
-    from server.services.strategy_scan.universe.evaluation import (
+    from server.services.strategy_scan.universe.allocation import (
         account_eligible_signals,
     )
 

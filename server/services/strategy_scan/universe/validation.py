@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any
@@ -20,16 +20,19 @@ from server.services.market.market_universe_truth import (
     MarketUniversePolicy,
     require_complete_market_universe_snapshot,
 )
-from server.services.strategy_scan.universe.evaluation import (
+from server.services.strategy_scan.universe.allocation import (
     account_eligible_signals,
-    active_action_blockers,
     aggregate_ranked_signals,
-    automation_safety_blockers,
     board_buy_blocker,
     buy_candidates_cash_requirement,
     cash_buffer_ratio,
+)
+from server.services.strategy_scan.universe.evaluation import (
+    active_action_blockers,
+    automation_safety_blockers,
     evaluate_promoted_strategy_market,
     market_evaluation_cache_key,
+    nonnegative_decimal,
     portfolio_scan_binding,
     prior_verified_trading_date,
     promoted_history_start,
@@ -42,14 +45,130 @@ from server.services.strategy_scan.universe.formula_inputs import (
 )
 
 
-def _nonnegative_decimal(value: Any) -> Decimal | None:
-    if isinstance(value, bool) or value is None:
-        return None
+def _current_stock_prices(db: Any) -> dict[str, Decimal]:
+    """An index or fund can share a code with an equity in the current quote store."""
+    if not hasattr(db, "get_latest_quotes_sync"):
+        return {}
+    prices = {}
+    for quote in db.get_latest_quotes_sync():
+        if (
+            quote.get("instrument_type", quote.get("asset_type")) != "stock"
+            or quote.get("asset_type", "stock") != "stock"
+        ):
+            continue
+        symbol = str(quote.get("symbol") or "")
+        price = nonnegative_decimal(quote.get("price"))
+        if symbol and price is not None and price > 0:
+            prices[symbol] = price
+    return prices
+
+
+def validate_current_market_and_portfolio_authority(
+    *,
+    db: Any,
+    config: Any,
+    policy: Any,
+    data_store: Any,
+    portfolio: Mapping[str, Any],
+    market: Mapping[str, Any],
+    decision_date: str,
+    market_date: str,
+    sells: Sequence[Mapping[str, Any]],
+    buys: Sequence[Mapping[str, Any]],
+    clock: Callable[[], datetime],
+) -> list[str]:
+    from server.services.account.valuation_snapshot import (
+        build_current_valuation_snapshot,
+    )
+
+    changed: list[str] = []
     try:
-        number = Decimal(str(value))
-    except Exception:
-        return None
-    return number if number.is_finite() and number >= 0 else None
+        valuation = build_current_valuation_snapshot(db, persist=False, now=clock())
+        if not is_asset_class_valuation_healthy(valuation, "stock"):
+            changed.append("current_portfolio_valuation_changed")
+        bound_ledger = portfolio.get("ledger_fingerprint")
+        if bound_ledger is not None:
+            bound_val_id = portfolio.get("valuation_snapshot_id")
+            if not bound_val_id or not hasattr(db, "get_valuation_snapshot_sync"):
+                changed.append("current_portfolio_bound_valuation_missing")
+            else:
+                raw_snap = db.get_valuation_snapshot_sync(bound_val_id)
+                if raw_snap is None:
+                    changed.append("current_portfolio_bound_valuation_missing")
+                else:
+                    bound_snap = valuation_snapshot_from_row(dict(raw_snap))
+                    if not is_asset_class_valuation_healthy(bound_snap, "stock"):
+                        changed.append("current_portfolio_bound_valuation_unhealthy")
+            if (
+                valuation.get("ledger_fingerprint") != bound_ledger
+                or int(valuation.get("ledger_cutoff_id") or 0)
+                != int(portfolio.get("ledger_cutoff_id") or 0)
+                or (
+                    valuation.get("cash") is not None
+                    and portfolio.get("cash") is not None
+                    and valuation.get("cash") != portfolio.get("cash")
+                )
+            ):
+                changed.append("current_portfolio_ledger_changed")
+            live_valuation = portfolio_stock_valuation_from_snapshot(
+                db, valuation, config=config
+            )
+            current_held = set(live_valuation["stock_symbols"])
+            for row in sells:
+                if str(row["symbol"]) not in current_held:
+                    changed.append(f"current_portfolio_holding_missing:{row['symbol']}")
+            reserve_ratio = cash_buffer_ratio(config)
+            live_cash = live_valuation["cash"]
+            live_equity = live_valuation["evaluation_equity"]
+            live_reserve = live_equity * reserve_ratio
+            live_available = max(Decimal(0), live_cash - live_reserve)
+            live_quotes_by_symbol = _current_stock_prices(db)
+            min_required_buy_cash = buy_candidates_cash_requirement(
+                buys,
+                config=config,
+                policy=policy,
+                live_quotes_by_symbol=live_quotes_by_symbol,
+                live_equity=live_equity,
+            )
+            if min_required_buy_cash is None or min_required_buy_cash > live_available:
+                changed.append("current_portfolio_cash_insufficient")
+        elif valuation.get("snapshot_id") != portfolio["valuation_snapshot_id"]:
+            changed.append("current_portfolio_valuation_changed")
+        if prior_verified_trading_date(db, decision_date) != market_date:
+            changed.append("current_market_session_changed")
+        snapshot = dict(
+            data_store.get_market_universe_snapshot(trade_date=market_date) or {}
+        )
+        if snapshot != market["snapshot"]:
+            changed.append("current_market_universe_changed")
+        receipts = resolve_daily_bar_receipts(
+            data_store=data_store,
+            start_date=market["history_start"],
+            end_date=market_date,
+            config=config,
+            snapshot=snapshot,
+        )
+        if receipts != market["receipts"]:
+            changed.append("current_market_receipts_changed")
+        if (
+            verified_trading_dates(
+                db,
+                start_date=market["history_start"],
+                end_date=market_date,
+            )
+            != market["trading_dates"]
+        ):
+            changed.append("current_market_calendar_changed")
+    except (
+        AttributeError,
+        KeyError,
+        LookupError,
+        OSError,
+        TypeError,
+        ValueError,
+    ):
+        changed.append("current_account_or_market_evidence_unavailable")
+    return changed
 
 
 def _verify_bound_valuation(
@@ -432,7 +551,11 @@ def current_scan_input_blockers(
         cache_key = market_evaluation_cache_key(
             market_date=market_date,
             snapshot_id=str(snapshot.get("snapshot_id") or ""),
-            receipt_fingerprints=[item.get("receipt_fingerprint") for item in receipts],
+            receipt_fingerprints=[
+                str(value)
+                for item in receipts
+                if (value := item.get("receipt_fingerprint"))
+            ],
             trading_dates=trading_dates,
             start_date=start_date,
             total_equity=evaluation_equity,
@@ -519,8 +642,8 @@ def current_scan_input_blockers(
                 if isinstance(current_permissions, Mapping)
                 else {}
             )
-            live_cash = _nonnegative_decimal(portfolio.get("cash"))
-            live_equity = _nonnegative_decimal(
+            live_cash = nonnegative_decimal(portfolio.get("cash"))
+            live_equity = nonnegative_decimal(
                 portfolio.get("total_equity") or portfolio.get("stock_equity")
             )
             live_reserve = (
@@ -531,13 +654,9 @@ def current_scan_input_blockers(
                 if live_cash is not None
                 else Decimal(0)
             )
-            live_quotes_by_symbol: dict[str, Decimal] = {}
-            if bound_ledger is not None and hasattr(db, "get_latest_quotes_sync"):
-                for q in db.get_latest_quotes_sync():
-                    sym = str(q.get("symbol") or "")
-                    q_price = _nonnegative_decimal(q.get("price"))
-                    if sym and q_price is not None and q_price > 0:
-                        live_quotes_by_symbol[sym] = q_price
+            live_quotes_by_symbol = (
+                _current_stock_prices(db) if bound_ledger is not None else {}
+            )
             buy_rows: list[Mapping[str, Any]] = []
             for row in selected_signals:
                 if row.get("direction") == "buy":

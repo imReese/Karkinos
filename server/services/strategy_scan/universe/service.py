@@ -41,27 +41,29 @@ from server.services.research.strategy_promotion_pipeline import (
     AI_SHADOW_STRATEGY_PREFIX,
     resolve_strategy_order_generation_gate,
 )
-from server.services.strategy_scan.universe.evaluation import (
-    SIGNAL_SELECTION_POLICY,
+from server.services.strategy_scan.universe.allocation import (
     account_eligible_signals,
-    active_action_blockers,
     aggregate_ranked_signals,
-    automation_safety_blockers,
     board_buy_blocker,
     buy_candidates_cash_requirement,
     cash_buffer_ratio,
+    policy_entry_signals,
+    quote_selection_scope,
+)
+from server.services.strategy_scan.universe.evaluation import (
+    SIGNAL_SELECTION_POLICY,
+    active_action_blockers,
+    automation_safety_blockers,
     decision_window_blockers,
     evaluate_promoted_strategy_market,
     history_start,
     json_object,
     market_evaluation_cache_key,
-    policy_entry_signals,
     portfolio_scan_binding,
     positive_float,
     prior_verified_trading_date,
     promoted_history_start,
     promoted_scan_evaluation_policy_fingerprint,
-    quote_selection_scope,
     resolve_daily_bar_receipt_provider,
     resolve_daily_bar_receipts,
     truth_projection,
@@ -75,135 +77,12 @@ from server.services.strategy_scan.universe.persistence import (
 from server.services.strategy_scan.universe.validation import (
     current_scan_input_blockers,
     portfolio_stock_symbols,
+    validate_current_market_and_portfolio_authority,
 )
 
 StrategyGateResolver = Callable[..., tuple[dict[str, Any], list[str]]]
 StrategyLoader = Callable[..., dict[str, Any]]
 SafetyGateReader = Callable[[], Mapping[str, Any]]
-
-
-def _nonnegative_decimal(value: Any) -> Decimal | None:
-    if isinstance(value, bool) or value is None:
-        return None
-    try:
-        number = Decimal(str(value))
-    except Exception:
-        return None
-    return number if number.is_finite() and number >= 0 else None
-
-
-def _validate_current_market_and_portfolio_authority(
-    *,
-    db: Any,
-    config: Any,
-    policy: Any,
-    data_store: Any,
-    portfolio: Mapping[str, Any],
-    market: Mapping[str, Any],
-    decision_date: str,
-    market_date: str,
-    sells: Sequence[Mapping[str, Any]],
-    buys: Sequence[Mapping[str, Any]],
-    clock: Callable[[], datetime],
-) -> list[str]:
-    from server.services.account.valuation_snapshot import (
-        build_current_valuation_snapshot,
-    )
-
-    changed: list[str] = []
-    try:
-        valuation = build_current_valuation_snapshot(db, persist=False, now=clock())
-        if not is_asset_class_valuation_healthy(valuation, "stock"):
-            changed.append("current_portfolio_valuation_changed")
-        bound_ledger = portfolio.get("ledger_fingerprint")
-        if bound_ledger is not None:
-            bound_val_id = portfolio.get("valuation_snapshot_id")
-            if not bound_val_id or not hasattr(db, "get_valuation_snapshot_sync"):
-                changed.append("current_portfolio_bound_valuation_missing")
-            else:
-                raw_snap = db.get_valuation_snapshot_sync(bound_val_id)
-                if raw_snap is None:
-                    changed.append("current_portfolio_bound_valuation_missing")
-                else:
-                    bound_snap = valuation_snapshot_from_row(dict(raw_snap))
-                    if not is_asset_class_valuation_healthy(bound_snap, "stock"):
-                        changed.append("current_portfolio_bound_valuation_unhealthy")
-            if (
-                valuation.get("ledger_fingerprint") != bound_ledger
-                or int(valuation.get("ledger_cutoff_id") or 0)
-                != int(portfolio.get("ledger_cutoff_id") or 0)
-                or (
-                    valuation.get("cash") is not None
-                    and portfolio.get("cash") is not None
-                    and valuation.get("cash") != portfolio.get("cash")
-                )
-            ):
-                changed.append("current_portfolio_ledger_changed")
-            live_valuation = portfolio_stock_valuation_from_snapshot(
-                db, valuation, config=config
-            )
-            current_held = set(live_valuation["stock_symbols"])
-            for row in sells:
-                if str(row["symbol"]) not in current_held:
-                    changed.append(f"current_portfolio_holding_missing:{row['symbol']}")
-            reserve_ratio = cash_buffer_ratio(config)
-            live_cash = live_valuation["cash"]
-            live_equity = live_valuation["evaluation_equity"]
-            live_reserve = live_equity * reserve_ratio
-            live_available = max(Decimal(0), live_cash - live_reserve)
-            live_quotes_by_symbol: dict[str, Decimal] = {}
-            if hasattr(db, "get_latest_quotes_sync"):
-                for q in db.get_latest_quotes_sync():
-                    sym = str(q.get("symbol") or "")
-                    q_price = _nonnegative_decimal(q.get("price"))
-                    if sym and q_price is not None and q_price > 0:
-                        live_quotes_by_symbol[sym] = q_price
-            min_required_buy_cash = buy_candidates_cash_requirement(
-                buys,
-                config=config,
-                policy=policy,
-                live_quotes_by_symbol=live_quotes_by_symbol,
-                live_equity=live_equity,
-            )
-            if min_required_buy_cash is None or min_required_buy_cash > live_available:
-                changed.append("current_portfolio_cash_insufficient")
-        elif valuation.get("snapshot_id") != portfolio["valuation_snapshot_id"]:
-            changed.append("current_portfolio_valuation_changed")
-        if prior_verified_trading_date(db, decision_date) != market_date:
-            changed.append("current_market_session_changed")
-        snapshot = dict(
-            data_store.get_market_universe_snapshot(trade_date=market_date) or {}
-        )
-        if snapshot != market["snapshot"]:
-            changed.append("current_market_universe_changed")
-        receipts = resolve_daily_bar_receipts(
-            data_store=data_store,
-            start_date=market["history_start"],
-            end_date=market_date,
-            config=config,
-            snapshot=snapshot,
-        )
-        if receipts != market["receipts"]:
-            changed.append("current_market_receipts_changed")
-        if (
-            verified_trading_dates(
-                db,
-                start_date=market["history_start"],
-                end_date=market_date,
-            )
-            != market["trading_dates"]
-        ):
-            changed.append("current_market_calendar_changed")
-    except (
-        AttributeError,
-        KeyError,
-        LookupError,
-        OSError,
-        TypeError,
-        ValueError,
-    ):
-        changed.append("current_account_or_market_evidence_unavailable")
-    return changed
 
 
 class PromotedStrategyUniverseScanService:
@@ -316,7 +195,9 @@ class PromotedStrategyUniverseScanService:
             or item.startswith("portfolio_instrument_type_unresolved:")
         ]
         if not promoted or market_date is None or fatal_evaluation_blockers:
-            truths, raw_signals, truth_blockers = {}, [], []
+            truths: dict[str, dict[str, Any]] = {}
+            raw_signals: list[dict[str, Any]] = []
+            truth_blockers: list[str] = []
         else:
             total_equity = portfolio["total_equity"]
             evaluation_equity = (
@@ -448,7 +329,7 @@ class PromotedStrategyUniverseScanService:
         blockers: list[str] = []
         if market_date is None or not promoted:
             return evidence, blockers
-        snapshot = dict(
+        snapshot: dict[str, Any] = dict(
             self._data_store.get_market_universe_snapshot(trade_date=market_date) or {}
         )
         if not snapshot:
@@ -755,6 +636,8 @@ class PromotedStrategyUniverseScanService:
                     build_current_valuation_snapshot,
                 )
 
+                if market_date is None:
+                    return ["current_market_session_changed"]
                 current, changed = self._resolve_promoted_strategies(decision_date)
                 changed.extend(
                     decision_window_blockers(
@@ -793,7 +676,7 @@ class PromotedStrategyUniverseScanService:
                                 "current_board_permission_changed:" + blocker
                             )
                 changed.extend(
-                    _validate_current_market_and_portfolio_authority(
+                    validate_current_market_and_portfolio_authority(
                         db=self._db,
                         config=self._config,
                         policy=self._policy,
@@ -891,6 +774,10 @@ class PromotedStrategyUniverseScanService:
             value = self._safety_gate_reader()
         except Exception as exc:
             return {"status": "unavailable", "error_type": type(exc).__name__}
+        return self._safety_status(value)
+
+    @staticmethod
+    def _safety_status(value: object) -> dict[str, Any]:
         if not isinstance(value, Mapping):
             return {"status": "unavailable"}
         return {

@@ -208,10 +208,8 @@ def build_research_simulation_action_preview(
         build_full_market_universe_truth,
         market_deployment_scope,
     )
-    from server.services.strategy_scan.universe.evaluation import (
-        board_buy_blocker,
-        formula_history_rows,
-    )
+    from server.services.strategy_scan.universe.allocation import board_buy_blocker
+    from server.services.strategy_scan.universe.evaluation import formula_history_rows
 
     source = dict(research_source or {})
     source_core = {

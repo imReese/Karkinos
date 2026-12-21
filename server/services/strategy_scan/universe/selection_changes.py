@@ -1,7 +1,7 @@
 """Bounded diagnostics for a rejected freeze. They never select or authorize."""
 
 from server.ai_runtime.contracts import content_fingerprint
-from server.services.strategy_scan.universe.evaluation import quote_selection_scope
+from server.services.strategy_scan.universe.allocation import quote_selection_scope
 
 
 def _changes(before, after):

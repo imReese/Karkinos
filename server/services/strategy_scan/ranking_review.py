@@ -21,7 +21,7 @@ from server.services.account.valuation import (
 from server.services.market.market_universe_automation import verified_trading_dates
 from server.services.market.market_universe_truth import MarketUniversePolicy
 from server.services.portfolio.entry_costs import modeled_stock_amount
-from server.services.strategy_scan.universe.evaluation import (
+from server.services.strategy_scan.universe.allocation import (
     allocate_ranked_account_signals,
     board_buy_blocker,
     liquidity_rank,

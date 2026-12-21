@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from fractions import Fraction
-from typing import TypeGuard
+from typing import TypedDict, TypeGuard
 
 RESEARCH_TARGET_POLICY_ID = "karkinos.research.target_weights.capped_proportional.v1"
 FORMULA_PORTFOLIO_POLICY_ID = "karkinos.research.session_portfolio.liquidity_slots.v1"
@@ -56,6 +56,18 @@ def _valid_weight(value: object) -> TypeGuard[Decimal]:
     return isinstance(value, Decimal) and value.is_finite() and value >= 0
 
 
+class FormulaAllocation(TypedDict):
+    """One session's allocation, before any order or fill."""
+
+    policy_id: str
+    target_weights: dict[str, Decimal]
+    selected_entries: list[str]
+    entry_quantities: dict[str, Decimal]
+    purchase_costs: dict[str, Decimal]
+    exit_symbols: list[str]
+    rejected_entries: dict[str, str]
+
+
 def allocate_formula_targets(
     *,
     entries: Sequence[str],
@@ -71,7 +83,7 @@ def allocate_formula_targets(
     max_symbol_weight: Decimal = Decimal("0.25"),
     max_gross_weight: Decimal = Decimal("0.97"),
     cash_buffer_ratio: Decimal = Decimal("0.03"),
-) -> dict[str, object]:
+) -> FormulaAllocation:
     """Allocate one complete session using actual book state and shared cash.
 
     Existing holdings retain their actual weight unless explicitly exited; the
