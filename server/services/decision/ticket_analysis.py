@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -11,6 +10,7 @@ from typing import Any
 
 from server.persistence.daily_candidate_outcome_store import ticket_morning_polls
 from server.persistence.database_identity import optional_database_path
+from server.persistence.decision_outcome_reviews import DecisionReviewDatabaseError
 from server.services.decision.daily_decision_evidence_contracts import (
     DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS,
     SHANGHAI_TZ,
@@ -219,7 +219,14 @@ def intraday_delivery(db, day: str) -> str:
             in ("expired", "failed", "notifier_unavailable", "not_configured")
         ):
             return status
-    except (TypeError, ValueError, AttributeError, LookupError, OSError, sqlite3.Error):
+    except (
+        TypeError,
+        ValueError,
+        AttributeError,
+        LookupError,
+        OSError,
+        DecisionReviewDatabaseError,
+    ):
         pass
     return "unverified"
 

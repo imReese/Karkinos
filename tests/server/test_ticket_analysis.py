@@ -12,6 +12,7 @@ from server.db import AppDatabase
 from server.services.decision.recommendation_scorecard import _ticket_results
 from server.services.decision.ticket_analysis import (
     add_ticket_analysis,
+    intraday_delivery,
     morning_timing,
     price_attribution,
 )
@@ -190,10 +191,7 @@ def test_review_anchors_to_matching_verified_poll_and_rejects_cross_feed(tmp_pat
 def test_intraday_receipt_cannot_claim_delivery_or_expose_provider_details(
     status, receipt, expected
 ):
-    import json
     from types import SimpleNamespace
-
-    from server.services.decision.ticket_analysis import intraday_delivery
 
     day = "2026-09-24"
     row = {
@@ -212,6 +210,12 @@ def test_intraday_receipt_cannot_claim_delivery_or_expose_provider_details(
         intraday_delivery(SimpleNamespace(get_automation_run_sync=lambda _: None), day)
         == "no_attempt"
     )
+
+
+def test_unreadable_notification_history_is_not_a_missing_attempt(tmp_path):
+    # A readable database without the automation schema cannot prove non-delivery.
+    db = AppDatabase(tmp_path / "uninitialized.db")
+    assert intraday_delivery(db, "2026-09-24") == "unverified"
 
 
 def test_second_sample_is_not_counted_when_a_quote_arrives_after_five_minutes():
