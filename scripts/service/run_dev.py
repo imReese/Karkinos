@@ -256,6 +256,15 @@ def port(value: str) -> int:
     return number
 
 
+def reload_exclusions() -> list[str]:
+    """WatchFiles compares absolute parent paths for directory exclusions."""
+    return [
+        str(ROOT / name)
+        for name in ("web", "tests", ".uv-cache", ".venv", ".run")
+        if (ROOT / name).is_dir()
+    ]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -352,10 +361,11 @@ def main(argv: list[str] | None = None) -> int:
                 "127.0.0.1",
                 "--port",
                 str(args.port),
-                "--reload-exclude",
-                "tests",
-                "--reload-exclude",
-                "web",
+                *(
+                    arg
+                    for path in reload_exclusions()
+                    for arg in ("--reload-exclude", path)
+                ),
             ],
             [
                 npm,

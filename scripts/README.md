@@ -75,7 +75,12 @@ including an empty `.env`, are preserved. A new custom workspace starts with AI 
 automatic market-data synchronization disabled and an empty `.env`; configure its
 `config/config.json` and `config/.env` explicitly before enabling those features.
 
-Development runs the Web UI with Vite HMR and the backend with reload:
+Development runs the Web UI with Vite HMR. Backend reload ignores the
+frontend, tests and local dependency and runtime directories, including
+`.uv-cache`, `.venv` and `.run`. Restart the managed runtime after changing
+dependencies or worker code so all processes use the same version.
+
+The development addresses are
 
 ```text
 Web: http://127.0.0.1:5173

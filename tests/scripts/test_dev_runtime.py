@@ -379,3 +379,22 @@ def test_caffeinate_boolean_parsing(tmp_path, monkeypatch, env_val, should_enabl
         assert caffeinate_commands[0] == ["/usr/bin/caffeinate", "-i", "-s"]
     else:
         assert len(caffeinate_commands) == 0
+
+
+def test_development_reload_excludes_nested_dependency_caches(tmp_path, monkeypatch):
+    from uvicorn import Config
+    from uvicorn.supervisors.watchfilesreload import FileFilter
+
+    root = tmp_path.resolve()
+    for name in (".uv-cache", ".venv", "tests", "web"):
+        (root / name).mkdir()
+    monkeypatch.setattr(run_dev, "ROOT", root)
+    monkeypatch.chdir(root)
+    config = Config(
+        "server:app", reload=True, reload_excludes=run_dev.reload_exclusions()
+    )
+    watch = FileFilter(config)
+    assert watch(root / "server" / "app.py")
+    assert not watch(root / ".uv-cache" / "builds-v0" / "lib" / "pkg" / "module.py")
+    assert not watch(root / ".venv" / "lib" / "site-packages" / "pkg" / "module.py")
+    assert not watch(root / "tests" / "server" / "test_decision.py")
