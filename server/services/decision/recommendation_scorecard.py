@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from contextlib import nullcontext
-from datetime import date
+from datetime import date, datetime, time
+from decimal import Decimal
 from statistics import fmean
 from typing import Any
 
@@ -13,7 +14,9 @@ from server.persistence.daily_candidate_outcome_store import (
 )
 from server.persistence.database_identity import optional_database_path
 from server.services.decision import daily_decision_report
+from server.services.decision.daily_decision_evidence_contracts import SHANGHAI_TZ
 from server.services.decision.daily_ticket_review import execution_state
+from server.services.decision.ticket_analysis import add_ticket_analysis
 from server.services.strategy_scan.outcomes import (
     evaluate_daily_candidate_outcomes,
     formal_directional_hits,
@@ -37,6 +40,12 @@ def _strategy_results(items: list[dict[str, Any]]) -> dict[str, Any]:
             if r.get("quote_cost_scenario")
         ]
         gains = [n for n in net if n > 0]
+        exits = [
+            row["horizons"][horizon]["price_move_pct"]
+            for row in items
+            if row["direction"] == "sell"
+            and row["horizons"][horizon]["status"] == "observed"
+        ]
         losses = [-n for n in net if n < 0]
         drawdowns = [r["close_drawdown_pct"] for r in buys if "close_drawdown_pct" in r]
         result.update(
@@ -45,6 +54,10 @@ def _strategy_results(items: list[dict[str, Any]]) -> dict[str, Any]:
             buy_excess_count=len(excess),
             buy_mean_excess_pp=fmean(excess) if excess else None,
             buy_net_count=len(net),
+            buy_net_win_count=len(gains),
+            buy_net_win_rate=len(gains) / len(net) if net else None,
+            sell_observed_count=len(exits),
+            sell_mean_avoided_move_pct=-fmean(exits) if exits else None,
             buy_mean_net_pct=fmean(net) if net else None,
             buy_payoff_ratio=fmean(gains) / fmean(losses) if gains and losses else None,
             buy_drawdown_count=len(drawdowns),
@@ -69,6 +82,47 @@ def _ranking_pairs(comparisons: list[dict[str, Any]]) -> dict[str, Any]:
     return results
 
 
+def _ticket_results(rows):
+    """Keep modeled results and linked execution deltas on separate denominators."""
+    result = {}
+    for side in ("buy", "sell"):
+        tickets = [r for r in rows if r["direction"] == side]
+        attributions = [r.get("attribution", {}) for r in tickets]
+        modeled = [a for a in attributions if "modeled_net" in a]
+        linked = [a for a in attributions if "fill_vs_limit" in a]
+
+        def total(group, key):
+            return (
+                str(sum((Decimal(a[key]) for a in group), Decimal(0)))
+                if group
+                else None
+            )
+
+        timing = [r.get("timing", {}) for r in tickets]
+        pairs = [t for t in timing if t.get("status") == "paired"]
+        result[side] = {
+            "tickets": len(tickets),
+            "paired": len(pairs),
+            "pending": sum(t.get("status") == "pending" for t in timing),
+            "unavailable": sum(
+                t.get("status") not in {"paired", "pending"} for t in timing
+            ),
+            "first_within": sum(t["first"]["within_limit"] for t in pairs),
+            "five_within": sum(t["five_minutes"]["within_limit"] for t in pairs),
+            "returned_after_five": sum(bool(t["return_after_five"]) for t in pairs),
+            "freeze_pairs": sum(
+                t["reference_kind"] == "decision_freeze" for t in pairs
+            ),
+            "modeled_count": len(modeled),
+            "modeled_gross": total(modeled, "modeled_gross"),
+            "modeled_fee": total(modeled, "modeled_fee"),
+            "modeled_net": total(modeled, "modeled_net"),
+            "linked_count": len(linked),
+            "fill_vs_limit": total(linked, "fill_vs_limit"),
+        }
+    return result
+
+
 def recommendation_scorecard(
     db: Any, config: Any, *, as_of: date | None = None
 ) -> dict[str, Any]:
@@ -81,6 +135,12 @@ def recommendation_scorecard(
     executions: Counter[str] = Counter()
     strategies: dict[str, list[dict[str, Any]]] = defaultdict(list)
     comparisons = []
+    tickets = []
+    screening: Counter[str] = Counter()
+    blocked_reasons: Counter[str] = Counter()
+    now = datetime.now(SHANGHAI_TZ)
+    if as_of is not None:
+        now = min(now, datetime.combine(as_of, time.max, SHANGHAI_TZ))
     path = optional_database_path(db)
     market = path.parent / "meta.db" if path else None
     with (
@@ -91,6 +151,7 @@ def recommendation_scorecard(
         # The index is newest first and includes sessions without a run. Until
         # five later sessions exist neither ranking horizon can contribute.
         for later_sessions, day in enumerate(days):
+            screening[(day.get("buy_screening") or {}).get("status") or "unknown"] += 1
             if day["status"] != "formal_candidate":
                 continue
             report = daily_decision_report.get_daily_decision_report(
@@ -116,6 +177,14 @@ def recommendation_scorecard(
                     for c in candidates
                 ),
             )
+            add_ticket_analysis(db, report, outcomes, now)
+            tickets.extend(candidates)
+            linked_scans = {row.get("scan_run_id") for row in candidates}
+            for scan in report["scans"]:
+                if scan["integrity_valid"] and scan["run_id"] in linked_scans:
+                    blocked_reasons.update(
+                        row["reason"] for row in scan["account_blocked_buys"]
+                    )
             for candidate, item in zip(candidates, outcomes["items"], strict=True):
                 executions[execution_state(candidate)] += 1
                 if candidate.get("account_review") and candidate.get("strategy_id"):
@@ -130,6 +199,9 @@ def recommendation_scorecard(
         "session_count": len(days),
         "sessions": dict(sessions),
         "ticket_count": executions.total(),
+        "ticket_results": _ticket_results(tickets),
+        "buy_screening_counts": dict(screening),
+        "blocked_buy_counts": dict(blocked_reasons),
         "execution_counts": dict(executions),
         "strategies": [
             {

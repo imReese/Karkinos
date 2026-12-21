@@ -956,6 +956,16 @@ def test_paired_ranking_uses_only_bound_history_and_the_same_last_slot(monkeypat
         < result["risk_adjusted_momentum"]["T+5"]["net_pct"]
     )
     assert result["liquidity"]["T+20"] == {"status": "pending"}
+    assert result["targets"]["T+5"] == sessions[4].isoformat()
+    assert result["held_slots"] == 3 and result["total_slots"] == 4
+    assert result["liquidity"]["entries"][0]["symbol"] == "600001"
+    assert result["risk_adjusted_momentum"]["entries"][0]["symbol"] != "600001"
+    assert [s["extra_cash"] for s in result["funding_scenarios"]] == [1000, 3000]
+    assert all(len(s["entries"]) <= 1 for s in result["funding_scenarios"])
+    assert result["liquidity"]["max_entry_correlation"] is None
+    scan["buy_screening"] = {"status": "incomplete"}
+    assert replay() is None
+    del scan["buy_screening"]
     reader.fingerprint = "revised"
     assert replay() is None
 
@@ -1152,6 +1162,10 @@ def test_scorecard_compares_only_observed_pairs_and_keeps_cost_denominators():
     )
     first = results["T+1"]
     assert first["directional_hit_rate"] == 0.5
+    assert first["buy_net_win_rate"] == 0.5
+    assert (
+        first["sell_observed_count"] == 1 and first["sell_mean_avoided_move_pct"] == 10
+    )
     assert (
         first["buy_net_count"],
         first["buy_mean_net_pct"],

@@ -138,6 +138,7 @@ def account_execution_review(
                 <= DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS
                 and (path := optional_database_path(db)) is not None
             ):
+                plan["quote_source"] = source
                 plan["poll_run_id"] = verified_ticket_quote_run(
                     path,
                     symbol=candidate["symbol"],
@@ -211,6 +212,7 @@ def _account_facts(db: Any, candidate: dict[str, Any]) -> dict[str, Any]:
             "status": "fills_linked",
             "quantity": str(shares),
             "average_price": str(amount / shares),
+            "gross_amount": str(amount),
             "commission": str(commission) if commission is not None else None,
             "fill_count": len(fills),
         }

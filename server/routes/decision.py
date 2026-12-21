@@ -168,6 +168,7 @@ def create_router() -> APIRouter:
             get_daily_decision_report,
         )
         from server.services.decision.daily_ticket_review import add_ticket_observations
+        from server.services.decision.ticket_analysis import add_ticket_analysis
         from server.services.strategy_scan.daily_candidate_outcomes import (
             evaluate_daily_candidate_outcomes,
         )
@@ -189,8 +190,10 @@ def create_router() -> APIRouter:
                 config=getattr(state, "config", None),
                 compare_priority=compare_priority,
             )
+            observed_at = datetime.now(timezone.utc)
+            await asyncio.to_thread(add_ticket_observations, db, report, observed_at)
             await asyncio.to_thread(
-                add_ticket_observations, db, report, datetime.now(timezone.utc)
+                add_ticket_analysis, db, report, outcomes, observed_at
             )
             return {**report, "candidate_outcomes": outcomes}
         except ValueError as exc:

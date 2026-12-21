@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import date, timedelta
 from decimal import Decimal
+from itertools import combinations
 from typing import Any
 
 import pandas as pd
@@ -88,6 +90,8 @@ def _measure(entries, *, first, last, as_of, receipts, provider, config, availab
 
 def compare_rankings(db, config, scan, *, report_day, receipts, sessions, as_of):
     """Compare one manual selection with an alternate rank, with no new market I/O."""
+    if (scan.get("buy_screening") or {}).get("status") in {"incomplete", "partial"}:
+        return None
     if not scan.get("integrity_valid") or scan.get("status") not in {
         "completed",
         "blocked",
@@ -158,6 +162,40 @@ def compare_rankings(db, config, scan, *, report_day, receipts, sessions, as_of)
         common = [row for row in buys if row["symbol"] in scores]
         if not common:
             return None
+        policy = MarketUniversePolicy()
+
+        def allocate(ranked, extra=Decimal(0)):
+            chosen, _ = allocate_ranked_account_signals(
+                raw,
+                ranked_buys=ranked,
+                config=config,
+                decision_date=day,
+                portfolio={
+                    **portfolio,
+                    "cash": portfolio["cash"] + extra,
+                    "total_equity": equity + extra,
+                },
+                policy=policy,
+                cash_buffer_ratio=ratio,
+                db=db,
+            )
+            return [row for row in chosen if row["direction"] == "buy"]
+
+        def correlation(entries):
+            if len(entries) < 2:
+                return None
+            symbols = [row["symbol"] for row in entries]
+            returns = panel[symbols].pct_change(fill_method=None).iloc[1:]
+            matrix = returns.corr(min_periods=20)
+            pairs = [float(matrix.at[a, b]) for a, b in combinations(symbols, 2)]
+            return max(pairs) if all(math.isfinite(x) for x in pairs) else None
+
+        def quantities(entries):
+            return [
+                {"symbol": r["symbol"], "shares": int(r["allocation_quantity"])}
+                for r in entries
+            ]
+
         result: dict[str, Any] = {
             "research_only": True,
             "authorizes_execution": False,
@@ -166,6 +204,16 @@ def compare_rankings(db, config, scan, *, report_day, receipts, sessions, as_of)
             "market_date": days[-1],
             "cost_basis": "current_config_hypothetical",
             "entry": sessions[0].isoformat(),
+            "targets": {
+                f"T+{n}": sessions[n - 1].isoformat() if len(sessions) >= n else None
+                for n in (5, 20)
+            },
+            "available_cash": str(available),
+            "held_slots": len(portfolio["stock_symbols"]),
+            "total_slots": policy.allocation_slots,
+            "reserve_ratio": str(ratio),
+            "board_excluded_count": sum(r["direction"] == "buy" for r in raw)
+            - len(buys),
         }
         for key, rank in (
             ("liquidity", liquidity_rank),
@@ -174,19 +222,11 @@ def compare_rankings(db, config, scan, *, report_day, receipts, sessions, as_of)
                 lambda row: (-scores[row["symbol"]], liquidity_rank(row)),
             ),
         ):
-            chosen, _ = allocate_ranked_account_signals(
-                raw,
-                ranked_buys=sorted(common, key=rank),
-                config=config,
-                decision_date=day,
-                portfolio=portfolio,
-                policy=MarketUniversePolicy(),
-                cash_buffer_ratio=ratio,
-                db=db,
-            )
-            entries = [row for row in chosen if row["direction"] == "buy"]
+            entries = allocate(sorted(common, key=rank))
             result[key] = {
                 "entry_count": len(entries),
+                "entries": quantities(entries),
+                "max_entry_correlation": correlation(entries),
                 **{
                     f"T+{n}": _measure(
                         entries,
@@ -201,6 +241,17 @@ def compare_rankings(db, config, scan, *, report_day, receipts, sessions, as_of)
                     for n in (5, 20)
                 },
             }
+        # Cash scenarios only resize the original, board-permitted pool.
+        # No missing stock is recovered, no exit is funded before it fills.
+        if len(common) == len(buys):
+            ranked = sorted(common, key=liquidity_rank)
+            result["funding_scenarios"] = [
+                {
+                    "extra_cash": increment,
+                    "entries": quantities(allocate(ranked, Decimal(increment))),
+                }
+                for increment in (1000, 3000)
+            ]
         return result
     except (
         AttributeError,

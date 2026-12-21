@@ -265,6 +265,44 @@ def verified_ticket_quote_run(
     return None
 
 
+def _visible_polls(
+    conn: sqlite3.Connection, *, symbol: str, after: datetime, through: datetime
+) -> list[sqlite3.Row | None]:
+    """Preserve gaps and test ambiguity only among rows visible at the cutoff."""
+    rows = conn.execute(
+        _TICKET_POLLS
+        + """
+        AND q.quote_instant_utc>? AND q.quote_instant_utc<=?
+        ORDER BY q.quote_instant_utc, q.id""",
+        (
+            symbol,
+            quote_timestamp_instant(after).isoformat(timespec="microseconds"),
+            quote_timestamp_instant(through).isoformat(timespec="microseconds"),
+        ),
+    )
+    visible = []
+    for row in rows:
+        created = quote_timestamp_instant(row["created_at"])
+        if created == quote_timestamp_instant(None):
+            raise ValueError("ticket_quote_insertion_time_missing")
+        if (
+            created <= through
+            and quote_timestamp_instant(row["finished_at"]) <= through
+        ):
+            visible.append(row)
+    result: list[sqlite3.Row | None] = []
+    for index, row in enumerate(visible):
+        ambiguous = any(
+            0 <= i < len(visible)
+            and visible[i]["quote_instant_utc"] == row["quote_instant_utc"]
+            for i in (index - 1, index + 1)
+        )
+        result.append(
+            row if not ambiguous and _verified_poll(row, symbol, through) else None
+        )
+    return result
+
+
 def recent_ticket_polls(
     app_path: Path, *, symbol: str, after: datetime, as_of: datetime
 ) -> list[dict[str, Any]]:
@@ -272,38 +310,10 @@ def recent_ticket_polls(
     try:
         with closing(connect_sqlite(app_path, readonly=True)) as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                _TICKET_POLLS
-                + """
-                AND q.quote_instant_utc>? AND q.quote_instant_utc<=?
-                ORDER BY q.quote_instant_utc DESC, q.id DESC""",
-                (
-                    symbol,
-                    quote_timestamp_instant(after).isoformat(timespec="microseconds"),
-                    quote_timestamp_instant(as_of).isoformat(timespec="microseconds"),
-                ),
-            ).fetchall()
-        # A later write may carry an earlier exchange timestamp. Exclude
-        # rows still invisible at the cutoff before checking adjacency, even
-        # if the delayed tick would have invalidated the crossing.
-        visible = []
-        for row in rows:
-            created = quote_timestamp_instant(row["created_at"])
-            if created == quote_timestamp_instant(None):
-                return []
-            if (
-                created <= as_of
-                and quote_timestamp_instant(row["finished_at"]) <= as_of
-            ):
-                visible.append(row)
+            visible = _visible_polls(conn, symbol=symbol, after=after, through=as_of)
         verified = []
-        for index, row in enumerate(visible):
-            if (
-                index + 1 < len(visible)
-                and visible[index + 1]["quote_instant_utc"] == row["quote_instant_utc"]
-            ):
-                break
-            if not _verified_poll(row, symbol, as_of):
+        for row in reversed(visible):
+            if row is None:
                 break
             verified.append(
                 {
@@ -314,6 +324,94 @@ def recent_ticket_polls(
         return verified
     except (OSError, sqlite3.Error, ValueError, TypeError):
         return []
+
+
+def ticket_morning_polls(
+    app_path: Path,
+    *,
+    symbol: str,
+    run_id: str,
+    source: str,
+    reference: datetime,
+    limit: Decimal,
+    published: datetime,
+    through: datetime,
+    scheduled: bool,
+) -> list[tuple[datetime, datetime, Decimal] | None] | None:
+    """Read observations tied to one verified ticket. Gaps break adjacency."""
+    try:
+        with closing(connect_sqlite(app_path, readonly=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("BEGIN")
+            anchors = conn.execute(
+                """SELECT q.timestamp,q.quote_source,q.price,q.created_at,q.provider_name,r.finished_at,r.trigger
+                   FROM quote_snapshots q JOIN quote_fetch_runs r ON q.fetch_run_id=r.run_id
+                   WHERE q.fetch_run_id=? AND q.symbol=? AND q.asset_class='stock'
+                     AND q.instrument_type='stock' AND q.stale_reason IS NULL
+                     AND q.quote_status IN ('live','confirmed')
+                     AND r.status='success' AND r.failure_count=0""",
+                (run_id, symbol),
+            ).fetchall()
+            if len(anchors) != 1:
+                return None
+            anchor = anchors[0]
+            if not (
+                anchor["trigger"]
+                == (
+                    "scheduler_poll"
+                    if scheduled
+                    else "daily_candidate_signal_quote_freeze"
+                )
+                and anchor["provider_name"]
+                and source
+                and anchor["quote_source"] == source
+                and _positive_decimal(anchor["price"]) == limit
+                and quote_timestamp_instant(anchor["timestamp"]) == reference
+                and reference
+                <= quote_timestamp_instant(anchor["finished_at"])
+                <= published
+                and quote_timestamp_instant(None)
+                < quote_timestamp_instant(anchor["created_at"])
+                <= published
+            ):
+                return None
+            if scheduled:
+                polls = conn.execute(
+                    _TICKET_POLLS
+                    + " AND q.quote_instant_utc=? AND r.run_id IS NOT NULL",
+                    (
+                        symbol,
+                        quote_timestamp_instant(reference).isoformat(
+                            timespec="microseconds"
+                        ),
+                    ),
+                ).fetchall()
+                if (
+                    len(polls) != 1
+                    or polls[0]["run_id"] != run_id
+                    or not _verified_poll(polls[0], symbol, published)
+                ):
+                    return None
+            rows = _visible_polls(conn, symbol=symbol, after=published, through=through)
+        points: list[tuple[datetime, datetime, Decimal] | None] = []
+        for row in rows:
+            if (
+                row is None
+                or row["quote_source"] != source
+                or row["provider_name"] != anchor["provider_name"]
+            ):
+                points.append(None)
+                continue
+            stamp = quote_timestamp_instant(row["timestamp"])
+            visible = max(
+                stamp,
+                quote_timestamp_instant(row["created_at"]),
+                quote_timestamp_instant(row["finished_at"]),
+            )
+            points.append((stamp, visible, Decimal(str(row["price"]))))
+        return points
+    except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError):
+        return None
 
 
 class CandidateOutcomeReceiptReader:
