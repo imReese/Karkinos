@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -18,7 +19,7 @@ NOW = datetime.fromisoformat("2026-09-24T10:02:04+08:00")
 PUBLISHED = NOW.replace(hour=9, minute=37)
 
 
-def _publish(db, at, price, source="fixture_live"):
+def _publish(db, at, price, source="fixture_live", *, visible_at=None):
     run_id = f"poll:{at.isoformat()}"
     db.create_quote_fetch_run(
         run_id=run_id,
@@ -46,18 +47,22 @@ def _publish(db, at, price, source="fixture_live"):
             fetch_run_id=run_id,
         )
     )
-    db.finish_quote_fetch_run(
-        run_id=run_id,
-        finished_at=(at + timedelta(seconds=2)).isoformat(),
-        status="success",
-        success_count=1,
-        metadata={
-            "trigger": "scheduler_poll",
-            "success_symbols": ["600869"],
-            "asset_types": ["stock"],
-            "symbols": ["600869"],
-        },
-    )
+    # Match the database materialization clock to the simulated fetch.
+    # A late write must not appear in an earlier alert check.
+    visible = visible_at or at + timedelta(seconds=2)
+    with patch.object(db._financial_facts, "_now", lambda tz: visible.astimezone(tz)):
+        db.finish_quote_fetch_run(
+            run_id=run_id,
+            finished_at=(at + timedelta(seconds=2)).isoformat(),
+            status="success",
+            success_count=1,
+            metadata={
+                "trigger": "scheduler_poll",
+                "success_symbols": ["600869"],
+                "asset_types": ["stock"],
+                "symbols": ["600869"],
+            },
+        )
 
 
 def _ticket(db, side, now=NOW):
@@ -204,3 +209,68 @@ def test_no_validity_across_lunch_or_untyped_opt_in(tmp_path):
         _validate_notification_config(
             {"type": "wechat", "intraday_ticket_alerts": "false"}
         )
+
+
+@pytest.mark.parametrize(
+    "side,prices", [("buy", [22.1, 22.0, 21.99]), ("sell", [21.9, 22.0, 22.01])]
+)
+def test_delayed_check_catches_a_still_valid_crossing_once(
+    tmp_path, monkeypatch, side, prices
+):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    for seconds, price in zip((125, 65, 5), prices, strict=True):
+        _publish(db, NOW - timedelta(seconds=seconds), price)
+    monkeypatch.setattr(
+        ticket_alerts,
+        "published_ticket_summary",
+        lambda *_: {"ticket_review": _ticket(db, side)},
+    )
+    events = ticket_alerts._record_returns(db, NOW, lambda: NOW)
+    assert len(events) == 1
+    assert (
+        events[0]["observation"]["timestamp"]
+        == (NOW - timedelta(seconds=65)).isoformat()
+    )
+    assert not ticket_alerts._record_returns(db, NOW, lambda: NOW)
+
+
+@pytest.mark.parametrize("middle,source", [(310, "fixture_live"), (65, "other")])
+def test_delayed_alert_never_bridges_stale_or_mixed_quotes(tmp_path, middle, source):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    _publish(db, NOW - timedelta(seconds=middle + 15), 22.1, source)
+    _publish(db, NOW - timedelta(seconds=middle), 22, source)
+    _publish(db, NOW - timedelta(seconds=5), 21.99)
+    assert not ticket_alerts._return_to_limit(
+        db, _ticket(db, "buy")["entries"][0], PUBLISHED, NOW
+    )
+
+
+def test_alert_does_not_use_a_quote_written_after_the_check(tmp_path):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    _publish(db, NOW - timedelta(seconds=70), 22.1)
+    _publish(db, NOW - timedelta(seconds=10), 22, visible_at=NOW + timedelta(seconds=1))
+    assert not ticket_alerts._return_to_limit(
+        db, _ticket(db, "buy")["entries"][0], PUBLISHED, NOW
+    )
+
+
+def test_late_outside_tick_cannot_erase_a_previously_visible_crossing(tmp_path):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    _publish(db, NOW - timedelta(seconds=125), 22.1)
+    _publish(db, NOW - timedelta(seconds=65), 22)
+    row = _ticket(db, "buy")["entries"][0]
+    _publish(
+        db, NOW - timedelta(seconds=3), 22.1, visible_at=NOW + timedelta(seconds=2)
+    )
+    assert (
+        ticket_alerts._return_to_limit(db, row, PUBLISHED, NOW)
+        == row["last_observation"]
+    )
+    assert (
+        ticket_alerts._return_to_limit(db, row, PUBLISHED, NOW + timedelta(seconds=3))
+        is None
+    )

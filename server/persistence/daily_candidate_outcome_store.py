@@ -189,6 +189,50 @@ def read_frozen_stock_quotes(
         return {}
 
 
+# Keep unverified rows in a range read: dropping one could manufacture a
+# transition between two prices that were never consecutive observations.
+_TICKET_POLLS = """
+    SELECT q.price, q.timestamp, q.quote_source, q.provider_name, q.quote_instant_utc,
+           q.created_at, r.finished_at, r.run_id, r.metadata_json, r.success_count,
+           r.cache_hit_count, r.error_message
+      FROM quote_snapshots q LEFT JOIN quote_fetch_runs r
+        ON q.fetch_run_id=r.run_id AND q.asset_class='stock'
+       AND q.quote_status='live' AND q.provider_status='live'
+       AND q.stale_reason IS NULL AND q.captured_reason='scheduler_poll'
+       AND q.provider_name=r.provider AND r.asset_type='stock'
+       AND r.trigger='scheduler_poll' AND r.status='success'
+       AND r.success_count>0 AND r.failure_count=0
+     WHERE q.symbol=? AND q.instrument_type='stock'
+"""
+
+
+def _verified_poll(row: sqlite3.Row, symbol: str, cutoff: datetime) -> bool:
+    if not row["run_id"] or _positive_decimal(row["price"]) is None:
+        return False
+    meta = json.loads(row["metadata_json"])
+    count = row["success_count"]
+    finished = row["finished_at"]
+    instant = quote_timestamp_instant(row["timestamp"])
+    return (
+        isinstance(meta, dict)
+        and meta.get("trigger") == "scheduler_poll"
+        and isinstance(meta.get("success_symbols"), list)
+        and meta["success_symbols"].count(symbol) == 1
+        and count == len(meta["success_symbols"])
+        and meta.get("quote_publication_completion_fingerprint")
+        == _completion_digest(
+            meta,
+            finished,
+            count,
+            row["cache_hit_count"],
+            row["error_message"],
+            scheduler=True,
+        )
+        and instant.isoformat(timespec="microseconds") == row["quote_instant_utc"]
+        and instant <= quote_timestamp_instant(finished) <= cutoff
+    )
+
+
 def verified_ticket_quote_run(
     app_path: Path,
     *,
@@ -202,40 +246,74 @@ def verified_ticket_quote_run(
     instant = quote_timestamp_instant(stamp)
     try:
         with closing(connect_sqlite(app_path, readonly=True)) as conn:
+            conn.row_factory = sqlite3.Row
             rows = conn.execute(
-                """SELECT q.price, q.timestamp, q.quote_source, r.finished_at, r.run_id,
-                          r.metadata_json, r.success_count, r.cache_hit_count, r.error_message
-                   FROM quote_snapshots q JOIN quote_fetch_runs r ON q.fetch_run_id=r.run_id
-                   WHERE q.symbol=? AND q.instrument_type='stock' AND q.asset_class='stock'
-                     AND q.quote_instant_utc=? AND q.quote_status='live' AND q.provider_status='live'
-                     AND q.stale_reason IS NULL AND q.captured_reason='scheduler_poll'
-                     AND q.provider_name=r.provider AND r.asset_type='stock'
-                     AND r.trigger='scheduler_poll' AND r.status='success'
-                     AND r.success_count>0 AND r.failure_count=0""",
+                _TICKET_POLLS + " AND q.quote_instant_utc=? AND r.run_id IS NOT NULL",
                 (symbol, instant.isoformat(timespec="microseconds")),
             ).fetchall()
         if len(rows) != 1:
             return None
-        value, timestamp, origin, finished, run_id, raw, count, cached, error = rows[0]
-        meta = json.loads(raw)
-        if not isinstance(meta, dict):
-            return None
+        row = rows[0]
         if (
-            origin == source
-            and meta.get("trigger") == "scheduler_poll"
-            and isinstance(meta.get("success_symbols"), list)
-            and meta["success_symbols"].count(symbol) == 1
-            and count == len(meta["success_symbols"])
-            and meta.get("quote_publication_completion_fingerprint")
-            == _completion_digest(meta, finished, count, cached, error, scheduler=True)
-            and quote_timestamp_instant(timestamp) == instant
-            and instant <= quote_timestamp_instant(finished) <= published
-            and _positive_decimal(value) == price
+            row["quote_source"] == source
+            and _positive_decimal(row["price"]) == price
+            and _verified_poll(row, symbol, published)
         ):
-            return str(run_id)
+            return str(row["run_id"])
     except (OSError, sqlite3.Error, ValueError, TypeError):
         return None
     return None
+
+
+def recent_ticket_polls(
+    app_path: Path, *, symbol: str, after: datetime, as_of: datetime
+) -> list[dict[str, Any]]:
+    """Return the contiguous verified tail within a bounded alert window, newest first."""
+    try:
+        with closing(connect_sqlite(app_path, readonly=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                _TICKET_POLLS
+                + """
+                AND q.quote_instant_utc>? AND q.quote_instant_utc<=?
+                ORDER BY q.quote_instant_utc DESC, q.id DESC""",
+                (
+                    symbol,
+                    quote_timestamp_instant(after).isoformat(timespec="microseconds"),
+                    quote_timestamp_instant(as_of).isoformat(timespec="microseconds"),
+                ),
+            ).fetchall()
+        # A later write may carry an earlier exchange timestamp. Exclude
+        # rows still invisible at the cutoff before checking adjacency, even
+        # if the delayed tick would have invalidated the crossing.
+        visible = []
+        for row in rows:
+            created = quote_timestamp_instant(row["created_at"])
+            if created == quote_timestamp_instant(None):
+                return []
+            if (
+                created <= as_of
+                and quote_timestamp_instant(row["finished_at"]) <= as_of
+            ):
+                visible.append(row)
+        verified = []
+        for index, row in enumerate(visible):
+            if (
+                index + 1 < len(visible)
+                and visible[index + 1]["quote_instant_utc"] == row["quote_instant_utc"]
+            ):
+                break
+            if not _verified_poll(row, symbol, as_of):
+                break
+            verified.append(
+                {
+                    key: row[key]
+                    for key in ("timestamp", "price", "quote_source", "provider_name")
+                }
+            )
+        return verified
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return []
 
 
 class CandidateOutcomeReceiptReader:
@@ -341,9 +419,11 @@ class CandidateOutcomeReceiptReader:
                WHERE trade_date=? AND provider_name=?""",
             key,
         ).fetchone()
+        result: tuple[dict[str, Any] | None, str | None]
         if row is None:
             result = (None, "horizon_receipt_missing")
         else:
+            records = None
             try:
                 receipt = json.loads(str(row["receipt_json"]))
                 valid = (
@@ -361,7 +441,7 @@ class CandidateOutcomeReceiptReader:
                 )
             except (KeyError, TypeError, ValueError, sqlite3.Error):
                 valid = False
-            if not valid:
+            if not valid or records is None:
                 result = (None, "daily_receipt_unverified")
             elif stock_receipt_uses_provider_units(receipt):
                 result = (None, "historical_price_basis_unverified")

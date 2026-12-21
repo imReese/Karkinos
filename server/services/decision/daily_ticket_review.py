@@ -71,6 +71,18 @@ def _last_mark(
         return None
     limit = Decimal(candidate["account_review"]["plan"]["limit_price"])
     side = candidate.get("direction")
+    return ticket_mark(at, price, row["provider_name"], side, limit, session_end)
+
+
+def ticket_mark(
+    at: datetime,
+    price: Decimal,
+    provider: str,
+    side: str | None,
+    limit: Decimal,
+    session_end: datetime,
+) -> dict[str, Any]:
+    """The display and a delayed alert must use the same price and expiry rules."""
     within_limit = (
         price <= limit if side == "buy" else price >= limit if side == "sell" else None
     )
@@ -79,7 +91,7 @@ def _last_mark(
     return {
         "timestamp": at.isoformat(),
         "price": str(price),
-        "provider": row["provider_name"],
+        "provider": provider,
         "change_from_limit_pct": float((price / limit - 1) * 100),
         "within_limit": within_limit,
         "valid_until": expires.isoformat(),

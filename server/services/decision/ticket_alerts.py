@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from server.contracts.financial_values import decimal_from_mapping
-from server.persistence.daily_candidate_outcome_store import verified_ticket_quote_run
+from server.persistence.daily_candidate_outcome_store import recent_ticket_polls
 from server.persistence.database_identity import optional_database_path
 from server.services.decision.daily_decision_evidence_contracts import (
     DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS,
@@ -19,64 +19,74 @@ from server.services.decision.daily_decision_evidence_cycle import (
     send_daily_notification,
 )
 from server.services.decision.daily_decision_evidence_values import aware_datetime
-from server.services.decision.daily_ticket_review import published_ticket_summary
+from server.services.decision.daily_ticket_review import (
+    published_ticket_summary,
+    ticket_mark,
+)
 from server.services.market.hours import cn_session_close, get_shanghai_now
 
 
 def _return_to_limit(
     db: Any, row: dict[str, Any], published: datetime, now: datetime
-) -> bool:
+) -> dict[str, Any] | None:
+    """Find the start of the current uninterrupted, still-fresh in-limit run."""
     mark = row.get("last_observation") or {}
     if (
         row["actual"]["status"] != "no_linked_record"
         or mark.get("within_limit") is not True
     ):
-        return False
+        return None
     expires = aware_datetime(mark.get("valid_until"))
     at = aware_datetime(mark.get("timestamp"))
     path = optional_database_path(db)
-    if not (path and at and expires and published < at <= now < expires):
-        return False
-    quotes = db.get_recent_quote_snapshots_sync(
-        row["symbol"], 2, instrument_type="stock"
-    )
-    if len(quotes) != 2:
-        return False
-    current, prior = quotes
-    before = aware_datetime(prior.get("timestamp"))
+    session_end = cn_session_close(now)
     if not (
-        before
-        and published < before < at
-        and (at - before).total_seconds() <= DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS
-        and cn_session_close(before) == cn_session_close(at) == cn_session_close(now)
-        and cn_session_close(now) is not None
-        and aware_datetime(current.get("timestamp")) == at
-        and current.get("quote_source")
-        and current.get("quote_source") == prior.get("quote_source")
-        and decimal_from_mapping(current, "price") == Decimal(mark["price"])
+        path and at and expires and session_end and published < at <= now < expires
     ):
-        return False
-    previous_price = decimal_from_mapping(prior, "price")
+        return None
     limit = Decimal(row["limit_price"])
-    outside = previous_price > limit if row["side"] == "buy" else previous_price < limit
-    if not outside:
-        return False
-    for quote, stamp in ((prior, before), (current, at)):
+    age = timedelta(seconds=DAILY_CANDIDATE_MAX_QUOTE_AGE_SECONDS)
+    # The crossing must still be fresh and the preceding observation can
+    # be at most one additional freshness interval older.
+    quotes = recent_ticket_polls(
+        path, symbol=row["symbol"], after=max(published, now - 2 * age), as_of=now
+    )
+    # Newest first. Never bridge a stale, mixed-source or ambiguous observation.
+    # Replay the validity window after a delay/restart. The ticket's persistent
+    # once-only claim is the deduplication boundary.
+    inside = None
+    source = None
+    for quote in quotes:
+        stamp = aware_datetime(quote.get("timestamp"))
+        if not stamp or stamp <= published or cn_session_close(stamp) != session_end:
+            return None
+        price = decimal_from_mapping(quote, "price")
+        if inside is None:
+            if stamp != at or price != Decimal(mark["price"]):
+                return None
+            source = quote.get("quote_source")
+        elif not stamp < inside[0] <= stamp + age:
+            return None
         if not (
-            quote.get("provider_name") == mark["provider"]
-            and quote.get("fetch_run_id")
-            and quote["fetch_run_id"]
-            == verified_ticket_quote_run(
-                path,
-                symbol=row["symbol"],
-                stamp=stamp,
-                source=quote["quote_source"],
-                price=decimal_from_mapping(quote, "price"),
-                published=now,
-            )
+            source
+            and quote.get("quote_source") == source
+            and quote.get("provider_name") == mark["provider"]
         ):
-            return False
-    return True
+            return None
+        observed = ticket_mark(
+            get_shanghai_now(stamp),
+            price,
+            mark["provider"],
+            row["side"],
+            limit,
+            session_end,
+        )
+        if observed["within_limit"] is False:
+            return inside[1] if inside is not None else None
+        if observed["within_limit"] is not True or stamp + age <= now:
+            return None
+        inside = (stamp, observed)
+    return None
 
 
 def _record_returns(
@@ -89,13 +99,15 @@ def _record_returns(
     day = ticket["day"]
     events = []
     for row in ticket["entries"]:
-        if not _return_to_limit(db, row, published, now):
+        identity = f"ticket_limit_return:{day}:{row['action_id']}"
+        if db.get_automation_run_sync(identity) is not None:
             continue
-        mark = row["last_observation"]
+        mark = _return_to_limit(db, row, published, now)
+        if mark is None:
+            continue
         checked = clock()
         if not now <= checked < datetime.fromisoformat(mark["valid_until"]):
             continue
-        identity = f"ticket_limit_return:{day}:{row['action_id']}"
         payload = {
             "action_id": row["action_id"],
             "symbol": row["symbol"],
