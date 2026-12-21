@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +28,27 @@ from server.services.market.verified_daily_market_data import (
 from server.services.market.verified_daily_market_jobs import (
     enqueue_verified_daily_market_jobs_for_range,
 )
+
+
+def market_history_start(config: Any, through: str, *, for_scan: bool = False) -> date:
+    """Resolve collection and legacy scan windows independently of new backtests.
+
+    A published strategy's frozen initialization boundary is resolved before
+    this fallback. Existing installations retain their previous start date.
+    """
+    end = date.fromisoformat(through)
+    field = "scan_history_start_date" if for_scan else "market_history_start_date"
+    explicit = getattr(config, field, None)
+    if explicit is not None:
+        start = date.fromisoformat(explicit)
+        if start > end:
+            raise ValueError("market_history_window_inverted")
+        return start
+    legacy = str(getattr(config, "start_date", "") or "").strip()
+    try:
+        return date.fromisoformat(legacy)
+    except ValueError:
+        return end - timedelta(days=540)
 
 
 def history_session_symbols(

@@ -262,7 +262,8 @@ def test_missing_history_binds_exact_verified_dataset_without_rewriting_receipts
         load_research_market_frames(tmp_path, binding=binding, **arguments)
 
 
-def test_partial_symbol_history_adds_only_bound_missing_sessions(tmp_path):
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_partial_symbol_history_adds_only_bound_missing_sessions(tmp_path, conflicting):
     from tests.server.test_deployment_scope_datasets import _composed
     from tests.server.test_verified_interval_dataset import DAYS, NOW
 
@@ -271,7 +272,12 @@ def test_partial_symbol_history_adds_only_bound_missing_sessions(tmp_path):
     first = _batch(DAYS[0])
     partial = first.copy()
     partial["symbol"] = "600000"
-    partial["close"] = 10.25
+    partial["open"] = 10.48
+    partial["high"] = 10.58
+    partial["low"] = 10.38
+    partial["close"] = 10.25 if conflicting else 10.48
+    if conflicting:
+        partial["low"] = 10.20
     receipts = [
         market.ingest_market_daily_batch(
             trade_date=DAYS[0].isoformat(),
@@ -289,10 +295,36 @@ def test_partial_symbol_history_adds_only_bound_missing_sessions(tmp_path):
         start_date=DAYS[0].isoformat(),
         end_date=DAYS[-1].isoformat(),
     )
-    binding, frames = complete_research_market_binding(
-        tmp_path, binding=research_market_binding(receipts), as_of=NOW, **args
-    )
-    assert frames["600000"]["close"].tolist() == [10.25, 10.48]
+    original = research_market_binding(receipts)
+    if conflicting:
+        with pytest.raises(
+            ValueError, match="research_market_supplement_price_conflict:600000"
+        ):
+            complete_research_market_binding(
+                tmp_path, binding=original, as_of=NOW, **args
+            )
+        # The earlier research binding remains immutable and replayable.
+        binding = {
+            **original,
+            "normalizer_version": VERIFIED_SUPPLEMENT_NORMALIZATION,
+            "verified_supplement_as_of": NOW.isoformat(),
+            "verified_dataset_supplements": [
+                {
+                    "dataset_id": canonical.ref.dataset_id,
+                    "symbols": ["600000"],
+                    "session_memberships": [
+                        {"trade_date": DAYS[-1].isoformat(), "symbols": ["600000"]}
+                    ],
+                }
+            ],
+        }
+        frames = load_research_market_frames(tmp_path, binding=binding, **args)
+        assert frames["600000"]["close"].tolist() == [10.25, 10.48]
+    else:
+        binding, frames = complete_research_market_binding(
+            tmp_path, binding=original, as_of=NOW, **args
+        )
+        assert frames["600000"]["close"].tolist() == [10.48, 10.48]
     supplement = binding["verified_dataset_supplements"][0]
     assert supplement == {
         "dataset_id": canonical.ref.dataset_id,
@@ -383,3 +415,155 @@ def test_research_reuses_each_verified_receipt_read_and_keeps_typed_date_bounds(
             start_date="2026-01-05",
             end_date="2026-01-06",
         )
+
+
+def test_adjacent_verified_archives_cover_only_missing_sessions_and_replay_exactly(
+    tmp_path,
+):
+    from datetime import timedelta
+
+    from tests.server.test_verified_interval_dataset import DAYS, NOW, _verified_day
+
+    store = DataStore(tmp_path)
+    original = research_market_binding(
+        [
+            store.ingest_market_daily_batch(
+                trade_date=d.isoformat(), provider_name="fixture", bars=_batch(d)
+            )
+            for d in DAYS
+        ]
+    )
+    args = dict(
+        symbols=["600000", "600001"],
+        start_date=DAYS[0].isoformat(),
+        end_date=DAYS[-1].isoformat(),
+    )
+    first = _verified_day(tmp_path / "research", DAYS[0])
+    earlier, frames = complete_research_market_binding(
+        tmp_path, binding=original, as_of=NOW, **args
+    )
+    _, none = complete_research_market_binding(
+        tmp_path, binding=original, as_of=NOW, dataset_ids=[], **args
+    )
+    assert "600000" not in none
+    assert len(frames["600000"]) == 1
+    second = _verified_day(tmp_path / "research", DAYS[1])
+    joined, frames = complete_research_market_binding(
+        tmp_path, binding=original, as_of=NOW, **args
+    )
+    assert not joined["point_in_time_verified"]
+    assert {
+        x["dataset_id"]: x["session_memberships"]
+        for x in joined["verified_dataset_supplements"]
+    } == {
+        ref.dataset_id: [{"trade_date": day.isoformat(), "symbols": ["600000"]}]
+        for day, ref in zip(DAYS, [first, second], strict=True)
+    }
+    assert len(frames["600000"]) == len(frames["600001"]) == 2
+    assert (
+        len(load_research_market_frames(tmp_path, binding=earlier, **args)["600000"])
+        == 1
+    )
+    assert "600000" not in load_research_market_frames(
+        tmp_path, binding=original, **args
+    )
+    replay = load_research_market_frames(tmp_path, binding=joined, **args)
+    for symbol in frames:
+        pd.testing.assert_frame_equal(frames[symbol], replay[symbol])
+    _, early = complete_research_market_binding(
+        tmp_path, binding=original, as_of=NOW - timedelta(days=60), **args
+    )
+    assert "600000" not in early
+
+
+@pytest.mark.parametrize("untyped", [False, True])
+def test_typed_recovery_preserves_legacy_units_and_excludes_unbound_symbols(
+    tmp_path, untyped
+):
+    from data.research_market_data import resolve_daily_bar_receipts
+
+    market = DataStore(tmp_path)
+    day = "2026-01-05"
+    receipt = _legacy_receipt(market)
+    if untyped:
+        receipt["schema_version"] = "karkinos.market_daily_ingestion_receipt.v1"
+        receipt["storage_authority"] = "sqlite_market_bars"
+        receipt.pop("receipt_fingerprint")
+        receipt["receipt_fingerprint"] = (
+            "sha256:"
+            + hashlib.sha256(
+                json.dumps(
+                    receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                ).encode()
+            ).hexdigest()
+        )
+        with sqlite3.connect(market._meta_path) as conn:
+            conn.execute(
+                "update market_daily_ingestion_receipts set receipt_json=?",
+                (json.dumps(receipt),),
+            )
+    before = research_market_binding([receipt])
+    scoped = market.ingest_scoped_market_daily_batch(
+        trade_date=day,
+        provider_name="tushare",
+        bars=_batch(day, volume=1200, amount=14000).assign(symbol="920001"),
+    )
+    market.save_bars(
+        Symbol("600003"),
+        BarFrequency.DAILY,
+        _batch(day).drop(columns="symbol"),
+        instrument_type="stock",
+    )
+    receipts = resolve_daily_bar_receipts(
+        data_store=market, start_date=day, end_date=day
+    )
+    args = dict(symbols=["600001", "920001", "600003"], start_date=day, end_date=day)
+    assert receipts == [receipt, scoped]
+    assert set(market.load_market_bar_windows(**args, receipts=[receipt])) == {"600001"}
+    assert set(market.load_market_bar_windows(**args, receipts=receipts)) == {
+        "600001",
+        "920001",
+    }
+    assert set(load_research_market_frames(tmp_path, binding=before, **args)) == {
+        "600001"
+    }
+    binding = research_market_binding(receipts)
+    frames = load_research_market_frames(tmp_path, binding=binding, **args)
+    assert set(frames) == {"600001", "920001"}
+    assert frames["600001"]["volume"].tolist() == [10000]
+    assert frames["920001"]["volume"].tolist() == [1200]
+    assert frames["920001"]["amount"].tolist() == [14000]
+    binding["receipts"][1]["scope_fingerprint"] = "sha256:" + "0" * 64
+    with pytest.raises(ValueError, match="drift"):
+        load_research_market_frames(tmp_path, binding=binding, **args)
+
+
+def test_unrelated_scope_damage_does_not_block_a_different_history_window(tmp_path):
+    from data.research_market_data import resolve_daily_bar_receipts
+
+    market = DataStore(tmp_path)
+    first, second = "2026-01-05", "2026-01-06"
+    for day in [first, second]:
+        market.ingest_market_daily_batch(
+            trade_date=day, provider_name="fixture", bars=_batch(day)
+        )
+        market.ingest_scoped_market_daily_batch(
+            trade_date=day,
+            provider_name="fixture",
+            bars=_batch(day).assign(symbol="600000"),
+        )
+    with sqlite3.connect(market._meta_path) as conn:
+        conn.execute(
+            "UPDATE market_daily_scoped_receipts SET receipt_json='{}' WHERE trade_date=?",
+            (first,),
+        )
+    assert (
+        len(
+            resolve_daily_bar_receipts(
+                data_store=market, start_date=second, end_date=second
+            )
+        )
+        == 2
+    )
+    with pytest.raises(ValueError, match="drift"):
+        resolve_daily_bar_receipts(data_store=market, start_date=first, end_date=second)

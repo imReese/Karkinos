@@ -369,3 +369,49 @@ def test_http_full_market_submits_same_durable_plan_and_reports_current_state(
         current = client.get("/api/market/sync/status").json()
         assert current["status"] == "failed"
         assert current["jobs"][0]["error"] == "source_conflict"
+
+
+def test_collection_and_scan_start_do_not_move_backtests_or_frozen_strategies(tmp_path):
+    import json
+
+    import pytest
+
+    from server.config import ServerConfig
+    from server.services.market.history import market_history_start
+    from server.services.strategy_scan.universe.evaluation import promoted_history_start
+
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "start_date": "2024-01-02",
+                "market_data": {
+                    "history_start_date": "2021-01-04",
+                    "scan_history_start_date": "2026-01-05",
+                },
+            }
+        )
+    )
+    config = ServerConfig.from_json(path)
+    end = "2026-12-18"
+    assert market_history_start(config, end).isoformat() == "2021-01-04"
+    assert promoted_history_start([{}], config, end) == "2026-01-05"
+    assert config.start_date == "2024-01-02"
+    assert (
+        promoted_history_start(
+            [{"history_start": "2022-06-30", "portfolio_policy_id": "bound"}],
+            config,
+            end,
+        )
+        == "2022-06-30"
+    )
+    legacy = ServerConfig(start_date="2025-01-02")
+    assert (
+        market_history_start(legacy, end).isoformat()
+        == promoted_history_start([{}], legacy, end)
+        == "2025-01-02"
+    )
+    with pytest.raises(ValueError, match="market_history_window_inverted"):
+        market_history_start(config, "2020-12-31")
+    with pytest.raises(ValueError, match="ISO calendar date"):
+        ServerConfig(market_history_start_date="2025-02-29")

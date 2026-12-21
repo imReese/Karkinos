@@ -1167,6 +1167,11 @@ def test_explicit_pending_origin_inherits_stable_start_without_rewriting_old_rec
             [_batch(day).assign(symbol=key.symbol) for key in members],
             ignore_index=True,
         )
+        # This fixture exercises a missing earlier bar, not a price revision.
+        if STOCK in members:
+            frame.loc[
+                frame["symbol"] == STOCK.symbol, ["open", "high", "low", "close"]
+            ] = [10.48, 10.58, 10.38, 10.48]
         receipts.append(
             market.ingest_market_daily_batch(
                 trade_date=day.isoformat(), provider_name="fixture", bars=frame

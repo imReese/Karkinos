@@ -27,7 +27,7 @@ from server.services.market.calendar import (
     latest_verified_closed_trading_date,
     validate_verified_market_calendar,
 )
-from server.services.market.history import history_session_symbols
+from server.services.market.history import history_session_symbols, market_history_start
 from server.services.market.hours import get_shanghai_now
 from server.services.market.market_universe_coverage import (
     MARKET_UNIVERSE_COVERAGE_POLICY_ID,
@@ -191,46 +191,7 @@ class MarketUniverseAutomationService:
         master_provider_name = self._security_master_provider_name
         daily_provider_name = self._daily_bar_provider_name
         if trade_date is None:
-            pending_ids = (
-                f"market_universe_sync:pending:{run_date}",
-                f"market_universe_sync:pending:{run_date}:{master_provider_name}:{daily_provider_name}",
-            )
-            getter = getattr(self._db, "get_automation_run_sync", None)
-            if callable(getter):
-                for pid in pending_ids:
-                    existing_pending = getter(pid)
-                    if is_matching_pending_blocked_run(
-                        existing_pending,
-                        run_date=run_date,
-                        master_provider_name=master_provider_name,
-                        daily_provider_name=daily_provider_name,
-                    ):
-                        is_valid_ancestry, _ = validate_run_predecessor_ancestry(
-                            existing_pending,
-                            current_run_id=pid,
-                            db=self._db,
-                            pending_run_date=run_date,
-                            master_provider_name=master_provider_name,
-                            daily_provider_name=daily_provider_name,
-                        )
-                        if is_valid_ancestry:
-                            return existing_pending
-            return self._record_run(
-                finished_at=get_shanghai_now(now),
-                run_id=pending_ids[0],
-                run_date=run_date,
-                status="blocked",
-                now=current,
-                payload={
-                    **self._base_payload(
-                        master_provider_name,
-                        daily_provider_name,
-                    ),
-                    "trade_date": None,
-                    "blockers": ["verified_closed_trading_date_unavailable"],
-                    "retryable": True,
-                },
-            )
+            return self._calendar_blocked_run(current, now=now)
         task_key = (
             f"market_universe_sync:"
             f"{master_provider_name}:{daily_provider_name}:{trade_date}"
@@ -240,7 +201,7 @@ class MarketUniverseAutomationService:
             automation_coverage_policy_dict(self._policy)
         )
 
-        start_date = _history_start(self._config, trade_date)
+        start_date = market_history_start(self._config, trade_date)
         trading_dates = verified_trading_dates(
             self._db,
             start_date=start_date.isoformat(),
@@ -280,13 +241,17 @@ class MarketUniverseAutomationService:
             trading_dates and receipt_dates.issuperset(trading_dates)
         )
         scoped_receipts = []
+        scope_drift = False
         if hasattr(self._data_store, "list_market_daily_scoped_receipts"):
             try:
                 scoped_receipts = self._data_store.list_market_daily_scoped_receipts(
+                    start_date=start_date.isoformat(),
+                    end_date=trade_date,
                     provider_name=daily_provider_name,
                     verify=True,
                 )
             except (ValueError, OSError):
+                scope_drift = True
                 scoped_receipts = []
 
         verified_halts = (
@@ -382,7 +347,7 @@ class MarketUniverseAutomationService:
                 expected_trade_date=trade_date,
             )
             members = [str(member["symbol"]) for member in snapshot["members"]]
-            start_date = _history_start(self._config, trade_date)
+            start_date = market_history_start(self._config, trade_date)
             trading_dates = verified_trading_dates(
                 self._db,
                 start_date=start_date.isoformat(),
@@ -402,6 +367,7 @@ class MarketUniverseAutomationService:
                 members=members,
                 snapshot=snapshot,
                 trade_date=trade_date,
+                verified_halts=verified_halts,
             )
 
             # Resolve halts against the verified bar batch from this same run.
@@ -423,6 +389,34 @@ class MarketUniverseAutomationService:
                     details=session_status,
                 )
                 provider_contacted = provider_contacted or status_contacted
+            history_recovery = {}
+            if (
+                not scope_drift
+                and not failed
+                and not updated
+                and has_complete_current_receipts
+                and latest_master
+                and latest_master.get("snapshot_id") == snapshot.get("snapshot_id")
+                and callable(
+                    getattr(self._daily_batch_source, "fetch_market_daily_bars", None)
+                )
+            ):
+                # A bounded pass over previously partial days, after the latest
+                # close and its suspension evidence have had first use of budget.
+                history_recovery = self._recover_history(
+                    current=current,
+                    trade_date=trade_date,
+                    provider=daily_provider_name,
+                    members=members,
+                    metadata=snapshot.get("member_metadata") or [],
+                    receipts=current_receipts,
+                    scoped=scoped_receipts,
+                    halts=verified_halts,
+                    sessions=trading_dates,
+                )
+                remote_attempted += history_recovery.get("attempted", 0)
+                updated += history_recovery.get("updated", 0)
+                failed += history_recovery.get("failed", 0)
             coverage_as_of = current if now is not None else get_shanghai_now()
             coverage = self._history_coverage(
                 start_date=start_date,
@@ -489,6 +483,7 @@ class MarketUniverseAutomationService:
                     "trade_date": trade_date,
                     "market_universe_snapshot_id": snapshot["snapshot_id"],
                     "session_status": session_status,
+                    "history_recovery": history_recovery,
                     "market_universe_member_count": snapshot["member_count"],
                     "market_universe_observation": market_universe_observation(
                         snapshot
@@ -529,6 +524,54 @@ class MarketUniverseAutomationService:
                 stock_master_useful_name_count=stock_master_useful_name_count,
                 instrument_metadata_persisted_count=instrument_metadata_persisted_count,
             )
+
+    def _calendar_blocked_run(
+        self, current: datetime, *, now: datetime | None
+    ) -> dict[str, Any]:
+        """Keep an existing calendar blocker only when its source lineage still verifies."""
+        run_date = current.date().isoformat()
+        master_provider_name = self._security_master_provider_name
+        daily_provider_name = self._daily_bar_provider_name
+        pending_ids = (
+            f"market_universe_sync:pending:{run_date}",
+            f"market_universe_sync:pending:{run_date}:{master_provider_name}:{daily_provider_name}",
+        )
+        getter = getattr(self._db, "get_automation_run_sync", None)
+        if callable(getter):
+            for pid in pending_ids:
+                existing_pending = getter(pid)
+                if is_matching_pending_blocked_run(
+                    existing_pending,
+                    run_date=run_date,
+                    master_provider_name=master_provider_name,
+                    daily_provider_name=daily_provider_name,
+                ):
+                    is_valid_ancestry, _ = validate_run_predecessor_ancestry(
+                        existing_pending,
+                        current_run_id=pid,
+                        db=self._db,
+                        pending_run_date=run_date,
+                        master_provider_name=master_provider_name,
+                        daily_provider_name=daily_provider_name,
+                    )
+                    if is_valid_ancestry:
+                        return existing_pending
+        return self._record_run(
+            finished_at=get_shanghai_now(now),
+            run_id=pending_ids[0],
+            run_date=run_date,
+            status="blocked",
+            now=current,
+            payload={
+                **self._base_payload(
+                    master_provider_name,
+                    daily_provider_name,
+                ),
+                "trade_date": None,
+                "blockers": ["verified_closed_trading_date_unavailable"],
+                "retryable": True,
+            },
+        )
 
     def _handle_run_due_failure(
         self,
@@ -756,6 +799,7 @@ class MarketUniverseAutomationService:
         members: Sequence[str],
         snapshot: Mapping[str, Any] | None = None,
         trade_date: str | None = None,
+        verified_halts: Mapping[str, tuple[str, frozenset[str]]] | None = None,
     ) -> tuple[int, int, int, int]:
         updated = 0
         failed = 0
@@ -832,6 +876,8 @@ class MarketUniverseAutomationService:
                                 scoped_symbols.update(sc.get("symbols") or [])
                         except (ValueError, OSError):
                             scoped_symbols = set()
+                    if verified_halts and market_date in verified_halts:
+                        halted_symbols.update(verified_halts[market_date][1])
                     covered = receipt_symbols | scoped_symbols | halted_symbols
                     missing_symbols = expected_symbols - covered
                     if not missing_symbols or "source_volumes" in receipt:
@@ -845,17 +891,9 @@ class MarketUniverseAutomationService:
                         self._sleep(self._throttle_seconds)
                     remote_attempted += 1
                     try:
-                        frame = batch_fetcher(market_date)
-                        recovered = frame.loc[
-                            frame["symbol"].astype(str).isin(missing_symbols)
-                        ].copy()
-                        if not recovered.empty:
-                            self._data_store.ingest_scoped_market_daily_batch(
-                                trade_date=market_date,
-                                provider_name=daily_provider_name,
-                                bars=recovered,
-                                symbols=list(recovered["symbol"].astype(str).unique()),
-                            )
+                        if self._recover_missing_symbols(
+                            market_date, daily_provider_name, missing_symbols
+                        ):
                             updated += 1
                         else:
                             receipt_skipped += 1
@@ -944,6 +982,115 @@ class MarketUniverseAutomationService:
                 )
         return updated, failed, remote_attempted, receipt_skipped
 
+    def _recover_missing_symbols(
+        self, day: str, provider: str, missing: set[str]
+    ) -> int:
+        """Freeze only new rows from the same provider, without changing the full receipt."""
+        frame = self._daily_batch_source.fetch_market_daily_bars(day)
+        recovered = frame.loc[frame["symbol"].astype(str).isin(missing)].copy()
+        if recovered.empty:
+            return 0
+        self._data_store.ingest_scoped_market_daily_batch(
+            trade_date=day,
+            provider_name=provider,
+            bars=recovered,
+            symbols=list(recovered["symbol"].astype(str).unique()),
+        )
+        return len(recovered)
+
+    def _recover_history(
+        self,
+        *,
+        current,
+        trade_date,
+        provider,
+        members,
+        metadata,
+        receipts,
+        scoped,
+        halts,
+        sessions,
+    ) -> dict[str, Any]:
+        """Rotate through verified historical gaps. A cursor is never proof of coverage."""
+        previous = {}
+        reader = getattr(self._db, "list_automation_runs_sync", None)
+        if callable(reader):
+            for row in reader(run_type="market_universe_sync", limit=48):
+                try:
+                    payload = json.loads(row["payload_json"])
+                    if payload.get("daily_bar_provider") != provider:
+                        continue
+                    detail = payload.get("history_recovery")
+                    if isinstance(detail, dict) and isinstance(
+                        detail.get("last_day"), str
+                    ):
+                        previous = detail
+                        break
+                except (ValueError, TypeError, AttributeError, KeyError):
+                    continue
+        if previous.get("retry_at"):
+            try:
+                retry_at = datetime.fromisoformat(previous["retry_at"])
+                if retry_at.utcoffset() is not None and current < retry_at:
+                    return {"cooling_down": True, "retry_at": previous["retry_at"]}
+            except (ValueError, TypeError):
+                pass
+
+        by_day = {
+            r["trade_date"]: r for r in receipts if r.get("provider_name") == provider
+        }
+        scopes = scoped_symbols_by_date(
+            select_replayable_scoped_receipts(receipts, scoped)
+        )
+        last = previous.get("last_day", "")
+        attempted = updated = failed = rows = 0
+        days = sorted(
+            (d for d in sessions if d < trade_date), key=lambda d: (d <= last, d)
+        )
+        for day in days:
+            receipt = by_day.get(day)
+            if not receipt or "source_volumes" in receipt:
+                continue
+            gap = session_gap(members, metadata, receipt, scopes.get(day, set()))
+            if day in halts:
+                gap.difference_update(halts[day][1])
+            if not gap:
+                continue
+            if self._throttle_seconds:
+                self._sleep(self._throttle_seconds)
+            attempted += 1
+            last = day
+            try:
+                recovered = self._recover_missing_symbols(day, provider, gap)
+            except Exception:
+                logger.warning(
+                    "Historical daily recovery stopped for %s", day, exc_info=True
+                )
+                failed = 1
+                break
+            if recovered:
+                updated += 1
+                rows += recovered
+            if attempted >= 3:
+                break
+        if not attempted:
+            return {}
+        prior = previous.get("stalls")
+        stalls = (
+            0
+            if rows and not failed
+            else min(4, 1 + (prior if type(prior) is int and prior > 0 else 0))
+        )
+        return {
+            "last_day": last,
+            "attempted": attempted,
+            "updated": updated,
+            "failed": failed,
+            "recovered_rows": rows,
+            "stalls": stalls,
+            "retry_at": (current + timedelta(hours=2**stalls)).isoformat(),
+        }
+
     def _verified_session_halts(
         self, trading_dates, receipts, scoped_receipts, members, metadata, *, as_of
     ):
@@ -1015,6 +1162,8 @@ class MarketUniverseAutomationService:
                 scoped_receipts = [
                     dict(sc)
                     for sc in self._data_store.list_market_daily_scoped_receipts(
+                        start_date=start_date.isoformat(),
+                        end_date=trade_date,
                         provider_name=daily_provider_name,
                         verify=True,
                     )
@@ -1201,18 +1350,6 @@ def _injected_provider_name(config: Any, source: Any) -> str:
 def _provider_request_interval_seconds(provider_name: str) -> float:
     """Leave capacity below TuShare's base 50 requests/minute ceiling."""
     return 2.0 if provider_name.strip().lower() == "tushare" else 0.0
-
-
-def _history_start(config: Any, trade_date: str):
-    end = datetime.fromisoformat(trade_date).date()
-    start = end - timedelta(days=540)
-    configured = str(getattr(config, "start_date", "") or "").strip()
-    if configured:
-        try:
-            start = datetime.fromisoformat(configured).date()
-        except ValueError:
-            pass
-    return start
 
 
 def verified_trading_dates(

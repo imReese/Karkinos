@@ -85,6 +85,8 @@ _MARKET_DATA_CONFIG_GROUP_FIELDS = frozenset(
     {
         "source_policy",
         "verification_source_policy",
+        "history_start_date",
+        "scan_history_start_date",
         "request_limits",
         "live_poll_interval",
         "provider_config",
@@ -176,6 +178,8 @@ def _normalize_grouped_config_payload(raw: object) -> dict:
         field_mapping = {
             "source_policy": "market_data_source_policy",
             "verification_source_policy": "market_data_verification_source_policy",
+            "history_start_date": "market_history_start_date",
+            "scan_history_start_date": "scan_history_start_date",
             "request_limits": "market_request_limits",
             "live_poll_interval": "live_poll_interval",
             "provider_config": "data_source_provider_config",

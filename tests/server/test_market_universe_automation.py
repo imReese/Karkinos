@@ -26,6 +26,7 @@ class _Source:
     def __init__(self) -> None:
         self.calls = 0
         self.daily_calls: list[str] = []
+        self.partial_day: str | None = None
 
     def list_symbols(self):
         self.calls += 1
@@ -47,6 +48,8 @@ class _Source:
     def fetch_market_daily_bars(self, trade_date: str) -> pd.DataFrame:
         self.daily_calls.append(trade_date)
         symbols = self.list_symbols()
+        if trade_date == self.partial_day:
+            symbols = symbols[:-1]
         self.calls -= 1
         return pd.DataFrame(
             {
@@ -399,6 +402,25 @@ def test_subtle_single_symbol_omission_cannot_freeze_full_market_history(tmp_pat
     assert payload["full_market_partial_receipt_dates"] == [partial_day]
     assert payload["full_market_uncovered_symbol_session_count"] == 1
     assert "full_market_daily_symbol_coverage_unverified" in payload["blockers"]
+
+    source.daily_calls.clear()
+    repaired = service.run_due(
+        now=datetime(2026, 8, 23, 11, 1, tzinfo=ZoneInfo("Asia/Shanghai"))
+    )
+    assert source.daily_calls == [partial_day]
+    assert repaired["status"] == "completed"
+    assert (
+        json.loads(repaired["payload_json"])["history_recovery"]["recovered_rows"] == 1
+    )
+    assert db.get_automation_run_sync(result["run_id"])["status"] == "failed"
+    assert (
+        len(
+            store.get_market_daily_ingestion_receipt(
+                trade_date=partial_day, provider_name="unit_fixture"
+            )["symbols"]
+        )
+        == 999
+    )
 
 
 def test_unqualified_completed_market_run_disqualified_and_reverified_under_strict_policy(
@@ -758,11 +780,10 @@ def test_failed_retry_on_unchanged_evidence_creates_distinct_successor_without_o
     dates = [
         day.date().isoformat() for day in pd.bdate_range(end="2026-08-21", periods=80)
     ]
-    partial_day = dates[20]
+    # The source must remain incomplete even when historical repair is attempted.
+    source.partial_day = dates[20]
     for day in dates:
         frame = source.fetch_market_daily_bars(day)
-        if day == partial_day:
-            frame = frame.iloc[:999]  # 999 out of 1000 symbols present
         store.ingest_market_daily_batch(
             trade_date=day, provider_name="unit_fixture", bars=frame
         )
@@ -829,11 +850,10 @@ def test_cross_day_prior_resolution_finds_previous_day_run_by_task_key(tmp_path)
     dates = [
         day.date().isoformat() for day in pd.bdate_range(end="2026-08-21", periods=80)
     ]
-    partial_day = dates[20]
+    # The source must remain incomplete even when historical repair is attempted.
+    source.partial_day = dates[20]
     for day in dates:
         frame = source.fetch_market_daily_bars(day)
-        if day == partial_day:
-            frame = frame.iloc[:999]
         store.ingest_market_daily_batch(
             trade_date=day, provider_name="unit_fixture", bars=frame
         )
@@ -5316,3 +5336,124 @@ def test_hourly_market_universe_check_cannot_skip_the_post_close_preparation():
     assert _next_universe_check_delay(start, start + timedelta(minutes=12), 3600) == 0
     after = start + timedelta(minutes=5)
     assert _next_universe_check_delay(after, after, 3600) == 3600
+
+
+def test_historical_partial_recovery_rotates_and_only_freezes_missing_unhalted_members(
+    tmp_path,
+):
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    store = DataStore(tmp_path / "history")
+    source = _Source()
+    source.list_symbols = lambda: ["600000", "600001", "600002"]
+    dates = ["2026-08-17", "2026-08-18", "2026-08-19", "2026-08-20", "2026-08-21"]
+    full = []
+    for day in dates:
+        frame = source.fetch_market_daily_bars(day)
+        full.append(
+            store.ingest_market_daily_batch(
+                trade_date=day, provider_name="unit_fixture", bars=frame.iloc[:1].copy()
+            )
+        )
+    source.daily_calls.clear()
+    now = datetime(2026, 8, 21, 20, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+    def recover(at):
+        service = MarketUniverseAutomationService(
+            db=db,
+            config=SimpleNamespace(),
+            data_store=store,
+            source=source,
+            throttle_seconds=0,
+        )
+        return service._recover_history(
+            current=at,
+            trade_date=dates[-1],
+            provider="unit_fixture",
+            members=source.list_symbols(),
+            metadata=[{"symbol": "600002", "list_date": dates[1]}],
+            receipts=full,
+            scoped=store.list_market_daily_scoped_receipts(
+                provider_name="unit_fixture"
+            ),
+            halts={dates[1]: ("master", frozenset(["600001"]))},
+            sessions=dates,
+        )
+
+    first = recover(now)
+    assert first["recovered_rows"] == 4 and first["attempted"] == 3
+    assert source.daily_calls == dates[:3]
+    assert [
+        x["symbols"]
+        for x in store.list_market_daily_scoped_receipts(provider_name="unit_fixture")
+    ] == [["600001"], ["600002"], ["600001", "600002"]]
+    assert recover(now + timedelta(hours=1))["last_day"] == dates[3]
+    assert recover(now + timedelta(hours=2)) == {}
+    assert source.daily_calls == dates[:-1]
+    assert all(
+        store.get_market_daily_ingestion_receipt(
+            trade_date=d, provider_name="unit_fixture"
+        )
+        == r
+        for d, r in zip(dates, full, strict=True)
+    )
+
+
+def test_no_progress_history_retry_survives_restart_and_skips_unreplayable_days(
+    tmp_path,
+):
+    source = _Source()
+    source.list_symbols = lambda: ["600000"]
+    dates = [
+        "2026-08-14",
+        "2026-08-17",
+        "2026-08-18",
+        "2026-08-19",
+        "2026-08-20",
+        "2026-08-21",
+    ]
+    records = []
+    db = SimpleNamespace(
+        insert_automation_run_if_absent_sync=lambda: None,
+        list_automation_runs_sync=lambda **_: list(reversed(records)),
+    )
+    now = datetime(2026, 8, 21, 20, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+    def recover(at):
+        svc = MarketUniverseAutomationService(
+            db=db,
+            config=SimpleNamespace(),
+            source=source,
+            data_store=DataStore(tmp_path / "history"),
+            throttle_seconds=0,
+        )
+        full = [
+            dict(provider_name="unit_fixture", trade_date=day, symbols=["600000"])
+            for day in dates
+        ]
+        full[0]["source_volumes"] = {}
+        info = svc._recover_history(
+            current=at,
+            trade_date=dates[-1],
+            provider="unit_fixture",
+            members=["600000", "600001"],
+            metadata=[],
+            receipts=full,
+            scoped=[],
+            halts={},
+            sessions=dates,
+        )
+        records.append(
+            {
+                "payload_json": json.dumps(
+                    {"daily_bar_provider": "unit_fixture", "history_recovery": info}
+                )
+            }
+        )
+        return info
+
+    assert recover(now)["stalls"] == 1
+    assert recover(now + timedelta(hours=1))["cooling_down"]
+    assert source.daily_calls == dates[1:4]
+    assert recover(now + timedelta(hours=2))["stalls"] == 2
+    assert source.daily_calls[3:] == [dates[4], dates[1], dates[2]]

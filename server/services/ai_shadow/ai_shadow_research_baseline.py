@@ -29,6 +29,7 @@ from data.manager import DataManager
 from data.research_market_data import (
     load_research_market_frames,
     research_market_binding,
+    with_scoped_receipts,
 )
 from server.ai_runtime.formula_dsl import CANONICAL_COST_MODEL_REFERENCE
 from server.ai_runtime.strategy_research_backtest import (
@@ -860,7 +861,12 @@ def _verify_and_load_baseline_market_truth(
         if len(complete_chains) != 1:
             raise MarketUniverseRejected("research_daily_provider_ambiguous")
         receipts = complete_chains[0]
-        market_binding = research_market_binding(receipts)
+        # Only a new experiment discovers later recovery. Historical runs
+        # retain their frozen primary chain and original fingerprints.
+        sources = (
+            with_scoped_receipts(store, receipts) if replay_policy is None else receipts
+        )
+        market_binding = research_market_binding(sources)
         symbols = [
             str(item["symbol"])
             for item in (market_universe_snapshot or {}).get("members", [])
@@ -899,9 +905,15 @@ def _verify_and_load_baseline_market_truth(
             raise MarketUniverseRejected(
                 "full_market_persisted_bar_coverage_incomplete"
             )
-        if len(
-            set(receipts[-1]["symbols"]) & {str(item["symbol"]) for item in members}
-        ) < max(policy_rules.panel_size, int(len(members) * 0.9)):
+        latest_symbols = {
+            s
+            for row in sources
+            if row["trade_date"] == market_date
+            for s in row["symbols"]
+        }
+        if len(latest_symbols & {str(item["symbol"]) for item in members}) < max(
+            policy_rules.panel_size, int(len(members) * 0.9)
+        ):
             raise MarketUniverseRejected("full_market_latest_cross_section_incomplete")
         market_universe_truth = build_market_universe_truth(
             data_store=store,

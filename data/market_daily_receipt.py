@@ -43,3 +43,34 @@ def is_supported_stock_receipt_identity(receipt: Mapping[str, object]) -> bool:
         receipt.get("units") == CANONICAL_STOCK_BAR_UNITS
         and receipt.get("price_basis") == "unadjusted"
     )
+
+
+def compatible_stock_scope(
+    full: Mapping[str, object], scope: Mapping[str, object]
+) -> bool:
+    """A newer typed receipt may fill holes in a migrated, same-provider batch.
+
+    Never reinterpret a provider's historical units or compose a full batch
+    whose reported volumes are already tied to a particular set of scopes.
+    """
+    bound = full.get("scoped_receipt_fingerprints", ())
+    if (
+        not isinstance(bound, (list, tuple))
+        or "source_volumes" in full
+        or scope.get("provider_name") != full.get("provider_name")
+        or scope.get("trade_date") != full.get("trade_date")
+        or scope.get("receipt_fingerprint") in bound
+    ):
+        return False
+    if full.get("storage_authority") == scope.get("storage_authority"):
+        return True
+    original, additions = full.get("symbols"), scope.get("symbols")
+    return (
+        isinstance(original, (list, tuple))
+        and isinstance(additions, (list, tuple))
+        and is_supported_stock_receipt_identity(full)
+        and is_supported_stock_receipt_identity(scope)
+        and scope.get("scope_type") == "scoped"
+        and scope.get("storage_authority") == STOCK_BAR_STORAGE
+        and set(original).isdisjoint(additions)
+    )

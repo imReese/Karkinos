@@ -14,7 +14,10 @@ import numpy as np
 import pandas as pd
 
 from core.types import BarFrequency, InstrumentKey, Symbol
-from data.market_daily_store import is_supported_stock_receipt_identity
+from data.market_daily_receipt import (
+    compatible_stock_scope,
+    is_supported_stock_receipt_identity,
+)
 from data.store import DataStore, normalize_stock_master_metadata
 from domain.instrument import (
     RESEARCH_STOCK_SESSION_ELIGIBILITY,
@@ -587,6 +590,37 @@ def unresolved_member_count(exclusions: Mapping[str, int]) -> int:
     )
 
 
+def _receipt_evidence(receipts, required_dates):
+    """Keep all signed parts of a session, including contradictions with a halt."""
+    by_day: dict[str, list[Mapping[str, Any]]] = {}
+    for row in receipts:
+        by_day.setdefault(str(row.get("trade_date") or ""), []).append(row)
+
+    fingerprints = []
+    reported = set()
+    for day in required_dates:
+        parts = by_day.get(day, [])
+        full = [row for row in parts if row.get("scope_type") != "scoped"]
+        if len(full) != 1:
+            raise MarketUniverseRejected(
+                "full_market_daily_receipt_coverage_incomplete"
+            )
+        for item in sorted(
+            parts, key=lambda row: str(row.get("scope_fingerprint") or "")
+        ):
+            fingerprint = str(item.get("receipt_fingerprint") or "")
+            if (
+                not is_supported_stock_receipt_identity(item)
+                or not fingerprint.startswith("sha256:")
+                or (item is not full[0] and not compatible_stock_scope(full[0], item))
+            ):
+                raise MarketUniverseRejected("full_market_daily_receipt_invalid")
+            fingerprints.append(fingerprint)
+            if day == required_dates[-1]:
+                reported.update(item.get("symbols") or ())
+    return fingerprints, reported
+
+
 def build_full_market_universe_truth(
     *,
     snapshot: Mapping[str, Any],
@@ -625,21 +659,8 @@ def build_full_market_universe_truth(
     )
     if not required_dates or required_dates[-1] != end_date:
         raise MarketUniverseRejected("full_market_trading_date_evidence_incomplete")
-    receipt_by_date = {
-        str(receipt.get("trade_date") or ""): dict(receipt) for receipt in receipts
-    }
-    if set(required_dates) - set(receipt_by_date):
-        raise MarketUniverseRejected("full_market_daily_receipt_coverage_incomplete")
     provider_name = str(verified.get("provider_name") or "")
-    receipt_fingerprints: list[str] = []
-    for market_date in required_dates:
-        receipt = receipt_by_date[market_date]
-        fingerprint = str(receipt.get("receipt_fingerprint") or "")
-        if not is_supported_stock_receipt_identity(
-            receipt
-        ) or not fingerprint.startswith("sha256:"):
-            raise MarketUniverseRejected("full_market_daily_receipt_invalid")
-        receipt_fingerprints.append(fingerprint)
+    receipt_fingerprints, reported = _receipt_evidence(receipts, required_dates)
 
     member_by_symbol = {
         str(member["symbol"]): dict(member) for member in verified["members"]
@@ -653,7 +674,6 @@ def build_full_market_universe_truth(
     maintenance_symbols: list[str] = []
     excluded_reason_counts: dict[str, int] = {}
     per_name_budget = cash * weight
-    reported = set(receipt_by_date[end_date].get("symbols") or [])
     metadata = _metadata_by_symbol(verified)
     for symbol, member in member_by_symbol.items():
         state_reason = (

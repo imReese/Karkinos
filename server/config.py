@@ -44,6 +44,8 @@ class BacktestConfig:
     account_commission_rate: Decimal = Decimal("0.0001")
     account_min_commission: Decimal = Decimal("5")
     market_request_limits: dict = field(default_factory=dict)
+    market_history_start_date: str | None = None
+    scan_history_start_date: str | None = None
     market_data_source_policy: str = DEFAULT_MARKET_SOURCE_POLICY
     market_data_verification_source_policy: str = FREE_CN_RESEARCH_V1.policy_id
     # Deprecated compatibility shim for old callers/tests. Production routing
@@ -68,6 +70,16 @@ class BacktestConfig:
         from server.market_request_policy import request_limits
 
         request_limits(self)
+        for field_name in ("market_history_start_date", "scan_history_start_date"):
+            value = getattr(self, field_name)
+            if value is not None:
+                try:
+                    if date.fromisoformat(value).isoformat() != value:
+                        raise ValueError
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"{field_name} must be an ISO calendar date"
+                    ) from exc
 
     @classmethod
     def from_json(cls, path: str | Path) -> BacktestConfig:

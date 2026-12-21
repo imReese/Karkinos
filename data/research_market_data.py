@@ -17,6 +17,7 @@ from typing import Any
 
 import pandas as pd
 
+from data.market_daily_receipt import compatible_stock_scope
 from data.market_daily_store import (
     CANONICAL_STOCK_BAR_UNITS,
     RESEARCH_BAR_NORMALIZATION,
@@ -37,21 +38,22 @@ def complete_research_market_binding(
     start_date: str,
     end_date: str,
     as_of: datetime,
+    dataset_ids: Sequence[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, pd.DataFrame]]:
     """Bind real verified history for symbols absent from immutable old receipts.
 
-    Discovery is explicit for new research. Replays use only the resulting
-    stored Dataset IDs, and never replace any already receipt-bound source row.
+    For new research, dataset_ids optionally bounds the candidate archives.
+    Replays use the bound Dataset IDs and retain each original receipt row.
     """
-    from data.dataset.catalog import DatasetCatalog
-    from data.dataset.manifest import read_daily_bar_dataset_manifest
-    from data.dataset.reader import DatasetReaderIntegrityError, read_daily_bar_dataset
-    from data.storage.objects import ContentAddressedObjectStore
-
     if as_of.utcoffset() is None:
         raise ValueError("research_market_supplement_as_of_invalid")
     arguments = dict(symbols=symbols, start_date=start_date, end_date=end_date)
     frames = load_research_market_frames(root, binding=binding, **arguments)
+    if binding.get("verified_dataset_supplements"):
+        # Only explicit discovery can extend a pending binding. Ordinary
+        # replay uses load_research_market_frames without touching the catalog.
+        if datetime.fromisoformat(binding["verified_supplement_as_of"]) > as_of:
+            raise ValueError("research_market_supplement_as_of_invalid")
     receipt_dates = {str(ref["trade_date"]) for ref in binding["receipts"]}
     missing_dates = {
         symbol: receipt_dates
@@ -60,89 +62,57 @@ def complete_research_market_binding(
         else set(receipt_dates)
         for symbol in symbols
     }
-    missing = {symbol for symbol, days in missing_dates.items() if days}
-    catalog = DatasetCatalog(Path(root) / "research")
-    if not missing or not catalog.path.exists():
-        return dict(binding), frames
-    objects = ContentAddressedObjectStore(catalog.root / "objects")
     supplements = list(binding.get("verified_dataset_supplements", []))
-    added = False
-    required_start, required_end = min(receipt_dates), max(receipt_dates)
-    for entry in reversed(catalog.list_daily_bar_datasets()):
-        if (
-            entry.cutoff > as_of
-            or entry.start_date.isoformat() > required_start
-            or entry.end_date.isoformat() < required_end
-        ):
-            continue
-        snapshot = read_daily_bar_dataset_manifest(objects, entry.ref)
-        if (
-            snapshot.cutoff > as_of
-            or snapshot.start_date.isoformat() > required_start
-            or snapshot.end_date.isoformat() < required_end
-        ):
-            continue
-        selected = sorted(
-            key.symbol
-            for key in snapshot.instruments
-            if key.instrument_type.value == "stock" and key.symbol in missing
-        )
-        if not selected or not snapshot.verification_bound:
-            continue
-        try:
-            verified = read_daily_bar_dataset(objects, entry.ref)
-        except DatasetReaderIntegrityError as exc:
-            if str(exc) != "dataset_reader_verification_not_matched":
-                raise
-            # An unselected conflicting candidate cannot supply missing bars.
-            # A previously bound supplement was already checked by the loader.
-            continue
-        selected_set = set(selected)
-        selected_keys = {
-            (bar.session_date.isoformat(), bar.instrument.symbol)
-            for bar in verified.bars
-            if bar.instrument.instrument_type.value == "stock"
-            and bar.instrument.symbol in selected_set
-            and bar.session_date.isoformat() in missing_dates[bar.instrument.symbol]
-        }
+    original_count = len(supplements)
+    original_symbols = {
+        s
+        for s, frame in frames.items()
+        if frame.attrs.get("provider_name") == "receipt_and_verified_supplement"
+    }
+    original_symbols.update(
+        set(frames) - {s for item in supplements for s in item["symbols"]}
+    )
+    for verified, selected_keys in _verified_supplements(
+        root, missing_dates, receipt_dates, as_of, dataset_ids
+    ):
+        symbols_by_day: dict[str, list[str]] = {}
+        for day, symbol in selected_keys:
+            symbols_by_day.setdefault(day, []).append(symbol)
         selected = sorted({symbol for _, symbol in selected_keys})
-        if selected:
-            symbols_by_day, days_by_symbol = {}, {}
-            for day, symbol in selected_keys:
-                symbols_by_day.setdefault(day, []).append(symbol)
-                days_by_symbol.setdefault(symbol, set()).add(day)
-            supplement = {
-                "dataset_id": entry.ref.dataset_id,
+        _check_series_overlap(frames, verified, selected)
+        supplements.append(
+            {
+                "dataset_id": verified.ref.dataset_id,
                 "symbols": selected,
                 "session_memberships": [
                     {"trade_date": day, "symbols": sorted(members)}
                     for day, members in sorted(symbols_by_day.items())
                 ],
             }
-            supplements.append(supplement)
-            for symbol, supplement_frame in verified_daily_market_frames(
-                verified, selected, start_date, end_date, selected_keys=selected_keys
-            ).items():
-                if symbol in frames:
-                    supplement_frame = (
-                        pd.concat([frames[symbol], supplement_frame], ignore_index=True)
-                        .sort_values("timestamp")
-                        .reset_index(drop=True)
-                    )
-                    supplement_frame.attrs.update(
-                        provider_name="receipt_and_verified_supplement",
-                        adjustment_mode="none",
-                        volume_unit="shares",
-                        amount_unit="CNY",
-                    )
-                frames[symbol] = supplement_frame
-                missing_dates[symbol].difference_update(days_by_symbol[symbol])
-                if not missing_dates[symbol]:
-                    missing.discard(symbol)
-            added = True
-        if not missing:
-            break
-    if not added:
+        )
+        for symbol, extra in verified_daily_market_frames(
+            verified, selected, start_date, end_date, selected_keys=selected_keys
+        ).items():
+            if symbol in frames:
+                prev = frames[symbol]
+                provider = _merged_provider(
+                    prev.attrs["provider_name"],
+                    extra.attrs["provider_name"],
+                    has_receipt=symbol in original_symbols,
+                )
+                extra = (
+                    pd.concat([prev, extra], ignore_index=True)
+                    .sort_values("timestamp")
+                    .reset_index(drop=True)
+                )
+                extra.attrs.update(
+                    provider_name=provider,
+                    adjustment_mode="none",
+                    volume_unit="shares",
+                    amount_unit="CNY",
+                )
+            frames[symbol] = extra
+    if len(supplements) == original_count:
         return dict(binding), frames
     completed = {
         **binding,
@@ -153,6 +123,129 @@ def complete_research_market_binding(
         ),
     }
     return completed, frames
+
+
+def _check_series_overlap(frames, verified, selected):
+    """Do not splice a new stock series across incompatible price bases.
+
+    Check only symbols that would receive new bars. The original signed
+    binding still replays its original values, even after a catalog change.
+    """
+    shared = frames.keys() & set(selected)
+    if not shared:
+        return
+    prices = {
+        (symbol, row.timestamp.date()): (row.open, row.high, row.low, row.close)
+        for symbol in shared
+        for row in frames[symbol].itertuples(index=False)
+    }
+    for bar in verified.bars:
+        if (
+            bar.instrument.instrument_type.value != "stock"
+            or bar.instrument.symbol not in shared
+        ):
+            continue
+        previous = prices.get((bar.instrument.symbol, bar.session_date))
+        if previous is not None and tuple(Decimal(str(x)) for x in previous) != (
+            bar.open,
+            bar.high,
+            bar.low,
+            bar.close,
+        ):
+            raise ValueError(
+                f"research_market_supplement_price_conflict:{bar.instrument.symbol}:{bar.session_date}"
+            )
+
+
+def _merged_provider(previous: str | None, provider: str, *, has_receipt: bool) -> str:
+    if has_receipt:
+        return "receipt_and_verified_supplement"
+    if previous and previous != provider:
+        return "verified_multi_source"
+    return provider
+
+
+def _verified_supplements(root, missing_dates, receipt_dates, as_of, dataset_ids):
+    """Cover only unbound keys, with whole-window sources preferred over shards."""
+    from data.dataset.catalog import DatasetCatalog
+    from data.dataset.manifest import read_daily_bar_dataset_manifest
+    from data.dataset.reader import DatasetReaderIntegrityError, read_daily_bar_dataset
+    from data.storage.objects import ContentAddressedObjectStore
+
+    missing = {symbol: days for symbol, days in missing_dates.items() if days}
+    catalog = DatasetCatalog(Path(root) / "research")
+    if not missing or not catalog.path.exists():
+        return
+    objects = ContentAddressedObjectStore(catalog.root / "objects")
+    required_start, required_end = min(receipt_dates), max(receipt_dates)
+
+    def priority(entry):
+        if (
+            entry.start_date.isoformat() <= required_start
+            and entry.end_date.isoformat() >= required_end
+        ):
+            return (0, 0)
+        return (1, -(entry.end_date - entry.start_date).days)
+
+    # Preserve deterministic full-range priority. A catalog hit alone never
+    # authorizes a row and cannot upgrade retrospective evidence to PIT.
+    entries = (
+        reversed(catalog.list_daily_bar_datasets(cutoff_lte=as_of))
+        if dataset_ids is None
+        else (catalog.get(key) for key in sorted(set(dataset_ids)))
+    )
+    remaining_days = set().union(*missing.values())
+    for entry in sorted(entries, key=priority):
+        if entry.cutoff > as_of:
+            continue
+        left, right = entry.start_date.isoformat(), entry.end_date.isoformat()
+        if not any(left <= d <= right for d in remaining_days):
+            continue
+        snapshot = read_daily_bar_dataset_manifest(objects, entry.ref)
+        if (
+            snapshot.cutoff != entry.cutoff
+            or snapshot.start_date != entry.start_date
+            or snapshot.end_date != entry.end_date
+            or snapshot.cutoff > as_of
+        ):
+            raise ValueError("research_market_supplement_catalog_drift")
+        if not snapshot.verification_bound:
+            continue
+        # Avoid replaying every instrument or unrelated day in the catalog
+        # when a listed symbol has no row on the dates that are missing.
+        if not any(
+            (day := part.partition_date.isoformat()) in remaining_days
+            and any(
+                key.instrument_type.value == "stock"
+                and day in missing.get(key.symbol, ())
+                for key in (part.instruments or snapshot.instruments)
+            )
+            for part in snapshot.partitions
+        ):
+            continue
+        del snapshot
+        try:
+            verified = read_daily_bar_dataset(objects, entry.ref)
+        except DatasetReaderIntegrityError as exc:
+            if str(exc) != "dataset_reader_verification_not_matched":
+                raise
+            continue
+        selected_keys = {
+            (bar.session_date.isoformat(), bar.instrument.symbol)
+            for bar in verified.bars
+            if bar.instrument.instrument_type.value == "stock"
+            and bar.session_date.isoformat() in missing.get(bar.instrument.symbol, ())
+        }
+        if not selected_keys:
+            continue
+        yield verified, selected_keys
+        for day, symbol in selected_keys:
+            missing[symbol].remove(day)
+            if not missing[symbol]:
+                del missing[symbol]
+        if not missing:
+            return
+        remaining_days = set().union(*missing.values())
 
 
 def verified_daily_market_frames(
@@ -228,14 +321,7 @@ def select_replayable_scoped_receipts(
     ):
         day = str(scope.get("trade_date") or "")
         full = full_by_date.get(day)
-        if (
-            full is None
-            or "source_volumes" in full
-            or scope.get("provider_name") != full.get("provider_name")
-            or scope.get("storage_authority") != full.get("storage_authority")
-            or scope.get("receipt_fingerprint")
-            in (full.get("scoped_receipt_fingerprints") or ())
-        ):
+        if full is None or not compatible_stock_scope(full, scope):
             continue
         symbols = set(scope.get("symbols") or [])
         if symbols - covered[day]:
@@ -314,16 +400,37 @@ def resolve_daily_bar_receipts(
 
             candidates.sort(key=rank)
             selected.append(candidates[0])
-    if hasattr(data_store, "list_market_daily_scoped_receipts"):
-        scoped = data_store.list_market_daily_scoped_receipts(
-            provider_name=preferred if preferred else None,
-            verify=True,
-        )
-        selected.extend(select_replayable_scoped_receipts(selected, scoped))
-    return selected
+    return with_scoped_receipts(data_store, selected)
+
+
+def with_scoped_receipts(data_store, receipts):
+    """Discover compatible additions for exactly the selected provider window."""
+    reader = getattr(data_store, "list_market_daily_scoped_receipts", None)
+    if not receipts or not callable(reader):
+        return list(receipts)
+    days = [row["trade_date"] for row in receipts]
+    providers = {row["provider_name"] for row in receipts}
+    scoped = reader(
+        start_date=min(days),
+        end_date=max(days),
+        provider_name=next(iter(providers)) if len(providers) == 1 else None,
+        verify=True,
+    )
+    return [*receipts, *select_replayable_scoped_receipts(receipts, scoped)]
 
 
 def research_market_binding(receipts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    refs = []
+    for row in receipts:
+        ref = {
+            key: row[key]
+            for key in ("trade_date", "provider_name", "receipt_fingerprint")
+        }
+        if row.get("scope_type") == "scoped":
+            ref["scope_fingerprint"] = row["scope_fingerprint"]
+        refs.append(ref)
+    if any("scope_fingerprint" in ref for ref in refs):
+        refs.sort(key=lambda ref: (ref["trade_date"], ref.get("scope_fingerprint", "")))
     return {
         "normalizer_version": RESEARCH_BAR_NORMALIZATION,
         "units": dict(CANONICAL_STOCK_BAR_UNITS),
@@ -331,13 +438,7 @@ def research_market_binding(receipts: Sequence[Mapping[str, Any]]) -> dict[str, 
         # A captured historical series does not prove historical availability
         # or point-in-time universe membership.
         "point_in_time_verified": False,
-        "receipts": [
-            {
-                key: row[key]
-                for key in ("trade_date", "provider_name", "receipt_fingerprint")
-            }
-            for row in receipts
-        ],
+        "receipts": refs,
     }
 
 
@@ -363,8 +464,13 @@ def load_research_market_frames(
     ):
         raise ValueError("research_market_binding_invalid")
     dates = [str(ref.get("trade_date") or "") for ref in refs]
-    if dates != sorted(set(dates)) or any(
-        day < start_date or day > end_date for day in dates
+    full_days = [
+        str(r.get("trade_date") or "") for r in refs if "scope_fingerprint" not in r
+    ]
+    if (
+        dates != sorted(dates)
+        or full_days != sorted(set(dates))
+        or any(day < start_date or day > end_date for day in dates)
     ):
         raise ValueError("research_market_receipt_dates_invalid")
     wanted = set(symbols)
@@ -389,18 +495,38 @@ def load_research_market_frames(
         except (KeyError, TypeError, ValueError):
             raise ValueError("research_market_supplement_as_of_invalid") from None
     parts = []
-    all_receipt_keys = set()
+    receipt_members: dict[str, set[str]] = {}
     all_receipt_symbols = set()
     path = Path(root).expanduser().resolve() / "meta.db"
     conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
     try:
         conn.execute("BEGIN")
+        full = None
+        scopes: set[str] = set()
+        covered: set[str] = set()
         for ref in refs:
-            row = conn.execute(
-                """SELECT receipt_json FROM market_daily_ingestion_receipts
-                   WHERE trade_date=? AND provider_name=?""",
-                (ref.get("trade_date"), ref.get("provider_name")),
-            ).fetchone()
+            identity = (ref.get("trade_date"), ref.get("provider_name"))
+            scoped = "scope_fingerprint" in ref
+            if scoped:
+                scope_id = ref["scope_fingerprint"]
+                if (
+                    not full
+                    or not isinstance(scope_id, str)
+                    or not scope_id
+                    or scope_id in scopes
+                ):
+                    raise ValueError("research_market_scope_invalid")
+                row = conn.execute(
+                    """SELECT receipt_json FROM market_daily_scoped_receipts
+                       WHERE trade_date=? AND provider_name=? AND scope_fingerprint=?""",
+                    (*identity, scope_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """SELECT receipt_json FROM market_daily_ingestion_receipts
+                       WHERE trade_date=? AND provider_name=?""",
+                    identity,
+                ).fetchone()
             receipt = json.loads(row[0]) if row else None
             records = (
                 read_verified_market_daily_receipt_records_on_connection(conn, receipt)
@@ -416,6 +542,20 @@ def load_research_market_frames(
                 or records is None
             ):
                 raise ValueError("research_market_receipt_drift")
+            if scoped:
+                if (
+                    receipt.get("scope_type") != "scoped"
+                    or receipt.get("scope_fingerprint") != scope_id
+                    or not compatible_stock_scope(full, receipt)
+                ):
+                    raise ValueError("research_market_scope_invalid")
+                scopes.add(scope_id)
+            else:
+                if "scope_type" in receipt:
+                    raise ValueError("research_market_scope_invalid")
+                full = receipt
+                scopes.clear()
+                covered.clear()
             if not stock_receipt_uses_provider_units(receipt):
                 volume_scale, amount_scale = 1, 1
             elif receipt["provider_name"] == "tushare":
@@ -424,11 +564,13 @@ def load_research_market_frames(
                 volume_scale, amount_scale = 100, 1000
             else:
                 raise ValueError("research_market_legacy_units_unknown")
-            members = wanted.intersection(receipt["symbols"])
-            all_receipt_keys.update(
-                (ref["trade_date"], symbol) for symbol in receipt["symbols"]
-            )
-            all_receipt_symbols.update(receipt["symbols"])
+            members = wanted.intersection(receipt["symbols"]) - covered
+            covered.update(receipt["symbols"])
+            if supplements:
+                receipt_members.setdefault(ref["trade_date"], set()).update(
+                    receipt["symbols"]
+                )
+                all_receipt_symbols.update(receipt["symbols"])
             frame = pd.DataFrame.from_records(
                 [record for record in records if str(record[0]) in members],
                 columns=(
@@ -538,18 +680,21 @@ def load_research_market_frames(
             }
             if selected_keys is not None and selected_keys != actual_keys:
                 raise ValueError("research_market_supplement_membership_mismatch")
-            if actual_keys & (all_receipt_keys | bound_keys):
+            if actual_keys & bound_keys or any(
+                symbol in receipt_members.get(day, ()) for day, symbol in actual_keys
+            ):
                 raise ValueError("research_market_supplement_overlap")
             bound_keys.update(actual_keys)
+            provider = (
+                next(iter(providers))
+                if len(providers) == 1
+                else "verified_multi_source"
+            )
             for symbol in members:
-                supplement_providers[symbol] = (
-                    "receipt_and_verified_supplement"
-                    if symbol in all_receipt_symbols
-                    else (
-                        next(iter(providers))
-                        if len(providers) == 1
-                        else "verified_multi_source"
-                    )
+                supplement_providers[symbol] = _merged_provider(
+                    supplement_providers.get(symbol),
+                    provider,
+                    has_receipt=symbol in all_receipt_symbols,
                 )
             for symbol, frame in verified_daily_market_frames(
                 result,

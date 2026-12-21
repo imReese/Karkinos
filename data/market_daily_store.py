@@ -21,6 +21,7 @@ from data.market_daily_receipt import (
     CANONICAL_STOCK_BAR_UNITS,
     MARKET_DAILY_RECEIPT,
     STOCK_BAR_STORAGE,
+    compatible_stock_scope,
     is_supported_stock_receipt_identity,
     stock_receipt_uses_provider_units,
 )
@@ -820,6 +821,8 @@ class MarketDailyIngestionMixin:
         *,
         trade_date: str | None = None,
         provider_name: str | None = None,
+        start_date: str | None = None,
+        end_date: str | None = None,
         verify: bool = True,
     ) -> list[dict[str, object]]:
         """Read date/provider filtered scoped receipts for deterministic replay."""
@@ -834,6 +837,12 @@ class MarketDailyIngestionMixin:
             if trade_date is not None:
                 clauses.append("trade_date = ?")
                 params.append(str(trade_date))
+            if start_date is not None:
+                clauses.append("trade_date >= ?")
+                params.append(str(start_date))
+            if end_date is not None:
+                clauses.append("trade_date <= ?")
+                params.append(str(end_date))
             if provider_name is not None:
                 clauses.append("provider_name = ?")
                 params.append(str(provider_name))
@@ -924,7 +933,13 @@ class MarketDailyIngestionMixin:
                     _read_market_window_authority(
                         conn,
                         table="market_bars",
-                        identity_filter="",
+                        identity_filter="instrument_type = 'stock' AND"
+                        if legacy_dates
+                        and any(
+                            col[1] == "instrument_type"
+                            for col in conn.execute("PRAGMA table_info(market_bars)")
+                        )
+                        else "",
                         dates=legacy_dates,
                         start=start,
                         end=end,
@@ -983,6 +998,22 @@ class MarketDailyIngestionMixin:
         if frame.empty:
             return {}
         frame = frame.loc[frame["symbol"].isin(wanted)].copy()
+        if receipts:
+            # Only the selected scopes may add members. A later backfill must not
+            # appear in a previously frozen window through a date-only SQL read.
+            membership: dict[str, set[str]] = {}
+            for receipt in receipts:
+                membership.setdefault(str(receipt["trade_date"]), set()).update(
+                    _receipt_symbols_set(receipt.get("symbols"))
+                )
+            frame = frame.loc[
+                [
+                    symbol in membership[str(stamp)[:10]]
+                    for symbol, stamp in zip(
+                        frame["symbol"], frame["timestamp"], strict=True
+                    )
+                ]
+            ]
         frame["timestamp"] = pd.to_datetime(frame["timestamp"])
         frame = (
             frame.sort_values(["symbol", "timestamp", "_authority_rank"])
@@ -1019,8 +1050,15 @@ def _receipt_storage_dates(
             else legacy_dates
         )
         target.add(trade_date)
-    if legacy_dates & typed_dates:
-        raise ValueError("market_daily_receipt_storage_authority_conflict")
+    for day in legacy_dates & typed_dates:
+        same_day = [r for r in receipts if r["trade_date"] == day]
+        full = [r for r in same_day if "scope_type" not in r]
+        if len(full) != 1 or not all(
+            compatible_stock_scope(full[0], r) for r in same_day if r is not full[0]
+        ):
+            raise ValueError("market_daily_receipt_storage_authority_conflict")
+        # Both receipts now reside in the same typed stock table.
+        legacy_dates.remove(day)
     return tuple(sorted(legacy_dates)), tuple(sorted(typed_dates))
 
 
@@ -1057,6 +1095,26 @@ def _read_market_window_authority(
         params=params,
     )
     return frame
+
+
+def stock_receipt_ranges(
+    database_path: Path, *, through: str
+) -> list[dict[str, object]]:
+    """Index metadata only. A dated batch is not a proof of membership coverage."""
+    with closing(connect_meta_sqlite(database_path, readonly=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        return [
+            dict(row)
+            for row in conn.execute(
+                """SELECT provider_name, MIN(trade_date) AS first_day, MAX(trade_date) AS last_day,
+                      COUNT(*) AS sessions, MIN(row_count) AS min_rows, MAX(row_count) AS max_rows
+               FROM market_daily_ingestion_receipts
+               WHERE trade_date <= ?
+               GROUP BY substr(trade_date,1,4), provider_name
+               ORDER BY first_day DESC, provider_name""",
+                (date.fromisoformat(through).isoformat(),),
+            )
+        ]
 
 
 def latest_stock_receipt_status(database_path, *, through: str) -> dict[str, object]:

@@ -360,15 +360,9 @@ def automation_safety_blockers(status: Mapping[str, Any]) -> list[str]:
 
 
 def history_start(config: Any, market_date: str) -> str:
-    end = date.fromisoformat(market_date)
-    start = end - timedelta(days=540)
-    configured = str(getattr(config, "start_date", "") or "").strip()
-    if configured:
-        try:
-            start = date.fromisoformat(configured)
-        except ValueError:
-            pass
-    return start.isoformat()
+    from server.services.market.history import market_history_start
+
+    return market_history_start(config, market_date, for_scan=True).isoformat()
 
 
 def promoted_history_start(promoted, config, market_date):

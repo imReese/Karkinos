@@ -496,6 +496,30 @@ def test_full_market_universe_truth_verifies_session_state_before_excluding_untr
     assert "market_date_missing" not in truth_halted["excluded_reason_counts"]
 
     # -------------------------------------------------------------------------
+    # A scoped update must not obscure an earlier report of trading under a confirmed halt.
+    supplement = store.ingest_scoped_market_daily_batch(
+        trade_date="2026-08-21",
+        provider_name="unit_fixture",
+        bars=bar_21.iloc[:1].assign(symbol=symbol_b),
+    )
+    with_conflict = build_full_market_universe_truth(
+        snapshot=snap_halted,
+        frames=frames,
+        receipts=[supplement, *receipts_omitted],
+        required_trading_dates=required_dates,
+        start_date="2026-04-01",
+        end_date="2026-08-21",
+        initial_cash=100_000,
+        target_weight=0.25,
+        held_symbols=[],
+        minimum_history_rows=60,
+    )
+    assert with_conflict["status"] == "blocked"
+    assert with_conflict["excluded_reason_counts"]["trading_state_unverified"] == 1
+    assert set(with_conflict["daily_receipt_fingerprints"]) == {
+        row["receipt_fingerprint"] for row in [*receipts_omitted, supplement]
+    }
+
     # Case 4: Receipt contains symbol_b, but local frames missing symbol_b's 2026-08-21 bar
     # -> Must block with market_date_missing.
     # -------------------------------------------------------------------------
