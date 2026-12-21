@@ -70,13 +70,26 @@ def _ranking_pairs(comparisons: list[dict[str, Any]]) -> dict[str, Any]:
     results = {}
     for horizon in ("T+5", "T+20"):
         differences = []
+        over_budget = unavailable = pending = 0
         for review in comparisons:
             base = review["liquidity"][horizon]
             alternate = review["risk_adjusted_momentum"][horizon]
             if base["status"] == alternate["status"] == "observed":
                 differences.append(alternate["net_pct"] - base["net_pct"])
+            elif any(
+                p.get("reason_code") == "ranking_entry_over_budget"
+                for p in (base, alternate)
+            ):
+                over_budget += 1
+            elif "unavailable" in (base["status"], alternate["status"]):
+                unavailable += 1
+            else:
+                pending += 1
         results[horizon] = {
             "paired_days": len(differences),
+            "over_budget_days": over_budget,
+            "unavailable_days": unavailable,
+            "pending_days": pending,
             "mean_delta_pp": fmean(differences) if differences else None,
         }
     return results
@@ -148,8 +161,7 @@ def recommendation_scorecard(
         if market and market.is_file() and sessions["formal_candidate"]
         else nullcontext()
     ) as reader:
-        # The index is newest first and includes sessions without a run. Until
-        # five later sessions exist neither ranking horizon can contribute.
+        # Include entry failures as soon as the following session is available.
         for later_sessions, day in enumerate(days):
             screening[(day.get("buy_screening") or {}).get("status") or "unknown"] += 1
             if day["status"] != "formal_candidate":
@@ -171,7 +183,7 @@ def recommendation_scorecard(
                 config=config,
                 as_of=date.fromisoformat(index["as_of_date"]),
                 receipt_reader=reader,
-                compare_priority=later_sessions >= 5
+                compare_priority=later_sessions >= 1
                 and any(
                     c["direction"] == "buy" and c.get("account_review")
                     for c in candidates

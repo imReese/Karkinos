@@ -1212,3 +1212,15 @@ def test_published_exit_preserves_incomplete_buy_screen_without_counting_policy_
     payload["full_market_truths"][0]["status"] = "complete"
     scan["payload_json"] = json.dumps(payload)
     assert report.get_daily_decision_report(db, "2026-09-24")["buy_screening"] is None
+
+
+def test_current_calendar_gap_preserves_verified_history_without_guessing_sessions():
+    page = report.list_daily_decision_reports(
+        _DB(), as_of=date(2027, 1, 4), limit=3, summary_only=True
+    )
+    assert page["status"] == "partial" and page["blockers"]
+    assert [r["report_date"] for r in page["reports"]] == [
+        "2026-12-31",
+        "2026-12-30",
+        "2026-12-29",
+    ]

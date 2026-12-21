@@ -53,38 +53,73 @@ def _close_panel(receipts, dates, buys, provider, fingerprints):
     return pd.DataFrame.from_dict(closes, orient="index").reindex(dates)
 
 
-def _measure(entries, *, first, last, as_of, receipts, provider, config, available):
+def ranking_entry(entries, *, first, as_of, receipts, provider, config, available):
+    """Price the unchanged allocation once, independently of the exit horizon."""
+    if first > as_of:
+        return {"status": "pending"}
+    if available <= 0:
+        return {"status": "unavailable", "reason_code": "ranking_no_cash"}
+    spent = Decimal(0)
+    for row in entries:
+        symbol = row["symbol"]
+        opening, reason = receipts.bar(first, symbol=symbol, provider=provider)
+        if reason or not opening:
+            return {
+                "status": "unavailable",
+                "reason_code": reason or "entry_bar_unavailable",
+            }
+        paid = modeled_stock_amount(
+            config,
+            symbol,
+            Decimal(opening["open"]),
+            Decimal(row["allocation_quantity"]),
+            direction="buy",
+        )
+        if paid is None:
+            return {"status": "unavailable", "reason_code": "cost_quote_unavailable"}
+        spent += paid
+    if spent > available:
+        return {
+            "status": "unavailable",
+            "reason_code": "ranking_entry_over_budget",
+            "shortfall": str(spent - available),
+        }
+    return {"status": "verified", "spent": str(spent)}
+
+
+def _measure(entries, *, entry, last, as_of, receipts, provider, config, available):
     """Net contribution on deployable cash, leaving idle capital at zero return."""
+    if entry["status"] == "unavailable":
+        return entry
     if last is None:
         return {
             "status": "unavailable",
             "reason_code": "verified_horizon_calendar_missing",
         }
-    if last > as_of:
+    if last > as_of or entry["status"] != "verified":
         return {"status": "pending"}
-    if available <= 0:
-        return {"status": "unavailable"}
-    spent = proceeds = Decimal(0)
+    proceeds = Decimal(0)
     for row in entries:
         symbol = row["symbol"]
-        opening, _ = receipts.bar(first, symbol=symbol, provider=provider)
-        ending, _ = receipts.bar(last, symbol=symbol, provider=provider)
-        if not opening or not ending:
-            return {"status": "unavailable"}
-        quantity = Decimal(row["allocation_quantity"])
-        paid = modeled_stock_amount(
-            config, symbol, Decimal(opening["open"]), quantity, direction="buy"
-        )
+        ending, reason = receipts.bar(last, symbol=symbol, provider=provider)
+        if reason or not ending:
+            return {
+                "status": "unavailable",
+                "reason_code": reason or "horizon_bar_unavailable",
+            }
         received = modeled_stock_amount(
-            config, symbol, Decimal(ending["close"]), quantity, direction="sell"
+            config,
+            symbol,
+            Decimal(ending["close"]),
+            Decimal(row["allocation_quantity"]),
+            direction="sell",
         )
-        if paid is None or received is None or spent + paid > available:
-            return {"status": "unavailable"}
-        spent += paid
+        if received is None:
+            return {"status": "unavailable", "reason_code": "cost_quote_unavailable"}
         proceeds += received
     return {
         "status": "observed",
-        "net_pct": float((proceeds - spent) * 100 / available),
+        "net_pct": float((proceeds - Decimal(entry["spent"])) * 100 / available),
     }
 
 
@@ -223,14 +258,24 @@ def compare_rankings(db, config, scan, *, report_day, receipts, sessions, as_of)
             ),
         ):
             entries = allocate(sorted(common, key=rank))
+            entry = ranking_entry(
+                entries,
+                first=sessions[0],
+                as_of=as_of,
+                receipts=receipts,
+                provider=provider,
+                config=config,
+                available=available,
+            )
             result[key] = {
+                "entry_review": entry,
                 "entry_count": len(entries),
                 "entries": quantities(entries),
                 "max_entry_correlation": correlation(entries),
                 **{
                     f"T+{n}": _measure(
                         entries,
-                        first=sessions[0],
+                        entry=entry,
                         last=sessions[n - 1] if len(sessions) >= n else None,
                         as_of=as_of,
                         receipts=receipts,

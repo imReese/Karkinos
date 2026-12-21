@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from server.services.decision.decision_contracts import TRUSTED_DATA_STATUSES
+from server.services.decision.decision_gate_evidence import (
+    paper_shadow_allows_manual_ticket,
+)
 from server.services.decision.decision_portfolio_projection import (
     market_data_summary,
     portfolio_state_summary,
@@ -57,6 +60,7 @@ def decision_summary(
             action_tasks=action_tasks,
             audit=audit,
             candidate_count=len(candidates),
+            candidates=candidates,
             ready_for_manual_confirmation_count=ready_for_manual_confirmation_count,
             generation=generation,
         ),
@@ -111,6 +115,7 @@ def workflow_tasks(
     candidate_count: int,
     ready_for_manual_confirmation_count: int,
     generation: dict[str, Any] | None = None,
+    candidates: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     return [
         data_refresh_workflow_task(market_data),
@@ -121,7 +126,7 @@ def workflow_tasks(
             candidate_count,
             generation=generation,
         ),
-        paper_shadow_workflow_task(candidate_count),
+        paper_shadow_workflow_task(candidate_count, candidates),
         manual_confirmation_workflow_task(
             account_truth=account_truth,
             strategy_attribution=strategy_attribution,
@@ -332,8 +337,24 @@ def strategy_evidence_workflow_task(
     )
 
 
-def paper_shadow_workflow_task(candidate_count: int) -> dict[str, Any]:
-    if candidate_count:
+def paper_shadow_workflow_task(
+    candidate_count: int, candidates: list[dict[str, Any]] | None
+) -> dict[str, Any]:
+    evidence = [
+        (row.get("evidence") or {}).get("paper_shadow") or {}
+        for row in candidates or ()
+    ]
+    if (
+        candidate_count
+        and len(evidence) == candidate_count
+        and all(paper_shadow_allows_manual_ticket(item) for item in evidence)
+    ):
+        status = "pass"
+        required_actions: list[str] = []
+        description = (
+            "All candidate actions have matching, drift-clear paper/shadow evidence."
+        )
+    elif candidate_count:
         status = "review_required"
         required_actions = ["review_paper_shadow_evidence"]
         description = (

@@ -811,7 +811,11 @@ def test_limit_close_comparison_uses_ticket_cash_and_requires_every_formal_close
 def test_manual_ranking_replay_uses_shared_cash_and_never_infers_missing_exit():
     from decimal import Decimal
 
-    from server.services.strategy_scan.ranking_review import _measure
+    from server.services.strategy_scan import ranking_review
+
+    def _measure(rows, *, first, last, **kwargs):
+        entry = ranking_review.ranking_entry(rows, first=first, **kwargs)
+        return ranking_review._measure(rows, entry=entry, last=last, **kwargs)
 
     class Receipts:
         def bar(self, day, *, symbol, provider):
@@ -830,6 +834,15 @@ def test_manual_ranking_replay_uses_shared_cash_and_never_infers_missing_exit():
         available=Decimal(2000),
     )
     assert 4 < _measure(entries, **args)["net_pct"] < 5
+    # The entry is known before either exit, even without next year's calendar.
+    before_exit = dict(args, available=Decimal("1000"), as_of=args["first"])
+    for last in (None, args["last"]):
+        result = _measure(entries, **{**before_exit, "last": last})
+        assert result["reason_code"] == "ranking_entry_over_budget"
+        assert Decimal(result["shortfall"]) > 0 and "net_pct" not in result
+    assert _measure(entries, **{**before_exit, "as_of": date(2026, 9, 22)}) == {
+        "status": "pending"
+    }
     assert (
         _measure(entries, **dict(args, last=None))["reason_code"]
         == "verified_horizon_calendar_missing"
@@ -1134,8 +1147,23 @@ def test_scorecard_compares_only_observed_pairs_and_keeps_cost_denominators():
         return {"liquidity": periods(base), "risk_adjusted_momentum": periods(alt)}
 
     pairs = _ranking_pairs([pair(-1, 2), pair(1, 0), pair(0, None)])
-    assert pairs["T+5"] == {"paired_days": 2, "mean_delta_pp": 1}
-    assert pairs["T+20"] == {"paired_days": 0, "mean_delta_pp": None}
+    assert pairs["T+5"] == {
+        "paired_days": 2,
+        "mean_delta_pp": 1,
+        "over_budget_days": 0,
+        "pending_days": 0,
+        "unavailable_days": 1,
+    }
+    assert pairs["T+20"] == {
+        "paired_days": 0,
+        "mean_delta_pp": None,
+        "over_budget_days": 0,
+        "pending_days": 3,
+        "unavailable_days": 0,
+    }
+    blocked = pair(None, 3)
+    blocked["liquidity"]["T+5"]["reason_code"] = "ranking_entry_over_budget"
+    assert _ranking_pairs([blocked])["T+5"]["over_budget_days"] == 1
 
     def item(direction, move, net):
         first = {"status": "observed", "price_move_pct": move}
@@ -1178,3 +1206,31 @@ def test_scorecard_compares_only_observed_pairs_and_keeps_cost_denominators():
         results["T+5"]["directional_hit_rate"] is None
         and results["T+20"]["unavailable"] == 4
     )
+
+
+def test_mature_outcomes_survive_an_unverified_later_calendar(tmp_path, monkeypatch):
+    from server.services.strategy_scan.outcomes import _verified_sessions
+
+    db, store, anchor = _store(tmp_path)
+    reader = db.get_market_calendar_snapshot_sync
+    assert (
+        len(_verified_sessions(db, date(2026, 12, 30), date(2026, 12, 30))["sessions"])
+        >= 20
+    )
+    monkeypatch.setattr(
+        db,
+        "get_market_calendar_snapshot_sync",
+        lambda *, exchange, year: (
+            reader(exchange=exchange, year=year) if year == 2026 else None
+        ),
+    )
+    short = _verified_sessions(db, date(2026, 12, 30), date(2027, 1, 1))
+    assert short["sessions"] == [date(2026, 12, 31)]
+    store.ingest_market_daily_batch(
+        trade_date="2026-09-24",
+        provider_name="tushare",
+        bars=_bar("2026-09-24", open_price=10, close=11),
+    )
+    report = _formal_report(anchor)
+    later = evaluate_daily_candidate_outcomes(db, report, as_of=date(2027, 1, 1))
+    assert later["items"][0]["horizons"]["T+1"]["status"] == "observed"

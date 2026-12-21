@@ -70,6 +70,10 @@ def list_daily_decision_reports(
         days, evidence_ref, errors = _verified_calendar(db, year)
         if errors:
             blockers.extend(errors)
+            # A missing current calendar cannot erase last year's verified log.
+            # Stop at the first gap once this contiguous historical page begins.
+            if year == today.year and year > 1:
+                continue
             break
         if evidence_ref is not None:
             calendar_refs[str(year)] = evidence_ref

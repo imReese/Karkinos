@@ -37,16 +37,24 @@ def create_router() -> APIRouter:
     router = APIRouter(prefix="/api/decision", tags=["decision"])
 
     @router.get("/today")
-    async def get_today_decision() -> dict[str, Any]:
+    async def get_today_decision(include_plan: bool = False) -> dict[str, Any]:
         from server.dependencies import get_app_state
         from server.services.decision.decision_projection import (
             daily_screening_view,
             suppress_unverified_daily_scan_candidates,
         )
 
+        state = get_app_state()
+        if include_plan:
+            # Keep the screening and its manual review on one account read.
+            payload, portfolio = await _trading_plan_inputs(state)
+            plan = await asyncio.to_thread(
+                _build_daily_trading_plan_for_state, state, payload, portfolio
+            )
+            return {**daily_screening_view(payload), "trading_plan": plan}
         return daily_screening_view(
             suppress_unverified_daily_scan_candidates(
-                await _today_decision_payload(get_app_state())
+                await _today_decision_payload(state)
             )
         )
 
@@ -365,7 +373,9 @@ def _build_daily_trading_plan_for_state(
         current_evidence_blockers=current_blockers,
         current_evidence_fingerprint=current_fingerprint,
         strategy_context=resolve_account_strategy_context(
-            getattr(state, "db", None), promoted_scan
+            getattr(state, "db", None),
+            promoted_scan,
+            reviewed_candidates=decision_payload.get("candidates") or (),
         ),
         display_name_resolver=lambda symbol, asset_class: (
             resolve_asset_metadata(state, symbol, asset_class=asset_class).display_name

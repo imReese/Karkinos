@@ -1737,3 +1737,45 @@ def test_account_comparison_requires_baseline_to_match_persisted_seed_ast(
     assert context["forward"]["qualification_assessed"] is False
     assert context["read_only"] is True and context["authorizes_execution"] is False
     assert fixture.context.db.path.read_bytes() == before
+
+
+def test_strategy_explanation_reuses_only_the_exact_daily_gate(
+    frozen_strategy_context, monkeypatch
+):
+    fixture = frozen_strategy_context
+    gate = {
+        **fixture.gate,
+        "as_of_date": fixture.scan["decision_date"],
+        "blockers": [],
+        "persisted_facts_only": True,
+        "strategy_id": fixture.identity,
+    }
+    fixture.scan["strategy_bindings"][0]["order_generation_gate_fingerprint"] = (
+        "sha256:" + content_fingerprint(gate)
+    )
+    candidate = {
+        "evidence": {
+            "strategy": {"strategy_id": fixture.identity, "order_generation_gate": gate}
+        }
+    }
+    calls = []
+
+    def resolve(db, strategy_id, *, as_of_date):
+        calls.append(as_of_date)
+        return {}, ["blocked"]
+
+    monkeypatch.setattr(
+        "server.services.research.strategy_promotion_pipeline.resolve_strategy_order_generation_gate",
+        resolve,
+    )
+
+    def explain():
+        return resolve_account_strategy_context(
+            fixture.db, fixture.scan, reviewed_candidates=[candidate]
+        )
+
+    assert explain()[fixture.identity]["authorizes_execution"] is False
+    gate["status"] = "blocked"
+    assert explain() == {} and not calls
+    gate["as_of_date"] = "2026-08-31"
+    assert explain() == {} and calls == ["2026-09-01"]

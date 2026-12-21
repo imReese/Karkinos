@@ -407,6 +407,7 @@ def suppress_unverified_daily_scan_candidates(
                     action_tasks=dict(summary.get("action_tasks") or {}),
                     audit=dict(summary.get("audit") or {}),
                     candidate_count=len(retained),
+                    candidates=retained,
                     ready_for_manual_confirmation_count=ready_count,
                     generation=generation,
                 )
@@ -468,6 +469,7 @@ def suppress_unverified_daily_scan_candidates(
             action_tasks=action_tasks,
             audit=audit,
             candidate_count=len(retained),
+            candidates=retained,
             ready_for_manual_confirmation_count=ready_count,
             generation=generation,
         ),

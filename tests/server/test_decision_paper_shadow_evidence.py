@@ -47,6 +47,23 @@ def test_decision_attaches_matching_persisted_paper_shadow_evidence() -> None:
     assert evidence["required_actions"] == []
     assert _paper_shadow_allows_manual_ticket(evidence) is True
 
+    from server.services.decision.decision_workflow_projection import (
+        paper_shadow_workflow_task,
+    )
+
+    candidate = {"evidence": {"paper_shadow": evidence}}
+    assert paper_shadow_workflow_task(1, [candidate])["status"] == "pass"
+    for incomplete in [
+        {},
+        {**evidence, "order_id": None},
+        {**evidence, "divergence_status": "diverged"},
+    ]:
+        task = paper_shadow_workflow_task(
+            2, [candidate, {"evidence": {"paper_shadow": incomplete}}]
+        )
+        assert task["status"] == "review_required"
+        assert task["required_actions"]
+
 
 def test_decision_does_not_attach_unmatched_paper_shadow_run() -> None:
     class FakeDb:

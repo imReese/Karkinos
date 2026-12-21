@@ -656,7 +656,10 @@ def resolve_latest_verified_promoted_strategy_scan(
 
 
 def resolve_account_strategy_context(
-    db: Any, promoted_scan: Mapping[str, Any]
+    db: Any,
+    promoted_scan: Mapping[str, Any],
+    *,
+    reviewed_candidates: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, dict[str, Any]]:
     """Explain exact published scan sources without changing action authority."""
     from server.persistence.database_identity import optional_database_path
@@ -676,6 +679,20 @@ def resolve_account_strategy_context(
         for item in promoted_scan.get("strategy_bindings") or []
         if isinstance(item, Mapping)
     ]
+    # These gates explain the screen only. The current-account and scan gates
+    # still run independently before manual review is offered.
+    decision_day = str(promoted_scan.get("decision_date") or "") or None
+    reviewed = {}
+    for candidate in reviewed_candidates:
+        strategy = _mapping(_mapping(candidate.get("evidence")).get("strategy"))
+        gate = _mapping(strategy.get("order_generation_gate"))
+        if (
+            decision_day
+            and gate.get("as_of_date") == decision_day
+            and gate.get("strategy_id") == strategy.get("strategy_id")
+            and gate.get("persisted_facts_only") is True
+        ):
+            reviewed[str(strategy.get("strategy_id"))] = gate
     contexts: dict[str, dict[str, Any]] = {}
     for binding in bindings:
         identity = str(binding.get("strategy_id") or "")
@@ -687,11 +704,15 @@ def resolve_account_strategy_context(
         ):
             continue
         try:
-            gate, blockers = resolve_strategy_order_generation_gate(
-                db,
-                identity,
-                as_of_date=str(promoted_scan.get("decision_date") or "") or None,
-            )
+            if identity in reviewed:
+                gate = reviewed[identity]
+                blockers = gate.get("blockers", ["missing_gate_evidence"])
+            else:
+                gate, blockers = resolve_strategy_order_generation_gate(
+                    db,
+                    identity,
+                    as_of_date=decision_day,
+                )
             if (
                 blockers
                 or gate.get("status") != "pass"

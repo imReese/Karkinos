@@ -248,6 +248,26 @@ def test_screening_cannot_offer_confirmation_before_account_review(monkeypatch):
     )
     assert payload["summary"]["ready_for_manual_confirmation_count"] == 2
 
+    context = {"valuation_snapshot_id": "verified"}
+    calls = []
+
+    def build_plan(_state, decision, portfolio):
+        assert portfolio is context
+        assert decision["candidates"][0]["manual_confirmation_status"] == ready
+        calls.append("plan")
+        return {"manual_ready_count": 1}
+
+    monkeypatch.setattr(
+        decision_routes, "_decision_portfolio_context", lambda _state: context
+    )
+    monkeypatch.setattr(
+        decision_routes, "_build_daily_trading_plan_for_state", build_plan
+    )
+    combined = asyncio.run(_endpoint("/api/decision/today")(include_plan=True))
+    assert calls == ["plan"]
+    assert combined.pop("trading_plan") == {"manual_ready_count": 1}
+    assert combined == screen
+
 
 def test_bound_zero_allocation_short_circuits_only_denials(monkeypatch):
     calls = []

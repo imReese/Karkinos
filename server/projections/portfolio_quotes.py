@@ -24,6 +24,7 @@ from server.projections.portfolio_read_snapshot import (
 )
 from server.projections.portfolio_read_snapshot_persistence import (
     portfolio_read_snapshot_for_state,
+    read_published_account,
 )
 from server.projections.quote_status import (
     parse_quote_timestamp as _parse_quote_timestamp,
@@ -223,6 +224,13 @@ def collect_latest_quotes(state) -> dict[str, dict]:
         for symbol, quote in scheduler.latest_quotes.items():
             latest[str(symbol)] = quote
     return latest
+
+
+def current_valuation_and_ledger(state):
+    try:
+        return read_published_account(state)
+    except PortfolioReadSnapshotRejected as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def current_valuation_snapshot(

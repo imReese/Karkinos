@@ -588,11 +588,17 @@ def _research_anchor(
 def _verified_sessions(db: Any, start: date, end: date) -> dict[str, Any]:
     sessions: list[date] = []
     refs: list[str] = []
-    for year in range(start.year, end.year + 1):
+    # Look ahead only as far as the longest horizon. A missing later year
+    # truncates this verified prefix, never the outcomes already inside it.
+    for year in range(start.year, min(start.year + 1, date.max.year) + 1):
+        if len(sessions) >= max(_HORIZONS):
+            break
         reader = getattr(db, "get_market_calendar_snapshot_sync", None)
         row = reader(exchange="SSE", year=year) if callable(reader) else None
         validation = validate_verified_market_calendar(row)
         if row is None or not validation.verified:
+            if year > start.year:
+                break
             return {
                 "sessions": [],
                 "refs": refs,

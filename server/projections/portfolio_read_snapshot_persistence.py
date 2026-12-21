@@ -120,6 +120,58 @@ def _get_or_build_portfolio_read_snapshot(state: AppState) -> PortfolioReadSnaps
         return _build_portfolio_read_snapshot(state)
 
 
+def _checked_ledger_rows(
+    state: AppState, cutoff: int, fingerprint: str
+) -> list[dict[str, Any]]:
+    database = state.require_database()
+    try:
+        raw_rows = database.get_all_ledger_entries_sync()
+    except Exception as exc:
+        raise PortfolioReadSnapshotRejected(
+            "persisted ledger rows are unavailable"
+        ) from exc
+    rows = _mapping_rows(raw_rows, "persisted ledger rows")
+    ledger_identity = ledger_identity_from_rows([dict(row) for row in rows])
+    if int(ledger_identity["ledger_cutoff_id"]) != cutoff:
+        raise PortfolioReadSnapshotRejected(
+            "persisted ledger cutoff does not match valuation identity"
+        )
+    if str(ledger_identity["ledger_fingerprint"]) != fingerprint:
+        raise PortfolioReadSnapshotRejected(
+            "persisted ledger fingerprint does not match valuation identity"
+        )
+    return cast(list[dict[str, Any]], ledger_identity["rows"])
+
+
+def read_published_account(
+    state: AppState,
+) -> tuple[dict[str, Any], Sequence[Mapping[str, Any]]]:
+    """Only current valuation and bound ledger. Never build or cache a partial history."""
+    from server.projections.portfolio_read_snapshot import unfreeze_mapping
+
+    request = get_portfolio_read_request_state()
+    if request is not None and request.snapshot is not None:
+        pinned = get_or_build_portfolio_read_snapshot(state)
+        return unfreeze_mapping(pinned.published_valuation), pinned.ledger_rows
+
+    path = require_database_path(
+        state.require_database(),
+        PortfolioReadSnapshotRejected("application database path is unavailable"),
+    )
+    valuation, _ = _read_published_valuation(path)
+    _required_text(valuation.get("valuation_policy"), "valuation policy")
+    rows = _checked_ledger_rows(
+        state,
+        _required_non_negative_int(
+            valuation.get("ledger_cutoff_id"), "valuation ledger cutoff"
+        ),
+        _required_text(
+            valuation.get("ledger_fingerprint"), "valuation ledger fingerprint"
+        ),
+    )
+    return valuation, rows
+
+
 def _build_portfolio_read_snapshot(state: AppState) -> PortfolioReadSnapshot:
     """Build from one resolved persisted identity."""
 
@@ -144,23 +196,9 @@ def _build_portfolio_read_snapshot(state: AppState) -> PortfolioReadSnapshot:
     def read_ledger_rows(
         identity: PortfolioReadSnapshotIdentity,
     ) -> PortfolioReadPortResult[Sequence[Mapping[str, Any]]]:
-        try:
-            raw_rows = database.get_all_ledger_entries_sync()
-        except Exception as exc:
-            raise PortfolioReadSnapshotRejected(
-                "persisted ledger rows are unavailable"
-            ) from exc
-        rows = _mapping_rows(raw_rows, "persisted ledger rows")
-        ledger_identity = ledger_identity_from_rows([dict(row) for row in rows])
-        if int(ledger_identity["ledger_cutoff_id"]) != identity.ledger_cutoff_id:
-            raise PortfolioReadSnapshotRejected(
-                "persisted ledger cutoff does not match valuation identity"
-            )
-        if str(ledger_identity["ledger_fingerprint"]) != identity.ledger_fingerprint:
-            raise PortfolioReadSnapshotRejected(
-                "persisted ledger fingerprint does not match valuation identity"
-            )
-        canonical_rows = cast(list[dict[str, Any]], ledger_identity["rows"])
+        canonical_rows = _checked_ledger_rows(
+            state, identity.ledger_cutoff_id, identity.ledger_fingerprint
+        )
         return PortfolioReadPortResult(
             identity=identity,
             value=canonical_rows,
@@ -689,6 +727,7 @@ __all__ = [
     "LEGACY_UNBOUND_MARKET_IDENTITY",
     "get_or_build_portfolio_read_snapshot",
     "portfolio_read_snapshot_for_state",
+    "read_published_account",
     "read_persisted_portfolio_snapshot_identity",
     "portfolio_read_snapshot_date_window",
 ]

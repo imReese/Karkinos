@@ -80,12 +80,12 @@ def _persisted_decision_state(tmp_path, *, with_quote=True) -> AppState:
 def test_decision_context_keeps_published_ledger_when_a_deposit_commits(
     tmp_path, monkeypatch, through_http
 ) -> None:
-    from server.projections import portfolio_application
+    from server.projections import portfolio_quotes
     from server.routes import decision as decision_routes
 
     state = _persisted_decision_state(tmp_path)
     db = state.require_database()
-    read_valuation = portfolio_application.current_valuation_snapshot
+    read_valuation = portfolio_quotes.current_valuation_and_ledger
     captured_snapshot = None
     read_ledger = db.get_all_ledger_entries_sync
     ledger_reads = 0
@@ -97,7 +97,7 @@ def test_decision_context_keeps_published_ledger_when_a_deposit_commits(
 
     def publish_concurrent_deposit(*args, **kwargs):
         nonlocal captured_snapshot
-        captured_snapshot = read_valuation(*args, **kwargs)
+        captured_snapshot, rows = read_valuation(*args, **kwargs)
         db.record_cash_flow_sync(
             CashFlowWrite(
                 command_id="concurrent-deposit",
@@ -107,12 +107,16 @@ def test_decision_context_keeps_published_ledger_when_a_deposit_commits(
                 flow_type="deposit",
             )
         )
-        return captured_snapshot
+        return captured_snapshot, rows
 
+    def no_history(*args, **kwargs):
+        pytest.fail("Current account review must not read the performance price matrix")
+
+    monkeypatch.setattr(db, "get_historical_price_matrix_sync", no_history)
     monkeypatch.setattr(db, "get_all_ledger_entries_sync", counted_ledger)
     monkeypatch.setattr(
-        portfolio_application,
-        "current_valuation_snapshot",
+        portfolio_quotes,
+        "current_valuation_and_ledger",
         publish_concurrent_deposit,
     )
     if through_http:
@@ -155,7 +159,7 @@ def test_decision_context_keeps_published_ledger_when_a_deposit_commits(
     }
     assert len(read_ledger()) == 3
     monkeypatch.setattr(
-        portfolio_application, "current_valuation_snapshot", read_valuation
+        portfolio_quotes, "current_valuation_and_ledger", read_valuation
     )
     current = portfolio_state_summary(
         state, portfolio_context=decision_portfolio_context(state)

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import nullcontext
 from datetime import date
 from types import SimpleNamespace
 from typing import Any
@@ -11,11 +10,7 @@ from typing import Any
 from domain.position_presence import (
     is_economically_zero_quantity,
 )
-from server.dependencies import (
-    AppState,
-    bind_portfolio_read_request_state,
-    get_portfolio_read_request_state,
-)
+from server.dependencies import AppState
 from server.services.account.account_board_permissions import (
     resolve_board_buy_permissions,
 )
@@ -51,41 +46,44 @@ def decision_portfolio_context(state: Any) -> dict[str, Any]:
             build_current_valuation_snapshot,
         )
 
-        snapshot_scope = (
-            bind_portfolio_read_request_state()
-            if isinstance(state, AppState)
-            and get_portfolio_read_request_state() is None
-            else nullcontext()
-        )
         as_of_now = get_shanghai_now()
-        with snapshot_scope:
+        if isinstance(state, AppState) and callable(
+            getattr(db, "save_valuation_snapshot_sync", None)
+        ):
+            from server.projections.portfolio_quotes import current_valuation_and_ledger
+            from server.services.portfolio.ledger import rebuild_portfolio_from_entries
+
+            snapshot, rows = current_valuation_and_ledger(state)
+            quotes = quotes_from_valuation_snapshot(snapshot)
+            rebuilt = rebuild_portfolio_from_entries(
+                state.config, rows, latest_quotes=quotes, as_of=as_of_now
+            )
+            portfolio, instruments = rebuilt.portfolio, rebuilt.instruments
+        else:
             snapshot = (
                 current_valuation_snapshot(state)
                 if callable(getattr(db, "save_valuation_snapshot_sync", None))
                 else build_current_valuation_snapshot(db, persist=False)
             )
             quotes = quotes_from_valuation_snapshot(snapshot)
-            if isinstance(state, AppState):
-                projection_state: AppState | SimpleNamespace = state
-            else:
-                scheduler = getattr(state, "scheduler", None)
-                projection_scheduler = (
-                    SimpleNamespace(
-                        portfolio=getattr(scheduler, "portfolio", None),
-                        instruments=getattr(scheduler, "instruments", {}),
-                    )
-                    if scheduler is not None
-                    else None
+            scheduler = getattr(state, "scheduler", None)
+            projection_scheduler = (
+                SimpleNamespace(
+                    portfolio=getattr(scheduler, "portfolio", None),
+                    instruments=getattr(scheduler, "instruments", {}),
                 )
-                projection_state = SimpleNamespace(
-                    db=db,
-                    scheduler=projection_scheduler,
-                    config=getattr(
-                        state,
-                        "config",
-                        SimpleNamespace(initial_cash=0, assets=[]),
-                    ),
-                )
+                if scheduler is not None
+                else None
+            )
+            projection_state = SimpleNamespace(
+                db=db,
+                scheduler=projection_scheduler,
+                config=getattr(
+                    state,
+                    "config",
+                    SimpleNamespace(initial_cash=0, assets=[]),
+                ),
+            )
             try:
                 portfolio, instruments = resolve_projection_sources(
                     projection_state,
