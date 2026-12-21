@@ -787,10 +787,6 @@ class ResearchObservationService:
             instruments=instruments,
             commission_calc=costs.commission_calc,
             eligible_symbols=[] if input_blockers else eligible,
-            max_positions=4,
-            max_symbol_weight=Decimal("0.25"),
-            max_gross_weight=Decimal("0.97"),
-            cash_buffer_ratio=Decimal("0.03"),
             minimum_history_rows=int(universe_policy.get("minimum_history_rows", 120)),
             slippage_bps=Decimal(
                 str(book["policy"]["cost_assumptions"]["slippage_bps"])

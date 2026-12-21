@@ -415,3 +415,152 @@ def test_partial_lot_survives_the_persisted_weight_round_trip(mixed, equity):
     assert quantity(10) == 100
     assert quantity(10.01) == 0
     assert quantity(9.99) == 100
+
+
+def test_frozen_portfolio_and_replay_reserve_identical_lots_costs_and_exits(mixed):
+    from datetime import date
+
+    import pandas as pd
+
+    from core.types import Symbol
+    from domain.instrument import make_research_stock
+    from risk.target_limits import evaluate_target_limits
+    from server.ai_runtime.formula_portfolio import formula_session_targets
+    from server.services.portfolio.allocation import allocate_action_tasks
+
+    inputs, allocations = mixed
+    day = date.fromisoformat(inputs["decision_date"])
+    held = "600010"
+    symbols = [held, "600000", "600001", "600002", "600003"]
+    candidates = [
+        _signal(POLICY, s, direction="sell" if s == held else "buy", rank=100 - i)
+        for i, s in enumerate(symbols)
+    ]
+    prepared = {
+        s: pd.DataFrame(
+            [
+                dict(
+                    close=10,
+                    volume=1000,
+                    history_rows=120,
+                    liquidity=100 - i,
+                    entry=s != held,
+                    exit=s == held,
+                )
+            ],
+            index=[day],
+        )
+        for i, s in enumerate(symbols)
+    }
+    replay = formula_session_targets(
+        prepared=prepared,
+        decision_session=day,
+        quantities={held: Decimal(200)},
+        cash=Decimal(14000),
+        equity=Decimal(40000),
+        instruments={Symbol(s): make_research_stock(s, s) for s in symbols},
+        commission_calc=StockACommission(min_commission=Decimal(7)),
+    )
+    desired = {r["symbol"]: r["action"] for r in replay["forecasts"]}
+    assert desired == {s: "exit" if s == held else "enter" for s in symbols}
+    portfolio = {**_portfolio(cash=14000, held={held: 2000}), "total_equity": 40000}
+    selected, blocked = account_eligible_signals(
+        list(reversed(candidates)), portfolio=portfolio, **inputs
+    )
+    account = allocations[-1][1]
+    assert account == {k: replay[k] for k in account}
+    assert [r["symbol"] for r in selected] == [held, "600000", "600001"]
+    assert {r["symbol"]: r["allocation_quantity"] for r in selected[1:]} == {
+        "600000": 1000,
+        "600001": 200,
+    }
+    assert {r["symbol"]: r["reason"] for r in blocked} == replay["rejected_entries"]
+    assert sum(account["purchase_costs"].values()) <= Decimal(12800)
+    risk = evaluate_target_limits(
+        {s: account["target_weights"].get(s, Decimal(0)) for s in symbols},
+        frozen_universe=symbols,
+        max_symbol_weight=Decimal(".30"),
+        max_gross_weight=Decimal(".97"),
+    )
+    assert risk["status"] == "allowed" and not risk["authorizes_execution"]
+    # Repricing the selected lot against a lower quote cannot increase the reservation.
+    action = selected[1]
+    (resized,) = allocate_action_tasks(
+        [
+            {
+                **action,
+                "asset_class": "stock",
+                "reserved_buy_quantity": action["allocation_quantity"],
+            }
+        ],
+        portfolio=SimpleNamespace(cash=14000, total_equity=40000, positions={}),
+        quotes={action["symbol"]: {"price": 5}},
+        config=inputs["config"],
+    )
+    assert resized["allocation_quantity"] == 1000
+
+
+@pytest.mark.parametrize("bad_value", [None, 0, -1, "NaN", "invalid"])
+def test_unverified_holding_value_blocks_policy_buys_and_preserves_exit(
+    mixed, bad_value
+):
+    inputs, _ = mixed
+    outgoing = _signal(POLICY, "600010", direction="sell")
+    selected, blocked = account_eligible_signals(
+        [outgoing, _signal(POLICY, "600000")],
+        portfolio=_portfolio(held={"600010": bad_value}),
+        **inputs,
+    )
+    assert selected == [outgoing]
+    assert [r["reason"] for r in blocked] == ["position_value_evidence_missing"]
+
+
+def test_tighter_grant_cannot_expand_to_the_default_portfolio(mixed, monkeypatch):
+    inputs, _ = mixed
+    monkeypatch.setattr(
+        StrategyResearchAuditStore,
+        "get_sealed_test",
+        lambda *a: {
+            "evidence": {
+                "reservation": {
+                    "fee_schedule": {},
+                    "publication_grant": {
+                        "risk_limits": {
+                            "max_positions": 1,
+                            "max_symbol_weight": "0.1",
+                            "max_gross_weight": "0.5",
+                        }
+                    },
+                }
+            }
+        },
+    )
+    chosen, blocked = account_eligible_signals(
+        [_signal(POLICY, "600000")], portfolio=_portfolio(), **inputs
+    )
+    assert chosen == []
+    assert blocked[0]["reason"] == "validated_account_execution_binding_unavailable"
+
+
+def test_repriced_policy_action_needs_a_bound_positive_lot(monkeypatch):
+    from server.services.decision.decision_action_application import (
+        _bind_scan_entry_limits,
+    )
+
+    signal = _signal(POLICY, "600000")
+    scan = {
+        "verified": True,
+        "status": "completed",
+        "action_task_ids": ["1"],
+        "selected_signals": [signal],
+    }
+    monkeypatch.setattr(
+        "server.projections.account_action_recommendation.resolve_latest_verified_promoted_strategy_scan",
+        lambda *_a, **_k: scan,
+    )
+    for quantity, expected in [(None, 0), (True, 0), (150, 0), (100, 100)]:
+        if quantity is not None:
+            signal["allocation_quantity"] = quantity
+        task = {"id": 1, "strategy_id": POLICY, "symbol": "600000", "direction": "buy"}
+        _bind_scan_entry_limits(None, [task], "2026-08-24")
+        assert task["reserved_buy_quantity"] == expected

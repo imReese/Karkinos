@@ -172,8 +172,10 @@ def _bind_scan_entry_limits(
             signal.get(k) != task.get(k) for k in ("strategy_id", "symbol", "direction")
         ):
             task["reserved_buy_quantity"] = 0
-        elif "allocation_quantity" in signal:
-            qty = signal["allocation_quantity"]
+        elif "allocation_quantity" in signal or signal.get("portfolio_policy_id"):
+            # An older policy signal may have a weight but no signed share
+            # reservation. It remains readable and cannot fund a new buy.
+            qty = signal.get("allocation_quantity")
             task["reserved_buy_quantity"] = (
                 qty if type(qty) is int and qty > 0 and qty % 100 == 0 else 0
             )

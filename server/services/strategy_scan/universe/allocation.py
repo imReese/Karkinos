@@ -8,8 +8,10 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from domain.research_targets import FORMULA_CASH_BUFFER
 from execution.manual_trade_fees import resolve_manual_trade_fee_breakdown
 from server.ai_runtime.contracts import content_fingerprint
+from server.contracts.recommendation_publication import permits_formula_targets
 from server.services.market.market_universe_truth import (
     MarketUniversePolicy,
     normalize_a_share_members,
@@ -24,7 +26,6 @@ from server.services.strategy_scan.universe.evaluation import (
 )
 
 _RESTRICTED_BOARDS = frozenset({"chinext", "star", "beijing"})
-_DEFAULT_CASH_BUFFER_RATIO = Decimal("0.03")
 
 
 def quote_selection_scope(
@@ -280,6 +281,45 @@ def liquidity_rank(row):
     )
 
 
+def _reserved_weight(quantity: Decimal, price: Decimal, equity: Decimal) -> float:
+    """Keep a whole lot through legacy float weights, bounded by the exact share cap."""
+    amount = quantity * price
+    weight = float(amount / equity)
+    return (
+        math.nextafter(weight, math.inf)
+        if Decimal(str(weight)) * equity < amount
+        else weight
+    )
+
+
+def _account_resources(portfolio):
+    """Read one valuation for manual, policy and mixed-source reservations."""
+    cash = nonnegative_decimal(portfolio.get("cash"))
+    equity = nonnegative_decimal(portfolio.get("total_equity"))
+    if (
+        portfolio.get("fact_authority") != "persisted_valuation_snapshot"
+        or cash is None
+        or not equity
+    ):
+        return cash, equity, {}, "cash_evidence_missing"
+    held = portfolio.get("stock_symbols") or []
+    values = portfolio.get("stock_position_market_values")
+    if values is None and not held:
+        values = {}
+    if not isinstance(values, Mapping):
+        return cash, equity, {}, "position_value_evidence_missing"
+    positions = {}
+    for symbol, value in values.items():
+        parsed = nonnegative_decimal(value)
+        if parsed is None:
+            return cash, equity, {}, "position_value_evidence_missing"
+        if parsed:
+            positions[str(symbol)] = parsed
+    if any(str(s) not in positions for s in held):
+        return cash, equity, {}, "position_value_evidence_missing"
+    return cash, equity, positions, None
+
+
 def allocate_ranked_account_signals(
     signals,
     *,
@@ -297,33 +337,7 @@ def allocate_ranked_account_signals(
 
     exits = [row for row in signals if row.get("direction") == "sell"]
     exit_symbols = {str(row["symbol"]) for row in exits}
-    cash = nonnegative_decimal(portfolio.get("cash"))
-    equity = nonnegative_decimal(portfolio.get("total_equity"))
-    held = portfolio.get("stock_symbols") or []
-    values = portfolio.get("stock_position_market_values")
-    if values is None and not held:
-        values = {}
-    reason = None
-    if (
-        portfolio.get("fact_authority") != "persisted_valuation_snapshot"
-        or cash is None
-        or equity is None
-        or equity <= 0
-    ):
-        reason = "cash_evidence_missing"
-    if not isinstance(values, Mapping) or any(
-        not nonnegative_decimal(values.get(symbol)) for symbol in held
-    ):
-        reason = reason or "position_value_evidence_missing"
-    position_values = {}
-    if isinstance(values, Mapping):
-        for symbol, value in values.items():
-            parsed = nonnegative_decimal(value)
-            if parsed is None:
-                reason = "position_value_evidence_missing"
-                break
-            if parsed:
-                position_values[str(symbol)] = parsed
+    cash, equity, position_values, reason = _account_resources(portfolio)
     available = (
         max(Decimal(0), cash - equity * cash_buffer_ratio)
         if cash is not None and equity is not None
@@ -457,10 +471,9 @@ def allocate_ranked_account_signals(
             # bounded by the original cap. The plan also caps the share count.
             task_weight = float(weight)
             if (quantity + lot) * price <= weight * equity:
-                partial = float(allocation["target_weights"][symbol])
-                if Decimal(str(partial)) * equity < quantity * price:
-                    partial = math.nextafter(partial, math.inf)
-                task_weight = min(task_weight, partial)
+                task_weight = min(
+                    task_weight, _reserved_weight(quantity, price, equity)
+                )
             selected.append(
                 {
                     **row,
@@ -483,7 +496,7 @@ def cash_buffer_ratio(config: Any) -> Decimal:
     if configured is None:
         configured = getattr(config, "min_cash_buffer_ratio", None)
     ratio = nonnegative_decimal(configured)
-    return ratio if ratio is not None and ratio <= 1 else _DEFAULT_CASH_BUFFER_RATIO
+    return ratio if ratio is not None and ratio <= 1 else FORMULA_CASH_BUFFER
 
 
 def buy_candidates_cash_requirement(
@@ -525,11 +538,11 @@ def buy_candidates_cash_requirement(
             if planned_qty is not None and planned_qty > 0
             else Decimal(lot_size)
         )
+        if "allocation_quantity" in row and (not planned_qty or planned_qty % lot_size):
+            return None
         if "allocation_quantity" in row and not row.get("portfolio_policy_id"):
             if (
-                not planned_qty
-                or planned_qty % lot_size
-                or price * lot_size > live_equity / policy.allocation_slots
+                price * lot_size > live_equity / policy.allocation_slots
                 or entry_cost_blocker(config, symbol, price, planned_qty)
             ):
                 return None
@@ -551,7 +564,9 @@ def buy_candidates_cash_requirement(
             symbol=symbol,
         )
         configured_fee = nonnegative_decimal(fee.total_fee) if fee is not None else None
-        total_required += gross + (configured_fee or Decimal("0"))
+        if configured_fee is None:
+            return None
+        total_required += gross + configured_fee
     return total_required
 
 
@@ -581,21 +596,7 @@ def _portfolio_account_signals(
     exits = [row for row in signals if row["direction"] == "sell"]
     buys: dict[str, dict[str, Any]] = {}
     blocked = []
-    values = portfolio.get("stock_position_market_values")
-    equity = nonnegative_decimal(portfolio.get("total_equity"))
-    cash = nonnegative_decimal(portfolio.get("cash"))
-    reason = None
-    if not isinstance(values, Mapping) or any(
-        s not in values for s in portfolio.get("stock_symbols", [])
-    ):
-        reason = "position_value_evidence_missing"
-    if (
-        portfolio.get("fact_authority") != "persisted_valuation_snapshot"
-        or equity is None
-        or equity <= 0
-        or cash is None
-    ):
-        reason = "cash_evidence_missing"
+    cash, equity, values, reason = _account_resources(portfolio)
     calculators, capitals, validated_limits = {}, [], []
     for row in sorted(
         signals,
@@ -632,11 +633,17 @@ def _portfolio_account_signals(
                     ):
                         blocker = "reviewed_fee_schedule_action_date_not_covered"
                     else:
+                        capital = nonnegative_decimal(validation["initial_cash"])
+                        limits = binding["publication_grant"]["risk_limits"]
+                        if (
+                            not capital
+                            or not permits_formula_targets(limits)
+                            or resolution.commission_calc is None
+                        ):
+                            raise ValueError("invalid_publication_binding")
                         calculators[identity] = resolution.commission_calc
-                        capitals.append(Decimal(str(validation["initial_cash"])))
-                        validated_limits.append(
-                            binding["publication_grant"]["risk_limits"]
-                        )
+                        capitals.append(capital)
+                        validated_limits.append(limits)
                 if blocker is None:
                     buys.setdefault(symbol, row)
             except (ValueError, KeyError, TypeError, LookupError, AttributeError):
@@ -652,9 +659,7 @@ def _portfolio_account_signals(
     if not buys or equity is None or cash is None:
         return exits, blocked, None
     scoped_equity = min(equity, *capitals)
-    held_values = [
-        Decimal(str(value)) for value in values.values() if Decimal(str(value)) > 0
-    ]
+    held_values = values.values()
     for limits in validated_limits:
         if (
             len(held_values) > limits["max_positions"]
@@ -690,7 +695,7 @@ def _portfolio_account_signals(
         decision = allocate_formula_targets(
             entries=list(buys),
             exits=[row["symbol"] for row in exits],
-            position_values={s: Decimal(str(value)) for s, value in values.items()},
+            position_values=values,
             prices=prices,
             liquidity={
                 s: Decimal(str(row["ranking_liquidity"])) for s, row in buys.items()
@@ -716,8 +721,9 @@ def _portfolio_account_signals(
         selected.append(
             {
                 **buys[symbol],
-                "target_weight": float(
-                    decision["target_weights"][symbol] * scoped_equity / equity
+                "allocation_quantity": int(decision["entry_quantities"][symbol]),
+                "target_weight": _reserved_weight(
+                    decision["entry_quantities"][symbol], prices[symbol], equity
                 ),
             }
         )

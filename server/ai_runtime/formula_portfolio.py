@@ -17,7 +17,13 @@ import pandas as pd
 from backtest.costs import RESEARCH_SLIPPAGE_BPS
 from core.types import Symbol
 from domain.instrument import Instrument
-from domain.research_targets import allocate_formula_targets
+from domain.research_targets import (
+    FORMULA_CASH_BUFFER,
+    FORMULA_ENTRY_WEIGHT,
+    FORMULA_GROSS_WEIGHT,
+    FORMULA_MAX_POSITIONS,
+    allocate_formula_targets,
+)
 from server.ai_runtime.formula_dsl import (
     cross_section_expression_available,
     evaluate_formula,
@@ -584,10 +590,10 @@ def formula_session_targets(
     instruments: Mapping[Symbol, Instrument],
     commission_calc: Any = None,
     eligible_symbols: Sequence[str] | None = None,
-    max_positions: int = 4,
-    max_symbol_weight: Decimal = Decimal("0.25"),
-    max_gross_weight: Decimal = Decimal("0.97"),
-    cash_buffer_ratio: Decimal = Decimal("0.03"),
+    max_positions: int = FORMULA_MAX_POSITIONS,
+    max_symbol_weight: Decimal = FORMULA_ENTRY_WEIGHT,
+    max_gross_weight: Decimal = FORMULA_GROSS_WEIGHT,
+    cash_buffer_ratio: Decimal = FORMULA_CASH_BUFFER,
     slippage_bps: Decimal = RESEARCH_SLIPPAGE_BPS,
     minimum_history_rows: int = 120,
     entry_board_policy: Mapping[str, Any] | None = None,

@@ -33,7 +33,10 @@ from server.contracts.ai_shadow_research_automation import (
 )
 from server.contracts.content_identity import content_fingerprint
 from server.contracts.jobs import JobLease
-from server.contracts.recommendation_publication import is_final_calendar_timing
+from server.contracts.recommendation_publication import (
+    is_final_calendar_timing,
+    permits_formula_targets,
+)
 from server.contracts.strategy_research import (
     StrategyResearchRejected,
     backtest_evidence_blocker,
@@ -2387,15 +2390,7 @@ def _deployment_assessment(
         for key, limit in grant["risk_limits"].items()
     ):
         blockers.append("deployment_risk_exceeds_grant")
-    declared_limits = {
-        "max_positions": 4,
-        "max_symbol_weight": "0.25",
-        "max_gross_weight": "0.97",
-    }
-    if any(
-        Decimal(str(value)) > Decimal(str(grant["risk_limits"][key]))
-        for key, value in declared_limits.items()
-    ):
+    if not permits_formula_targets(grant["risk_limits"]):
         blockers.append("deployment_declared_policy_exceeds_grant")
     core = {
         "status": "pass" if not blockers else "insufficient_evidence",

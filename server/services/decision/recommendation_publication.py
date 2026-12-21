@@ -18,6 +18,7 @@ from server.contracts.recommendation_publication import (
     PUBLICATION_REVOKE,
     fingerprinted,
     legacy_automated_approval,
+    permits_formula_targets,
     publication_number,
     publication_scope_incumbent,
     publication_time,
@@ -222,7 +223,10 @@ class RecommendationPublicationService:
     def preview(self, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Bind reviewable owner settings to current local account and scope facts."""
         try:
-            from domain.research_targets import FORMULA_PORTFOLIO_POLICY_ID
+            from domain.research_targets import (
+                FORMULA_PORTFOLIO_POLICY_ID,
+                formula_target_limits,
+            )
             from server.services.account.reviewed_fee_schedule import (
                 build_reviewed_fee_schedule_review_status,
             )
@@ -341,14 +345,7 @@ class RecommendationPublicationService:
             )
             policy["statistical_policy_fingerprint"] = content_fingerprint(statistical)
             validate_publication_grant(policy)
-            if any(
-                publication_number(policy["risk_limits"][key]) < target
-                for key, target in {
-                    "max_positions": Decimal(4),
-                    "max_symbol_weight": Decimal("0.25"),
-                    "max_gross_weight": Decimal("0.97"),
-                }.items()
-            ):
+            if not permits_formula_targets(policy["risk_limits"]):
                 raise ValueError(
                     "publication_preview_risk_limits_below_fixed_portfolio_targets"
                 )
@@ -415,11 +412,7 @@ class RecommendationPublicationService:
                 "binding_source": {
                     "valuation_snapshot_id": valuation["snapshot_id"],
                     "portfolio_policy_id": FORMULA_PORTFOLIO_POLICY_ID,
-                    "portfolio_target_limits": {
-                        "max_positions": 4,
-                        "max_symbol_weight": "0.25",
-                        "max_gross_weight": "0.97",
-                    },
+                    "portfolio_target_limits": formula_target_limits(),
                     "risk_limit_basis": "observed_book_exposure_and_drawdown",
                     "entry_board_policy": entry_board_policy,
                     "entry_board_policy_source": board_policy_origin,

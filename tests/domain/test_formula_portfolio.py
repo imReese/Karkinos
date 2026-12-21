@@ -66,3 +66,16 @@ def test_unquoted_fee_size_is_reduced_without_treating_missing_quote_as_free():
     assert all(
         weight <= Decimal("0.12") for weight in result["target_weights"].values()
     )
+
+
+def test_purchase_debits_the_quote_that_admitted_the_selected_lots():
+    seen = set()
+
+    def buy_cost(symbol, price, qty):
+        assert (symbol, qty) not in seen
+        seen.add((symbol, qty))
+        return price * qty + Decimal(5)
+
+    result = decide(buy_cost=buy_cost, cash=Decimal(5008))
+    assert result["entry_quantities"] == {"e": Decimal(200)}
+    assert result["purchase_costs"] == {"e": Decimal(2005)}

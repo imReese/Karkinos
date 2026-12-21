@@ -10,6 +10,19 @@ from typing import TypedDict, TypeGuard
 RESEARCH_TARGET_POLICY_ID = "karkinos.research.target_weights.capped_proportional.v1"
 FORMULA_PORTFOLIO_POLICY_ID = "karkinos.research.session_portfolio.liquidity_slots.v1"
 _WEIGHT_UNITS = 100_000_000
+FORMULA_MAX_POSITIONS = 4
+FORMULA_ENTRY_WEIGHT = Decimal("0.25")
+FORMULA_GROSS_WEIGHT = Decimal("0.97")
+FORMULA_CASH_BUFFER = Decimal("0.03")
+
+
+def formula_target_limits() -> dict[str, int | str]:
+    """Serialized entry and portfolio limits used in grant and evaluation evidence."""
+    return {
+        "max_positions": FORMULA_MAX_POSITIONS,
+        "max_symbol_weight": str(FORMULA_ENTRY_WEIGHT),
+        "max_gross_weight": str(FORMULA_GROSS_WEIGHT),
+    }
 
 
 def build_research_target_weights(
@@ -79,10 +92,10 @@ def allocate_formula_targets(
     cash: Decimal,
     equity: Decimal,
     buy_cost: Callable[[str, Decimal, Decimal], Decimal | None],
-    max_positions: int = 4,
-    max_symbol_weight: Decimal = Decimal("0.25"),
-    max_gross_weight: Decimal = Decimal("0.97"),
-    cash_buffer_ratio: Decimal = Decimal("0.03"),
+    max_positions: int = FORMULA_MAX_POSITIONS,
+    max_symbol_weight: Decimal = FORMULA_ENTRY_WEIGHT,
+    max_gross_weight: Decimal = FORMULA_GROSS_WEIGHT,
+    cash_buffer_ratio: Decimal = FORMULA_CASH_BUFFER,
 ) -> FormulaAllocation:
     """Allocate one complete session using actual book state and shared cash.
 
@@ -140,6 +153,7 @@ def allocate_formula_targets(
         # Binary search avoids an O(number of shares) cost adjustment for cheap
         # instruments while preserving the canonical fee calculator's result.
         low, high = 0, lots
+        reserved = None
         while low < high:
             middle = (low + high + 1) // 2
             cost = buy_cost(symbol, price, lot * middle)
@@ -150,22 +164,21 @@ def allocate_formula_targets(
                 raise ValueError("formula_portfolio_buy_cost_invalid")
             if cost <= available and price * lot * middle <= budget:
                 low = middle
+                reserved = cost
             else:
                 high = middle - 1
         quantity = lot * low
-        if quantity <= 0:
+        if quantity <= 0 or reserved is None:
             rejected[symbol] = "cash_or_lot_constraint"
             continue
+        # Debit exactly the verified quote for the winning lot count. A
+        # second quote could differ from the amount admitted by the search.
         amount = price * quantity
-        cost = buy_cost(symbol, price, quantity)
-        if cost is None:
-            rejected[symbol] = "cost_quote_unavailable"
-            continue
         targets[symbol] = amount / equity
         selected.append(symbol)
         entry_quantities[symbol] = quantity
-        purchase_costs[symbol] = cost
-        available -= cost
+        purchase_costs[symbol] = reserved
+        available -= reserved
         gross_room -= amount
         remaining_slots -= 1
     return {

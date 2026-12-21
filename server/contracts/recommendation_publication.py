@@ -61,6 +61,22 @@ def publication_number(value: Any) -> Decimal:
     return number
 
 
+def permits_formula_targets(limits: Mapping[str, Any]) -> bool:
+    """The grant may limit observed exposure but cannot resize the validated model."""
+    from domain.research_targets import formula_target_limits
+
+    if not isinstance(limits, Mapping) or type(limits.get("max_positions")) is not int:
+        return False
+    try:
+        for key, target in formula_target_limits().items():
+            bound = publication_number(limits[key])
+            if bound < Decimal(target) or (key != "max_positions" and bound > 1):
+                return False
+        return True
+    except (KeyError, ValueError):
+        return False
+
+
 def fingerprinted(value: Any) -> bool:
     if not isinstance(value, Mapping):
         return False
