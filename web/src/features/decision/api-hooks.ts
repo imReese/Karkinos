@@ -42,6 +42,20 @@ export function useTodayDecisionQuery(enabled = true) {
   return decisionQuery('/api/decision/today', ['decision', 'today'], enabled);
 }
 
+export function useDecisionReviewQuery() {
+  return useQuery({
+    queryKey: ['decision', 'today', 'with-plan'],
+    queryFn: ({ signal }) =>
+      requestJson<
+        DecisionResponse & { trading_plan: DailyTradingPlanResponse }
+      >('/api/decision/today?include_plan=true', { signal }),
+    gcTime: 0,
+    staleTime: 0,
+    refetchInterval: liveRefetchInterval,
+    refetchOnWindowFocus: true,
+  });
+}
+
 export function usePublishedTicketsQuery(enabled: boolean) {
   return useQuery({
     queryKey: ['decision', 'ticket-review'],

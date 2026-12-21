@@ -65,7 +65,7 @@ test('decision loading keeps the final evidence hierarchy across laptop and mobi
   let releaseTodayRequest = () => undefined;
   let todayRequestGate = Promise.resolve();
 
-  await page.route('**/api/decision/today', async (route) => {
+  await page.route('**/api/decision/today?include_plan=true', async (route) => {
     await todayRequestGate;
     await route.continue();
   });

@@ -567,7 +567,13 @@ test('scorecard separates missing evidence from losses and shows paired ranking 
     ],
     ranking: {
       'T+5': { paired_days: 1, mean_delta_pp: 0.42 },
-      'T+20': { paired_days: 0, mean_delta_pp: null },
+      'T+20': {
+        paired_days: 0,
+        mean_delta_pp: null,
+        over_budget_days: 2,
+        unavailable_days: 1,
+        pending_days: 1,
+      },
     },
   };
   const scoreUrl = '/api/decision/recommendation-scorecard';
@@ -603,5 +609,6 @@ test('scorecard separates missing evidence from losses and shows paired ranking 
   expect(screen.getByText('-0.38% (1)')).toBeVisible();
   expect(screen.getByText(/T\+5 · 1 个配对日 · \+0.42 个百分点/)).toBeVisible();
   expect(screen.getByText(/T\+20 · 0 个配对日 · 暂无到期配对/)).toBeVisible();
+  expect(screen.getByText(/超预算 2 · 缺证据 1/)).toBeVisible();
   expect(screen.queryByText('0.00%')).not.toBeInTheDocument();
 });

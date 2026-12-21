@@ -304,6 +304,10 @@ export function outcomeReason(code: string | undefined, locale: 'zh' | 'en') {
       zh: '下一交易日待核验',
       en: 'Next session unverified',
     },
+    ranking_no_cash: { zh: '无可用资金', en: 'No available cash' },
+    ranking_entry_over_budget: { zh: '入场超预算', en: 'Over entry budget' },
+    entry_bar_unavailable: { zh: '缺入场行情', en: 'Entry price unavailable' },
+    horizon_bar_unavailable: { zh: '缺到期行情', en: 'Exit price unavailable' },
     symbol_session_not_traded: { zh: '当日无成交', en: 'No trade that day' },
     symbol_absent_from_verified_receipt: {
       zh: '缺少标的日线',
@@ -346,6 +350,11 @@ function entryNames(entries: RankedEntry[]) {
 }
 
 type RankingResult = {
+  entry_review?: {
+    status: 'verified' | 'pending' | 'unavailable';
+    reason_code?: string;
+    shortfall?: string;
+  };
   entries?: RankedEntry[];
   max_entry_correlation?: number | null;
   entry_count: number;
@@ -427,6 +436,28 @@ export function RankingComparison({
               · {zh ? '可比标的' : 'Matched'} {data.comparable} /{' '}
               {data.permitted}
             </p>
+            {(['liquidity', 'risk_adjusted_momentum'] as const).map((key) => {
+              const entry = data[key].entry_review;
+              if (entry?.status !== 'unavailable') return null;
+              const label =
+                key === 'liquidity'
+                  ? zh
+                    ? '流动性组'
+                    : 'Liquidity'
+                  : zh
+                    ? '动量组'
+                    : 'Momentum';
+              return (
+                <p key={key} className="text-[var(--app-warning-text)]">
+                  {label} · {outcomeReason(entry.reason_code, locale)}
+                  {entry.shortfall &&
+                    ' ' + formatCurrency(Number(entry.shortfall))}
+                  {zh
+                    ? '，不计入配对收益。'
+                    : ' · excluded from paired returns.'}
+                </p>
+              );
+            })}
             <table className="w-full text-right tabular-nums [overflow-wrap:anywhere]">
               <thead>
                 <tr className="border-b border-[var(--app-divider)]">

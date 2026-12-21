@@ -15,16 +15,17 @@ import {
   useRunPaperShadowMutation,
 } from '../decision-feature-boundary';
 import {
-  useDailyTradingPlanQuery,
+  usePublishedTicketsQuery,
   useIntradayDecisionQuery,
   useSignalActionsQuery,
   useSignalJournalQuery,
-  useTodayDecisionQuery,
+  useDecisionReviewQuery,
   type DecisionResponse,
   type DailyTradingPlanResponse,
 } from '../api';
 import { primaryExecutionReconciliationItemForRun } from './decision-execution-evidence-model';
 import { decisionGateMatrixItems } from './decision-gate-model';
+import { publishedTicket } from './ticket-review';
 import { usePlanReview } from './decision-trading-plan-model';
 
 function reviewedActionIds(
@@ -101,6 +102,21 @@ function dailyLaneForReview(
     (candidate) =>
       candidate.manual_confirmation_status === 'ready_for_manual_confirmation',
   ).length;
+  const tasks = (lane.summary.workflow_tasks ?? []).filter(
+    (task) =>
+      count > 0 ||
+      task.id !== 'manual_confirmation' ||
+      task.status !== 'review_required',
+  );
+  if (count && !tasks.some((task) => task.id === 'manual_confirmation')) {
+    tasks.push({
+      id: 'manual_confirmation',
+      priority: 60,
+      status: 'review_required',
+      required_actions: ['manual_confirm_candidate_actions'],
+      blocking_reasons: [],
+    });
+  }
   return {
     ...lane,
     requires_manual_confirmation: count > 0,
@@ -108,9 +124,7 @@ function dailyLaneForReview(
     summary: {
       ...lane.summary,
       ready_for_manual_confirmation_count: count,
-      workflow_tasks: lane.summary.workflow_tasks?.filter(
-        (task) => count > 0 || task.id !== 'manual_confirmation',
-      ),
+      workflow_tasks: tasks,
     },
   };
 }
@@ -119,10 +133,16 @@ export function useDecisionCockpitWorkspace() {
   const copy = useCopy();
   const labels = copy.decision;
   const { locale } = usePreferences();
-  const today = useTodayDecisionQuery();
+  const publication = usePublishedTicketsQuery(true);
+  const ticket = publication.isError ? null : publishedTicket(publication.data);
+  const today = useDecisionReviewQuery();
   const primaryDecisionReady = Boolean(today.data);
   const intraday = useIntradayDecisionQuery(primaryDecisionReady);
-  const tradingPlan = useDailyTradingPlanQuery(primaryDecisionReady);
+  const tradingPlan = {
+    data: today.data?.trading_plan,
+    isLoading: today.isLoading,
+    isError: today.isError,
+  };
   const { ready } = usePlanReview(tradingPlan.data);
   const reviewPlan =
     ready && !tradingPlan.isError ? tradingPlan.data : undefined;
@@ -130,27 +150,39 @@ export function useDecisionCockpitWorkspace() {
     () => reviewedActionIds(today.data, reviewPlan),
     [today.data, reviewPlan],
   );
+  // Publication can advance while the previous plan is still cached.
+  const publicationChanged = Boolean(
+    today.data &&
+    !publication.isError &&
+    ((publication.data?.decision_date &&
+      publication.data.decision_date !== today.data.decision_date) ||
+      (ticket &&
+        (ticket.scan_run_id !==
+          tradingPlan.data?.account_action_recommendation?.promoted_scan
+            ?.run_id ||
+          ticket.published_at !==
+            tradingPlan.data?.ticket_review?.published_at))),
+  );
   const reviewMismatch = Boolean(
-    reviewPlan &&
-    (today.isError ||
-      (today.data?.review_stage === 'screening' &&
-        ids.size !== reviewPlan.manual_ready_count)),
+    publicationChanged ||
+    (reviewPlan &&
+      today.data?.review_stage === 'screening' &&
+      ids.size !== reviewPlan.manual_ready_count),
   );
   const operationsToday = useOperationsTodayQuery(primaryDecisionReady);
-  const automationCockpit = useAutomationCockpitQuery(primaryDecisionReady);
-  const brokerGatewayStatus = useBrokerGatewayStatusQuery(primaryDecisionReady);
-  const brokerConnectorHealth =
-    useBrokerConnectorHealthQuery(primaryDecisionReady);
-  const brokerAccountFacts =
-    useBrokerGatewayAccountFactsQuery(primaryDecisionReady);
-  const brokerFills = useBrokerGatewayFillsQuery(primaryDecisionReady);
+  const [automationOpen, setAutomationOpen] = useState(false);
+  const automationCockpit = useAutomationCockpitQuery(automationOpen);
+  const brokerGatewayStatus = useBrokerGatewayStatusQuery(automationOpen);
+  const brokerConnectorHealth = useBrokerConnectorHealthQuery(automationOpen);
+  const brokerAccountFacts = useBrokerGatewayAccountFactsQuery(automationOpen);
+  const brokerFills = useBrokerGatewayFillsQuery(automationOpen);
   const executionReconciliationRuns =
-    useExecutionReconciliationRunsQuery(primaryDecisionReady);
+    useExecutionReconciliationRunsQuery(automationOpen);
   const latestExecutionReconciliationRunId =
     executionReconciliationRuns.data?.[0]?.run_id;
   const executionReconciliationRunDetail =
     useExecutionReconciliationRunDetailQuery(
-      latestExecutionReconciliationRunId,
+      automationOpen ? latestExecutionReconciliationRunId : undefined,
     );
   const latestExecutionReconciliationRun =
     executionReconciliationRunDetail.data ??
@@ -158,7 +190,7 @@ export function useDecisionCockpitWorkspace() {
   const primaryExecutionReconciliationItem =
     primaryExecutionReconciliationItemForRun(latestExecutionReconciliationRun);
   const brokerOrderQuery = useBrokerGatewayOrderQuery(
-    primaryExecutionReconciliationItem?.order_id,
+    automationOpen ? primaryExecutionReconciliationItem?.order_id : undefined,
   );
   const runPaperShadow = useRunPaperShadowMutation();
   const signalActions = useSignalActionsQuery(primaryDecisionReady);
@@ -186,7 +218,7 @@ export function useDecisionCockpitWorkspace() {
     signalJournal.data,
   ]);
   const loading = !today.data && today.isLoading;
-  const error = today.data ? null : today.error;
+  const error = today.data && !publicationChanged ? null : today.error;
   const lanes = useMemo(
     () =>
       [
@@ -206,9 +238,10 @@ export function useDecisionCockpitWorkspace() {
     [lanes],
   );
   const collapseDecisionEvidence = denseCandidateCount > 0;
+  const daily = lanes.find((lane) => lane.lane === 'daily');
   const gateItems = useMemo(
-    () => decisionGateMatrixItems(today.data, labels, locale),
-    [labels, locale, today.data],
+    () => decisionGateMatrixItems(daily, labels, locale),
+    [labels, locale, daily],
   );
   const allDecisionGatesPass =
     gateItems.length > 0 && gateItems.every((item) => item.state === 'pass');
@@ -227,6 +260,9 @@ export function useDecisionCockpitWorkspace() {
     labels,
     locale,
     today,
+    ticket,
+    publicationChanged,
+    setAutomationOpen,
     intraday,
     tradingPlan,
     reviewMismatch,

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { StatusBadge, WorkspaceHeader } from '../../../shared/ui/workbench';
 import { formatCurrency } from '../../../shared/format';
@@ -79,6 +80,7 @@ export function DecisionCockpitContent({
     decisionGateAttentionCount,
     idleTradingPlan,
   } = model;
+  const [qualityOpen, setQualityOpen] = useState(false);
   const tradingPlanPanel = (
     <DailyTradingPlanPanel
       plan={tradingPlan.data}
@@ -219,6 +221,7 @@ export function DecisionCockpitContent({
       <details
         className="group min-w-0 rounded-[var(--app-radius-surface)] border border-[var(--app-divider)] bg-[var(--app-surface)] px-3 sm:px-4"
         data-testid="decision-quality-disclosure"
+        onToggle={(e) => setQualityOpen(e.currentTarget.open)}
       >
         <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-4 py-2.5 text-sm font-semibold text-[var(--app-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus-ring)] [&::-webkit-details-marker]:hidden">
           <span>
@@ -230,29 +233,11 @@ export function DecisionCockpitContent({
           />
         </summary>
         <div className="border-t border-[var(--app-divider)] py-4">
-          <DecisionQualityPanel />
+          {qualityOpen && <DecisionQualityPanel />}
         </div>
       </details>
 
-      <details
-        className="group min-w-0 rounded-[var(--app-radius-surface)] border border-[var(--app-divider)] bg-[var(--app-surface)] px-3 sm:px-4"
-        data-testid="decision-daily-reports-disclosure"
-      >
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-4 py-2.5 text-sm font-semibold text-[var(--app-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus-ring)] [&::-webkit-details-marker]:hidden">
-          <span>
-            {locale === 'zh'
-              ? '每日决策记录与复盘'
-              : 'Daily decision history and review'}
-          </span>
-          <ChevronDown
-            aria-hidden="true"
-            className="h-4 w-4 text-[var(--app-text-secondary)] transition-transform duration-[var(--app-motion-fast)] ease-[var(--app-ease-standard)] group-open:rotate-180 motion-reduce:transition-none"
-          />
-        </summary>
-        <div className="border-t border-[var(--app-divider)] py-4">
-          <DailyDecisionReportPanel locale={locale} />
-        </div>
-      </details>
+      <DecisionHistoryDisclosure locale={locale} />
 
       <DecisionAutomationDisclosure model={model} />
 
@@ -366,6 +351,7 @@ function DecisionAutomationDisclosure({
     <details
       className="group min-w-0 rounded-[var(--app-radius-surface)] border border-[var(--app-divider)] bg-[var(--app-surface)] px-3 sm:px-4"
       data-testid="decision-automation-disclosure"
+      onToggle={(e) => model.setAutomationOpen(e.currentTarget.open)}
     >
       <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-4 py-2.5 text-sm font-semibold text-[var(--app-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus-ring)] [&::-webkit-details-marker]:hidden">
         <span>
@@ -408,6 +394,32 @@ function DecisionAutomationDisclosure({
           loading={automationCockpit.isLoading}
           error={automationCockpit.isError}
         />
+      </div>
+    </details>
+  );
+}
+
+export function DecisionHistoryDisclosure({ locale }: { locale: 'zh' | 'en' }) {
+  const [reportsOpen, setReportsOpen] = useState(false);
+  return (
+    <details
+      className="group min-w-0 rounded-[var(--app-radius-surface)] border border-[var(--app-divider)] bg-[var(--app-surface)] px-3 sm:px-4"
+      data-testid="decision-daily-reports-disclosure"
+      onToggle={(e) => setReportsOpen(e.currentTarget.open)}
+    >
+      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-4 py-2.5 text-sm font-semibold text-[var(--app-text)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus-ring)] [&::-webkit-details-marker]:hidden">
+        <span>
+          {locale === 'zh'
+            ? '每日决策记录与复盘'
+            : 'Daily decision history and review'}
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className="h-4 w-4 text-[var(--app-text-secondary)] transition-transform duration-[var(--app-motion-fast)] ease-[var(--app-ease-standard)] group-open:rotate-180 motion-reduce:transition-none"
+        />
+      </summary>
+      <div className="border-t border-[var(--app-divider)] py-4">
+        {reportsOpen && <DailyDecisionReportPanel locale={locale} />}
       </div>
     </details>
   );

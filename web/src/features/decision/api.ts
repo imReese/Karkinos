@@ -35,6 +35,7 @@ export {
   useDailyTradingPlanQuery,
   useDecisionOutcomeReviewPreviewMutation,
   useDecisionQualityQuery,
+  useDecisionReviewQuery,
   useIntradayDecisionQuery,
   usePublishedTicketsQuery,
   useRecordDecisionOutcomeReviewMutation,

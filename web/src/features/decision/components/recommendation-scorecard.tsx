@@ -45,7 +45,13 @@ type Scorecard = {
   }[];
   ranking: Record<
     string,
-    { paired_days: number; mean_delta_pp: number | null }
+    {
+      paired_days: number;
+      mean_delta_pp: number | null;
+      over_budget_days?: number;
+      pending_days?: number;
+      unavailable_days?: number;
+    }
   >;
 };
 
@@ -255,6 +261,14 @@ export function RecommendationScorecard({ locale }: { locale: Locale }) {
                     : zh
                       ? '暂无到期配对'
                       : 'No mature pairs'}
+                  {r.pending_days != null && (
+                    <span className="app-muted">
+                      {' '}
+                      · {zh ? '待到期' : 'Pending'} {r.pending_days} ·{' '}
+                      {zh ? '超预算' : 'Over budget'} {r.over_budget_days} ·{' '}
+                      {zh ? '缺证据' : 'Unavailable'} {r.unavailable_days}
+                    </span>
+                  )}
                 </p>
               ))}
               <p className="app-muted">

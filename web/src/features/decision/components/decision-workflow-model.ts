@@ -160,14 +160,18 @@ export function decisionNextActionGuide(
       ? specificActionLabels
       : requiredActionLabels;
 
-  const reasonText = isRiskGateNext
-    ? labels.nextActionRiskDetail(
-        lane.summary.candidate_count,
-        lane.summary.ready_for_manual_confirmation_count,
-      )
-    : finalBlockingReasons.length > 0 && finalActionLabels.length > 0
-      ? finalBlockingReasons.join(' · ')
-      : labels.nextActionDefaultDetail(actionLabel);
+  const reasonText =
+    task.id === 'manual_confirmation' &&
+    lane.summary.ready_for_manual_confirmation_count > 0
+      ? labels.nextActionManualReadyNote
+      : isRiskGateNext
+        ? labels.nextActionRiskDetail(
+            lane.summary.candidate_count,
+            lane.summary.ready_for_manual_confirmation_count,
+          )
+        : finalBlockingReasons.length > 0 && finalActionLabels.length > 0
+          ? finalBlockingReasons.join(' · ')
+          : labels.nextActionDefaultDetail(actionLabel);
 
   const unblockConditionText =
     finalActionLabels.length > 0 ? finalActionLabels.join(' · ') : actionLabel;

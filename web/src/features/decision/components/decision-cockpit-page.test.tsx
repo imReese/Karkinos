@@ -14,7 +14,11 @@ import type {
   ControlledOrderJourney,
   DailyStrategyOperatingConstraints,
 } from '../decision-feature-boundary';
-import type { DecisionQualityView, DecisionResponse } from '../api';
+import type {
+  DecisionQualityView,
+  DecisionResponse,
+  PublishedTicketSummary,
+} from '../api';
 import { DecisionCockpitPage } from './decision-cockpit-page';
 
 const strategyOperatingConstraintsFixture: DailyStrategyOperatingConstraints = {
@@ -1174,7 +1178,10 @@ function installDecisionFetchMock({
         });
       }
       if (url.includes('/api/decision/today')) {
-        return jsonResponse(todayResponse);
+        return jsonResponse({
+          ...todayResponse,
+          trading_plan: tradingPlanResponse,
+        });
       }
       if (url.includes('/api/decision/intraday')) {
         return jsonResponse(intradayResponse);
@@ -1462,6 +1469,11 @@ async function findDailyTradingPlanWith(expectedText: string) {
   return plan;
 }
 
+async function openAutomationDisclosure() {
+  const details = await screen.findByTestId('decision-automation-disclosure');
+  fireEvent.click(details.querySelector('summary')!);
+}
+
 async function openDecisionSupportingDetails() {
   const details = await screen.findByTestId('decision-supporting-details');
   if (!details.hasAttribute('open')) {
@@ -1668,6 +1680,34 @@ test('loads the saved daily decision before starting dependent reads', async () 
   });
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
+    if (url.includes('/api/decision/ticket-review'))
+      return jsonResponse({
+        read_only: true,
+        authorizes_execution: false,
+        decision_date: '2026-09-23',
+        generation: {
+          run_date: '2026-09-23',
+          status: 'completed_with_candidates',
+          scan_run_id: 'scan',
+        },
+        ticket_review: {
+          read_only: true,
+          authorizes_execution: false,
+          scan_run_id: 'scan',
+          day: '2026-09-23',
+          published_at: '2026-09-23T09:36:00+08:00',
+          notification_status: 'console_only',
+          entries: [
+            {
+              symbol: '600001',
+              side: 'buy',
+              action_id: 1,
+              limit_price: '10.25',
+              actual: { status: 'no_linked_record' },
+            },
+          ],
+        },
+      });
     if (url.includes('/api/decision/today')) return todayRequest;
     if (url.includes('/api/decision/intraday')) return intradayRequest;
     return baseFetch(input, init);
@@ -1692,9 +1732,17 @@ test('loads the saved daily decision before starting dependent reads', async () 
       ),
     ).toBe(true),
   );
+  expect(
+    (await screen.findByTestId('morning-ticket-review')).textContent,
+  ).toContain('600001');
+  expect(document.querySelector('a[href="/trading"]')).toBeNull();
+  expect(fetchMock.mock.calls.map(([path]) => String(path))).toContain(
+    '/api/decision/today?include_plan=true',
+  );
   const dependentPaths = [
-    '/api/decision/intraday',
     '/api/decision/trading-plan',
+    '/api/decision/intraday',
+    '/api/decision/quality',
     '/api/signals/actions',
     '/api/signals/journal',
     '/api/operations/today',
@@ -1712,7 +1760,24 @@ test('loads the saved daily decision before starting dependent reads', async () 
   }
 
   await act(async () => {
-    resolveToday(jsonResponse(dailyDecision));
+    resolveToday(
+      jsonResponse({
+        ...dailyDecision,
+        decision_date: '2026-09-23',
+        trading_plan: {
+          account_action_recommendation: {
+            promoted_scan: { run_id: 'scan' },
+            reason_codes: [],
+          },
+          ticket_review: { published_at: '2026-09-23T09:36:00+08:00' },
+          order_intents: [],
+          candidate_pool: [],
+          blockers: [],
+          order_intent_count: 0,
+          candidate_pool_count: 0,
+        },
+      }),
+    );
   });
 
   expect(await screen.findByText('Decision platform')).toBeTruthy();
@@ -1721,9 +1786,15 @@ test('loads the saved daily decision before starting dependent reads', async () 
   );
   await waitFor(() => {
     for (const path of dependentPaths) {
+      const needed = [
+        '/api/decision/intraday',
+        '/api/signals/actions',
+        '/api/signals/journal',
+        '/api/operations/today',
+      ].includes(path);
       expect(
         fetchMock.mock.calls.some(([input]) => String(input).includes(path)),
-      ).toBe(true);
+      ).toBe(needed);
     }
   });
 
@@ -1733,6 +1804,41 @@ test('loads the saved daily decision before starting dependent reads', async () 
 
   await waitFor(() =>
     expect(screen.queryByTestId('decision-intraday-state')).toBeNull(),
+  );
+
+  // A newer publication must remove stale actions even while a plan refresh
+  // is in flight. History remains readable without requesting a new ticket.
+  await act(async () => {
+    const key = ['decision', 'ticket-review'];
+    queryClient.setQueryData<PublishedTicketSummary>(key, (previous) =>
+      previous?.ticket_review && previous.generation
+        ? {
+            ...previous,
+            generation: { ...previous.generation, scan_run_id: 'replacement' },
+            ticket_review: {
+              ...previous.ticket_review,
+              scan_run_id: 'replacement',
+            },
+          }
+        : previous,
+    );
+  });
+  expect(await screen.findByText(/Manual confirmation is paused/)).toBeTruthy();
+  expect(screen.getByTestId('morning-ticket-review')).toBeTruthy();
+  expect(screen.queryByTestId('decision-loading-workspace')).toBeNull();
+  expect(screen.queryByTestId('decision-daily-trading-plan')).toBeNull();
+  expect(
+    document.querySelector('a.app-button-primary[href="/trading"]'),
+  ).toBeNull();
+  await screen.findByRole('button', { name: 'Recheck plan' });
+  const history = screen.getByTestId('decision-daily-reports-disclosure');
+  fireEvent.click(history.querySelector('summary')!);
+  await waitFor(() =>
+    expect(
+      fetchMock.mock.calls.some(([path]) =>
+        String(path).includes('/api/decision/daily-reports'),
+      ),
+    ).toBe(true),
   );
 });
 
@@ -2345,6 +2451,11 @@ test('previews and records an evidence-bound decision outcome without authority 
 test('captures the evidence-bound Decision Quality Score without authority controls', async () => {
   const { fetchMock } = renderDecisionCockpit({ locale: 'zh' });
 
+  fireEvent.click(
+    (await screen.findByTestId('decision-quality-disclosure')).querySelector(
+      'summary',
+    )!,
+  );
   const panel = await screen.findByTestId('decision-quality-panel');
   expect(await within(panel).findByText('数据与账户事实完整')).toBeTruthy();
   expect(within(panel).getByText('决策质量证据')).toBeTruthy();
@@ -3047,6 +3158,7 @@ test('renders accepted paper shadow divergence review as manual confirmation han
 
 test('summarizes controlled automation cockpit status in the decision page', async () => {
   renderDecisionCockpit();
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -3103,6 +3215,7 @@ test('summarizes controlled automation cockpit status in the decision page', asy
 
 test('shows the deterministic financial preflight preparation step without authority', async () => {
   renderDecisionCockpit();
+  await openAutomationDisclosure();
 
   const checklist = await screen.findByTestId(
     'daily-candidate-operator-checklist',
@@ -3135,6 +3248,7 @@ test('shows the deterministic financial preflight preparation step without autho
 
 test('records a daily candidate trial conclusion without authority', async () => {
   const { fetchMock } = renderDecisionCockpit();
+  await openAutomationDisclosure();
   const trial = await screen.findByTestId('daily-candidate-trial');
   const decision = within(trial).getByLabelText('Review decision');
   const goOption = within(decision).getByRole('option', {
@@ -3193,6 +3307,7 @@ test('records a daily candidate trial conclusion without authority', async () =>
 
 test('runs the canonical daily candidate without caller trade facts', async () => {
   const { fetchMock } = renderDecisionCockpit();
+  await openAutomationDisclosure();
   const trial = await screen.findByTestId('daily-candidate-trial');
 
   fireEvent.click(
@@ -3377,6 +3492,7 @@ test('renders a read-only manual ticket candidate without execution authority', 
       does_not_mutate_production_ledger: true,
     },
   });
+  await openAutomationDisclosure();
   const trial = await screen.findByTestId('daily-candidate-trial');
 
   fireEvent.click(
@@ -3436,6 +3552,7 @@ test('reloads a persisted manual ticket candidate from the latest daily run', as
       },
     ],
   });
+  await openAutomationDisclosure();
 
   const tickets = await screen.findByTestId(
     'persisted-manual-order-ticket-candidates',
@@ -3483,6 +3600,7 @@ test('fails closed when a legacy ticket lacks strategy failure conditions', asyn
       execution_closure: { status: 'not_required' },
     },
   });
+  await openAutomationDisclosure();
   const trial = await screen.findByTestId('daily-candidate-trial');
 
   fireEvent.click(
@@ -3598,6 +3716,7 @@ test('hands off exact current per-order evidence to Trading without broker actio
       limitations: [],
     },
   });
+  await openAutomationDisclosure();
 
   const handoff = await screen.findByTestId('current-per-order-review-handoff');
   expect(handoff.textContent).toContain('Exact review ready');
@@ -3695,6 +3814,7 @@ test('blocks the Trading handoff when the current per-order source drifts', asyn
       limitations: [],
     },
   });
+  await openAutomationDisclosure();
 
   const handoff = await screen.findByTestId('current-per-order-review-handoff');
   expect(handoff.textContent).toContain('Review source blocked');
@@ -3748,6 +3868,7 @@ test('surfaces broker gateway status without execution controls', async () => {
       ],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -3795,6 +3916,7 @@ test('fails closed when the broker gateway cannot verify trading controls', asyn
       ],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
   expect(automation.textContent).toContain('Trading controls unavailable');
@@ -3856,6 +3978,7 @@ test('surfaces manual ticket export capability as read-only gateway status', asy
       ],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -3938,6 +4061,7 @@ test('surfaces controlled bridge policy whitelist as non-submitting evidence', a
       ],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4029,6 +4153,7 @@ test('surfaces persisted lifecycle health and staged account facts without live 
       limitations: ['This query reads staged broker evidence only.'],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4182,6 +4307,7 @@ test('surfaces bounded controlled execution evidence without live actions', asyn
       limitations: [],
     },
   });
+  await openAutomationDisclosure();
 
   const operatorView = await screen.findByTestId(
     'controlled-execution-operator-view',
@@ -4293,6 +4419,7 @@ test('surfaces strategy promotion state as paper shadow only without live promot
       ],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4351,6 +4478,7 @@ test('surfaces strategy promotion lifecycle audit boundary without bridge contro
       ],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4395,6 +4523,7 @@ test('surfaces staged fill polling evidence without live broker actions', async 
     },
   }).fetchMock;
 
+  await openAutomationDisclosure();
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
   await waitFor(() => {
@@ -4465,6 +4594,7 @@ test('links staged fill evidence to execution reconciliation review without ledg
       },
     ],
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4537,6 +4667,7 @@ test('surfaces read-only broker order query evidence for reconciliation items', 
       },
     ],
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4599,6 +4730,7 @@ test('surfaces broker trade cost evidence before ledger updates without controls
       },
     ],
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4670,6 +4802,7 @@ test('surfaces manual execution evidence before ledger updates without controls'
       },
     ],
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4757,6 +4890,7 @@ test('surfaces manual versus broker reconciliation differences without controls'
       },
     ],
   });
+  await openAutomationDisclosure();
 
   const comparison = await screen.findByTestId(
     'manual-broker-comparison-evidence',
@@ -4848,6 +4982,7 @@ test('surfaces manual execution alert evidence in automation cockpit without con
       limitations: ['Cockpit summary is read-only.'],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4935,6 +5070,7 @@ test('surfaces failed paper shadow automation recovery action without execution 
       limitations: ['Cockpit summary is read-only.'],
     },
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -4990,6 +5126,7 @@ test('surfaces latest execution reconciliation run without ledger mutation contr
       },
     ],
   });
+  await openAutomationDisclosure();
 
   const automation = await screen.findByTestId('decision-automation-cockpit');
 
@@ -5044,6 +5181,7 @@ test('loads execution reconciliation item detail when the recent run list is sum
       ],
     },
   });
+  await openAutomationDisclosure();
 
   await waitFor(() =>
     expect(
@@ -5122,6 +5260,7 @@ test('projects the persisted plan paper actual comparison into the execution rev
       },
     ],
   });
+  await openAutomationDisclosure();
 
   const comparison = await screen.findByTestId('plan-paper-actual-comparison');
   expect(comparison.textContent).toContain('Review required');
@@ -6438,6 +6577,7 @@ test('surfaces valuation recovery blocker and incident ref in cockpit preflight'
     },
     locale: 'zh',
   });
+  await openAutomationDisclosure();
 
   const preflight = await screen.findByTestId(
     'daily-candidate-financial-preflight',
