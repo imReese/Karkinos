@@ -39,7 +39,6 @@ def _mock_market(
             for fp in (receipt_fingerprints or ["receipt:one"])
         ],
         "trading_dates": ["2026-09-22", "2026-09-23"],
-        "frames": {},
         "held_symbols": held_symbols or [],
         "formula_dataset_bindings": {},
     }
@@ -403,6 +402,7 @@ def test_service_evaluation_without_init_handles_uninitialized_cache_and_mock_po
 
     scanner = object.__new__(PromotedStrategyUniverseScanService)
     scanner._db = object()
+    scanner._data_store = MagicMock()
     scanner._policy = object()
     market = _mock_market()
     promoted = _mock_promoted()

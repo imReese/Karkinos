@@ -10,6 +10,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
+import numpy as np
 import pandas as pd
 
 from core.types import BarFrequency, InstrumentKey, Symbol
@@ -297,19 +298,23 @@ def market_universe_observation(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _metadata_by_symbol(snapshot: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    """Index only this observation. A missing name still requires verification."""
+    result: dict[str, Mapping[str, Any]] = {}
+    for row in snapshot.get("member_metadata", ()):
+        result.setdefault(row.get("symbol"), row)
+    return result
+
+
 def _member_session_exclusion(
-    snapshot: Mapping[str, Any], symbol: str, *, exclude_halted: bool = True
+    snapshot: Mapping[str, Any],
+    metadata: Mapping[str, Mapping[str, Any]],
+    symbol: str,
+    *,
+    exclude_halted: bool = True,
 ) -> str | None:
-    metadata: Mapping[str, Any] = next(
-        (
-            row
-            for row in snapshot.get("member_metadata", [])
-            if row.get("symbol") == symbol
-        ),
-        {},
-    )
     return observed_stock_session_exclusion(
-        metadata,
+        metadata.get(symbol, {}),
         symbol,
         session=str(snapshot.get("trade_date") or ""),
         status_capture_ids=snapshot.get("source_capture_ids", ()),
@@ -323,12 +328,16 @@ def market_master_halted_batch_instruments(snapshot, policy):
 
     if policy.policy_version != MARKET_UNIVERSE_POLICY_VERSION:
         return ()
+    metadata = _metadata_by_symbol(snapshot)
     return tuple(
         key
         for key in stock_master_nontrading_instruments(
             snapshot, session_date=snapshot["trade_date"]
         )
-        if _member_session_exclusion(snapshot, key.symbol, exclude_halted=False) is None
+        if _member_session_exclusion(
+            snapshot, metadata, key.symbol, exclude_halted=False
+        )
+        is None
     )
 
 
@@ -341,10 +350,11 @@ def market_master_buy_instruments(
     """Apply named ordinary-session scope before planning provider requests."""
     eligible = []
     unknown = 0
+    metadata = _metadata_by_symbol(snapshot)
     for member in snapshot["members"]:
         symbol = str(member["symbol"])
         reason = (
-            _member_session_exclusion(snapshot, symbol)
+            _member_session_exclusion(snapshot, metadata, symbol)
             if policy.policy_version == MARKET_UNIVERSE_POLICY_VERSION
             else None
         )
@@ -427,9 +437,10 @@ def build_market_universe_truth(
         )
     eligible: list[dict[str, Any]] = []
     excluded_reason_counts: dict[str, int] = {}
+    metadata = _metadata_by_symbol(verified)
     for symbol_text, member in sorted(member_by_symbol.items()):
         state_reason = (
-            _member_session_exclusion(verified, symbol_text)
+            _member_session_exclusion(verified, metadata, symbol_text)
             if active_policy.policy_version == MARKET_UNIVERSE_POLICY_VERSION
             else None
         )
@@ -643,9 +654,10 @@ def build_full_market_universe_truth(
     excluded_reason_counts: dict[str, int] = {}
     per_name_budget = cash * weight
     reported = set(receipt_by_date[end_date].get("symbols") or [])
+    metadata = _metadata_by_symbol(verified)
     for symbol, member in member_by_symbol.items():
         state_reason = (
-            _member_session_exclusion(verified, symbol)
+            _member_session_exclusion(verified, metadata, symbol)
             if active_policy.policy_version == MARKET_UNIVERSE_POLICY_VERSION
             else None
         )
@@ -778,17 +790,26 @@ def _assess_member_frame(
 ) -> dict[str, Any]:
     if frame is None or frame.empty or "timestamp" not in frame.columns:
         return {**member, "status": "excluded", "reason": "persisted_bars_missing"}
-    window = frame.copy()
-    window["timestamp"] = pd.to_datetime(window["timestamp"])
-    window = window.loc[
-        (window["timestamp"] >= pd.Timestamp(start_date))
-        & (
-            window["timestamp"]
-            <= pd.Timestamp(end_date)
-            + pd.Timedelta(days=1)
-            - pd.Timedelta(microseconds=1)
+    # Stock windows from the store are already chronological and bounded.
+    # Keep the normalization path for supplied research and legacy frames.
+    stamps = frame["timestamp"]
+    start = pd.Timestamp(start_date)
+    end = pd.Timestamp(end_date) + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+    if (
+        stamps.dtype.kind == "M"
+        and stamps.is_monotonic_increasing
+        and stamps.is_unique
+        and stamps.iloc[0] >= start
+        and stamps.iloc[-1] <= end
+    ):
+        window = frame
+    else:
+        stamps = pd.to_datetime(stamps)
+        window = (
+            frame.assign(timestamp=stamps)
+            .loc[(stamps >= start) & (stamps <= end)]
+            .sort_values("timestamp")
         )
-    ].sort_values("timestamp")
     if len(window) < minimum_history_rows:
         return {**member, "status": "excluded", "reason": "history_too_short"}
     if window["timestamp"].iloc[-1].date().isoformat() != end_date:
@@ -796,8 +817,16 @@ def _assess_member_frame(
     required_columns = ("open", "high", "low", "close", "volume")
     if any(column not in window.columns for column in required_columns):
         return {**member, "status": "excluded", "reason": "ohlcv_incomplete"}
-    numeric = window.loc[:, required_columns].apply(pd.to_numeric, errors="coerce")
-    if numeric.isna().any().any() or not numeric.map(math.isfinite).all().all():
+    numeric = window.loc[:, required_columns]
+    values = numeric.to_numpy(copy=False)
+    if values.dtype.kind in "iuf":
+        valid = bool(np.isfinite(values).all())
+    else:
+        numeric = numeric.apply(pd.to_numeric, errors="coerce")
+        valid = (
+            not numeric.isna().any().any() and numeric.map(math.isfinite).all().all()
+        )
+    if not valid:
         return {**member, "status": "excluded", "reason": "ohlcv_invalid"}
     latest_close = Decimal(str(numeric["close"].iloc[-1]))
     if latest_close <= 0 or Decimal(str(numeric["volume"].tail(20).median())) <= 0:

@@ -10,8 +10,6 @@ from math import isfinite
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from data.dataset.reader import daily_bar_dataset_read_scope
 from data.store import DataStore
 from server.ai_runtime.contracts import content_fingerprint
@@ -321,7 +319,6 @@ class PromotedStrategyUniverseScanService:
         evidence: dict[str, Any] = {
             "snapshot": {},
             "receipts": [],
-            "frames": {},
             "trading_dates": [],
             "history_start": None,
             "held_symbols": [],
@@ -357,28 +354,12 @@ class PromotedStrategyUniverseScanService:
             )
         except (OSError, ValueError):
             blockers.append("full_market_daily_receipt_replay_failed")
-        held_symbols: list[str] = []
-        frames: dict[str, pd.DataFrame] = {}
-        if snapshot:
-            members = [
-                str(member.get("symbol") or "")
-                for member in snapshot.get("members") or []
-                if isinstance(member, Mapping)
-            ]
-            held_symbols = sorted(set(portfolio_stock_symbols))
-            frames = self._data_store.load_market_bar_windows(
-                symbols=sorted(set(members) | set(held_symbols)),
-                start_date=start_date,
-                end_date=market_date,
-                receipts=receipts,
-            )
         return {
             "snapshot": snapshot,
             "receipts": receipts,
-            "frames": frames,
             "trading_dates": trading_dates,
             "history_start": start_date,
-            "held_symbols": held_symbols,
+            "held_symbols": sorted(set(portfolio_stock_symbols)) if snapshot else [],
         }, blockers
 
     def _evaluate_promoted_strategies(
@@ -432,11 +413,24 @@ class PromotedStrategyUniverseScanService:
                 copy.deepcopy(cached_signals),
                 [*blockers, *cached_blockers],
             )
+        # Receipt replay and exact dataset validation precede the cache lookup.
+        # Only an actual evaluation needs a DataFrame for every stock.
+        members = {
+            str(member.get("symbol") or "")
+            for member in market["snapshot"].get("members") or []
+            if isinstance(member, Mapping)
+        }
+        frames = self._data_store.load_market_bar_windows(
+            symbols=sorted(members.union(market["held_symbols"])),
+            start_date=start_date,
+            end_date=market_date,
+            receipts=market["receipts"],
+        )
         truths, signals, evaluated_blockers = evaluate_promoted_strategy_market(
             promoted=promoted,
             market_date=market_date,
             snapshot=market["snapshot"],
-            frames=market["frames"],
+            frames=frames,
             receipts=market["receipts"],
             trading_dates=market["trading_dates"],
             start_date=start_date,

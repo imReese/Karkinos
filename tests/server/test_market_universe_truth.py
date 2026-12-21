@@ -584,3 +584,42 @@ def test_full_market_universe_truth_verifies_session_state_before_excluding_untr
         f"holding_exit_evidence_incomplete:{symbol_b}:trading_state_unverified"
         in conflicting["blockers"]
     )
+
+
+def test_ordered_numeric_frames_match_legacy_rows_without_changing_window_bounds():
+    from decimal import Decimal
+
+    from server.services.market.market_universe_truth import _assess_member_frame
+
+    def assess(frame):
+        return _assess_member_frame(
+            frame=frame,
+            member={"symbol": "600001"},
+            start_date="2026-06-01",
+            end_date="2026-08-21",
+            minimum_history_rows=40,
+            lot_size=100,
+            fee_buffer_rate=Decimal("0.002"),
+            per_name_budget=Decimal("1200"),
+            enforce_lot_feasibility=True,
+        )
+
+    market = _bars()
+    current = market[market["timestamp"] >= pd.Timestamp("2026-06-01")].copy()
+    original = current.copy()
+    result = assess(current)
+    pd.testing.assert_frame_equal(current, original)
+    assert result["status"] == "eligible" and result["history_row_count"] == len(
+        current
+    )
+    legacy = market.iloc[::-1].astype(str)
+    assert assess(legacy) == result
+    # A later price can never disqualify today's affordable lot.
+    later = market.iloc[-1:].assign(timestamp=pd.Timestamp("2026-08-24"), close=500.0)
+    assert assess(pd.concat([market, later], ignore_index=True)) == result
+    assert assess(current.iloc[:-1])["reason"] == "market_date_missing"
+    for invalid in (float("inf"), float("-inf"), float("nan")):
+        corrupted = current.copy()
+        corrupted.loc[corrupted.index[0], "low"] = invalid
+        assert assess(corrupted)["reason"] == "ohlcv_invalid"
+        assert assess(corrupted.astype(str))["reason"] == "ohlcv_invalid"

@@ -239,10 +239,10 @@ def test_real_scan_adapter_passes_per_strategy_frames_and_binds_selected_dataset
     monkeypatch.setattr(scan_module, "evaluate_promoted_strategy_market", evaluate)
     scanner = object.__new__(scan_module.PromotedStrategyUniverseScanService)
     scanner._db, scanner._policy = object(), object()
+    scanner._data_store = SimpleNamespace(load_market_bar_windows=lambda **_: {})
     market = {
         "history_start": "2026-01-05",
         "snapshot": {},
-        "frames": {},
         "receipts": [],
         "trading_dates": [],
         "held_symbols": [],

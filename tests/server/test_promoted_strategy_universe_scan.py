@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from core.types import InstrumentType
+from data.market_daily_store import daily_receipt_verification_scope
 from data.store import DataStore
 from server.ai_runtime.contracts import content_fingerprint
 from server.db import AppDatabase
@@ -2184,3 +2185,51 @@ def test_book_exclusions_reopen_without_inventing_normal_no_signal(tmp_path, ful
     assert {r["reason"] for r in stored["account_blocked_buys"]} == {
         "position_limit" if full else "round_trip_cost_exceeds_limit"
     }
+
+
+@daily_receipt_verification_scope()
+def test_same_market_reuses_evaluation_but_rechecks_bar_receipts(tmp_path, monkeypatch):
+    db, scanner, _ = _service(tmp_path, produces_signals=False)
+    portfolio = {
+        "total_equity": 100_000,
+        "valuation_status": "complete",
+        "symbols": ["019999"],
+        "instrument_types": {"019999": "open_end_fund"},
+        "valuation_snapshot_id": _valuation_id(db),
+    }
+    store = scanner._data_store
+    loaded = []
+    load = store.load_market_bar_windows
+
+    def windows(**kwargs):
+        loaded.append(kwargs["end_date"])
+        return load(**kwargs)
+
+    monkeypatch.setattr(store, "load_market_bar_windows", windows)
+    args = {"decision_date": "2026-08-24", "portfolio_summary": portfolio}
+    preview = scanner.run_once(**args, persist_actions=False)
+    scan = scanner.run_once(**args)
+    assert scan["status"] == "completed_no_signal"
+    assert (
+        scan["signal_selection_fingerprint"] == preview["signal_selection_fingerprint"]
+    )
+    assert scanner.current_input_blockers(scan=scan, portfolio_summary=portfolio) == []
+    assert loaded == ["2026-08-21"]
+
+    # Replacing a bar while leaving the stored receipt and snapshot IDs alone
+    # must fail the next review even when a previous evaluation is available.
+    with sqlite3.connect(store._meta_path) as conn:
+        changed = conn.execute(
+            "UPDATE market_bars SET close=close+1 WHERE symbol='600001' AND timestamp LIKE '2026-08-21%'"
+        )
+        assert changed.rowcount == 1
+    assert (
+        "promoted_strategy_scan_current_market_replay_failed"
+        in scanner.current_input_blockers(scan=scan, portfolio_summary=portfolio)
+    )
+    assert (
+        "full_market_daily_receipt_replay_failed"
+        in scanner.run_once(**args, persist_actions=False)["blockers"]
+    )
+    assert loaded == ["2026-08-21"]
+    assert not db.get_action_tasks_sync()

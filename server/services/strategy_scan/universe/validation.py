@@ -446,7 +446,6 @@ def current_scan_input_blockers(
     start_date = promoted_history_start(promoted, config, market_date)
     snapshot: dict[str, Any] = {}
     receipts: list[dict[str, Any]] = []
-    frames: dict[str, Any] = {}
     trading_dates: list[str] = []
     market_replay_ready = True
     try:
@@ -471,17 +470,6 @@ def current_scan_input_blockers(
             end_date=market_date,
             config=config,
             snapshot=snapshot,
-        )
-        members = [
-            str(item.get("symbol") or "")
-            for item in verified_snapshot["members"]
-            if isinstance(item, Mapping)
-        ]
-        frames = data_store.load_market_bar_windows(
-            symbols=members,
-            start_date=start_date,
-            end_date=market_date,
-            receipts=receipts,
         )
     except Exception:
         market_replay_ready = False
@@ -572,6 +560,21 @@ def current_scan_input_blockers(
             raw_signals = copy.deepcopy(cached_signals)
             truth_blockers = list(cached_blockers)
         else:
+            try:
+                members = [
+                    str(item.get("symbol") or "")
+                    for item in verified_snapshot["members"]
+                    if isinstance(item, Mapping)
+                ]
+                frames = data_store.load_market_bar_windows(
+                    symbols=members,
+                    start_date=start_date,
+                    end_date=market_date,
+                    receipts=receipts,
+                )
+            except Exception:
+                blockers.append("promoted_strategy_scan_current_market_replay_failed")
+                return list(dict.fromkeys(blockers))
             truths, raw_signals, truth_blockers = evaluate_promoted_strategy_market(
                 promoted=promoted,
                 market_date=market_date,

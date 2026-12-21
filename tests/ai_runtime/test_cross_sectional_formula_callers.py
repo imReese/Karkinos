@@ -326,9 +326,11 @@ def test_scan_service_passes_verified_receipts_and_actual_decision_clock(monkeyp
     market, blockers = service._load_market_evidence(
         market_date=DAY.isoformat(), promoted=[{}], portfolio_stock_symbols=[]
     )
-    assert blockers == [] and seen["receipts"] is receipts
+    assert blockers == [] and market["receipts"] is receipts
+    assert not seen
 
     def inspect_evaluation(**kwargs):
+        assert seen["receipts"] is receipts
         assert kwargs["decision_at"] == NOW
         assert kwargs["frames"] is frames
         assert kwargs["receipts"] is receipts
