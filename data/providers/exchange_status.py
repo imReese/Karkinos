@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 
 from core.types import InstrumentKey, InstrumentType
@@ -15,17 +16,35 @@ from data.market.capture import (
 from data.providers import sse_suspension as sse
 from data.providers import szse_memo_suspension as szse
 from data.providers.akshare_sdk import provider_network_env
-from data.providers.closing_status import capture_closing_status, read_closing_status
-from data.providers.eastmoney_suspension import compare_suspensions, read_suspensions
+from data.providers.closing_status import (
+    MAX_CLOSING_SYMBOLS,
+    capture_closing_status,
+    read_closing_status,
+)
+from data.providers.eastmoney_suspension import (
+    compare_suspensions,
+    conflicting_symbols,
+    read_suspensions,
+)
 
 # One complete Shanghai page and at most five single-name Shenzhen notices.
 # An oversized gap remains visible; never expand a provider outage into a crawl.
 _MAX_SHENZHEN_REQUESTS = 5
 
 
-def _read(store, capture, day, keys):
+@dataclass(frozen=True)
+class _ExchangePage:
+    # Selected facts can explain missing bars. Other rows can only veto a page.
+    selected: dict[InstrumentKey, str]
+    continuing: dict[str, date]
+    all_markers: dict[str, str]
+
+
+def _read(store, capture, day, keys) -> _ExchangePage:
     request = json.loads(capture.request_json)
+    scoped = "stock_master_symbols" in request
     if capture.provider == "sse_suspension":
+        request.pop("stock_master_symbols", None)
         if request != sse.session_request(day):
             raise ValueError("stock_master_sse_status_request_invalid")
         _, _, statuses = sse.read_sse_structured_suspension_status(
@@ -48,7 +67,21 @@ def _read(store, capture, day, keys):
     # continuous notice starting before this session can use closing evidence.
     candidates = {k.symbol for k, v in observations.items() if v == "unknown"}
     starts = {}
+    page_status = observations
     if capture.provider == "sse_suspension":
+        # Validate conflicts across the entire page, but never use unrelated
+        # rows as evidence for the caller's selection.
+        if scoped:
+            all_stocks = {
+                row["productCode"]: InstrumentKey(
+                    row["productCode"], InstrumentType.STOCK
+                )
+                for row in body["result"]
+                if row["productCode"].startswith("6")
+            }
+            page_status = sse.page_statuses(
+                body["result"], all_stocks, day, day, capture.started_at
+            ).get(day, {})
         counts = Counter(row["productCode"] for row in body["result"])
         for row in body["result"]:
             symbol = row["productCode"]
@@ -74,12 +107,64 @@ def _read(store, capture, day, keys):
                 and not row["fpkssj"]
             ):
                 starts[symbol] = date.fromisoformat(row["tpkssj"].removesuffix(" 开市"))
-    return observations, {s: d for s, d in starts.items() if d < day}
+    return _ExchangePage(
+        observations,
+        {s: d for s, d in starts.items() if d < day},
+        {k.symbol: v for k, v in page_status.items()},
+    )
 
 
-def _matching_notices(store, comparison, day, starts):
-    _, ongoing = read_suspensions(store, comparison, day, set(starts))
+def _matching_notices(store, comparison, day, pages):
+    starts = {}
+    markers = {}
+    for page in pages.values():
+        starts.update(page.continuing)
+        markers.update(page.all_markers)
+    records, ongoing = read_suspensions(store, comparison, day, set(markers))
+    if conflicting_symbols(records, markers):
+        raise ValueError("stock_master_trading_status_conflict")
     return {s for s, d in starts.items() if ongoing.get(s) == d}
+
+
+def _closing_proofs(store, day, pages, checks):
+    """Reopen each stock batch against the exact notices used at capture time."""
+    comparisons = {c.capture_id: c for c in checks if c.provider == "eastmoney"}
+    batches = defaultdict(list)
+    for capture in checks:
+        if capture.provider == "eastmoney":
+            continue
+        request = json.loads(capture.request_json)
+        ids = request.get("notice_ids", []) if isinstance(request, dict) else None
+        if (
+            not isinstance(ids, list)
+            or not all(isinstance(i, str) for i in ids)
+            or ids != sorted(set(ids))
+            or (not ids and "notice_ids" in request)
+        ):
+            raise ValueError("stock_master_closing_binding_invalid")
+        batches[tuple(ids)].append(capture)
+    confirmed = {}
+    # Legacy captures supported a single unbound comparison and quote pair.
+    # Resolve explicitly bound pairs before the legacy one.
+    for ids in sorted(batches, reverse=True):
+        selected = set(ids) if ids else set(pages) | set(comparisons)
+        match = selected & comparisons.keys()
+        if len(match) != 1 or selected - set(pages) - match:
+            raise ValueError("stock_master_comparison_required")
+        comparison = comparisons.pop(match.pop())
+        group = {cid: pages[cid] for cid in selected if cid in pages}
+        eligible = _matching_notices(store, comparison, day, group)
+        symbols = read_closing_status(store, batches[ids], day, eligible)
+        for symbol in symbols:
+            providers = [
+                cid for cid, page in group.items() if symbol in page.continuing
+            ]
+            if len(providers) != 1 or symbol in confirmed:
+                raise ValueError("stock_master_closing_binding_ambiguous")
+            confirmed[symbol] = providers[0]
+    if comparisons:
+        raise ValueError("stock_master_closing_pair_required")
+    return confirmed
 
 
 def merge_exchange_halts(store, captures, trade_date, metadata, activity, close_checks):
@@ -89,50 +174,42 @@ def merge_exchange_halts(store, captures, trade_date, metadata, activity, close_
     day = date.fromisoformat(str(trade_date))
     keys = tuple(InstrumentKey(s, InstrumentType.STOCK) for s in sorted(metadata))
     observed = activity.setdefault(day, {})
-    pages = {}
-    starts = {}
-    for capture in captures:
-        if capture.request_json in pages:
-            raise ValueError("stock_master_status_observation_duplicate")
-        observations, open_notices = _read(store, capture, day, keys)
-        pages[capture.request_json] = (capture, observations)
-        starts.update(open_notices)
-    confirmed = set()
-    if close_checks:
-        comparisons = [c for c in close_checks if c.provider == "eastmoney"]
-        if len(comparisons) != 1:
-            raise ValueError("stock_master_comparison_required")
-        eligible = _matching_notices(store, comparisons[0], day, starts)
-        confirmed = read_closing_status(
-            store, [c for c in close_checks if c.provider != "eastmoney"], day, eligible
-        )
-    for capture, observations in pages.values():
-        if "0" not in observations.values() and not any(
-            k.symbol in confirmed for k in observations
-        ):
+    if len({c.request_json for c in captures}) != len(captures):
+        raise ValueError("stock_master_status_observation_duplicate")
+    pages = {c.capture_id: _read(store, c, day, keys) for c in captures}
+    confirmed = _closing_proofs(store, day, pages, close_checks)
+    halted: dict[InstrumentKey, str] = {}
+    partial: set[InstrumentKey] = set()
+    for cid, page in pages.items():
+        observations = page.selected
+        proofs = {
+            key
+            for key, status in observations.items()
+            if status == "0"
+            or (status == "unknown" and confirmed.get(key.symbol) == cid)
+        }
+        if not proofs:
             raise ValueError("stock_master_no_full_day_halt")
-        for key, status in observations.items():
-            if status == "unknown" and key.symbol in confirmed:
-                status = "0"
-            previous = observed.get(key)
-            if (
-                previous is not None
-                and previous != status
-                and "0" in (previous, status)
-            ):
+        if proofs & halted.keys():
+            raise ValueError("stock_master_status_observation_duplicate")
+        halted.update(dict.fromkeys(proofs, cid))
+        partial.update(key for key, v in observations.items() if v == "not_full_day")
+        for key in observations:
+            if observed.get(key) == "0" and key not in proofs:
                 raise ValueError("stock_master_trading_status_conflict")
-            if status == "0" and previous is None:
-                observed[key] = "0"
-                metadata[key.symbol].update(
-                    trade_status="0",
-                    status_session_date=day.isoformat(),
-                    status_capture_id=capture.capture_id,
-                )
+    for key, cid in halted.items():
+        if key in partial or observed.get(key) == "1":
+            raise ValueError("stock_master_trading_status_conflict")
+        if key not in observed:
+            observed[key] = "0"
+            metadata[key.symbol].update(
+                trade_status="0",
+                status_session_date=day.isoformat(),
+                status_capture_id=cid,
+            )
 
 
-def capture_exchange_halts(
-    store, *, trade_date, symbols, clock=None, allow_closing=True
-):
+def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
     """Return only captures with positive evidence. Absence never establishes status."""
     import requests
 
@@ -161,11 +238,8 @@ def capture_exchange_halts(
                 szse.SZSE_MEMO_PAYLOAD_FORMAT,
             )
         )
-    proofs = {}
-    starts = {}
-    source_ids = {}
+    pages = {}
     markers = {}
-    captures = []
     failures = set()
     for provider, request, referer, adapter, fmt in requests_to_make:
         started = now()
@@ -182,7 +256,12 @@ def capture_exchange_halts(
             store,
             provider=provider,
             operation="suspension_status_probe",
-            request=request,
+            request={
+                **request,
+                "stock_master_symbols": sorted(s for s in symbols if s.startswith("6")),
+            }
+            if provider == "sse_suspension"
+            else request,
             raw_payload=response.content,
             adapter_version=adapter,
             payload_format=fmt,
@@ -190,38 +269,49 @@ def capture_exchange_halts(
             completed_at=now(),
         )
         try:
-            observations, open_notices = _read(store, capture, day, keys)
+            page = _read(store, capture, day, keys)
         except ValueError:
             failures.add(provider)
             continue
-        captures.append(capture.capture_id)
-        starts.update(open_notices)
-        source_ids.update({s: capture.capture_id for s in open_notices})
-        markers.update({key.symbol: value for key, value in observations.items()})
-        confirmed = {key.symbol for key, value in observations.items() if value == "0"}
-        if confirmed:
-            proofs[capture.capture_id] = confirmed
+        pages[capture.capture_id] = page
+        markers.update(page.all_markers)
 
     comparison = compare_suspensions(
-        store, day=day, symbols=symbols, exchange_status=markers, clock=now
+        store,
+        day=day,
+        symbols=symbols | set(markers),
+        exchange_status=markers,
+        clock=now,
     )
-    comparison["exchange_capture_ids"] = captures
+    comparison["exchange_capture_ids"] = list(pages)
     conflicts = set(comparison.get("conflicts", ()))
-    # Admit only original, whole exchange captures. Never trim a conflicting
-    # page or promote an open notice just because a second feed lists it.
-    refs = [cid for cid, halted in proofs.items() if halted.isdisjoint(conflicts)]
-    if allow_closing and starts and comparison["status"] == "checked":
+    admitted = {
+        cid: page
+        for cid, page in pages.items()
+        if conflicts.isdisjoint(page.all_markers)
+    }
+    refs = {cid for cid, page in admitted.items() if "0" in page.selected.values()}
+    if any(page.continuing for page in admitted.values()) and comparison["status"] in {
+        "checked",
+        "conflict",
+    }:
         check = read_provider_capture(
             store, store.resolve_ref(comparison["capture_id"])
         )
-        eligible = _matching_notices(store, check, day, starts)
+        eligible = _matching_notices(store, check, day, admitted)
+        # Keep one bounded request per feed. Later passes see only unresolved gaps.
+        eligible = set(sorted(eligible)[:MAX_CLOSING_SYMBOLS])
         if eligible:
-            closing = capture_closing_status(store, day, eligible, now)
+            notices = {
+                cid
+                for cid, page in admitted.items()
+                if not eligible.isdisjoint(page.continuing)
+            }
+            notices.add(check.capture_id)
+            closing = capture_closing_status(
+                store, day, eligible, now, notice_ids=notices
+            )
             comparison["closing_confirmed_count"] = len(eligible) if closing else 0
             if closing:
-                refs = sorted(
-                    set(refs).union(
-                        (source_ids[s] for s in eligible), closing, [check.capture_id]
-                    )
-                )
-    return refs, sorted(failures), comparison
+                refs.update(notices, closing)
+    return sorted(refs), sorted(failures), comparison

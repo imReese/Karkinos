@@ -23,7 +23,7 @@ _ZONE = ZoneInfo("Asia/Shanghai")
 _URLS = {"sina": "https://hq.sinajs.cn/list=", "tencent": "https://qt.gtimg.cn/q="}
 _FORMAT = "http.response.body.v1"
 _ADAPTER = "karkinos.stock.close_status.v1"
-_MAX_SYMBOLS = 8
+MAX_CLOSING_SYMBOLS = 8
 
 
 def _request(provider, symbols):
@@ -119,9 +119,14 @@ def _read(store, capture, day, eligible):
         ):
             raise ValueError("stock_master_closing_status_unverified")
         found[symbol] = Decimal(fields[2 if provider == "sina" else 4])
-    if not 0 < len(found) <= _MAX_SYMBOLS or json.loads(
-        capture.request_json
-    ) != _request(provider, found):
+    request = json.loads(capture.request_json)
+    if not isinstance(request, dict):
+        raise ValueError("stock_master_closing_scope_invalid")
+    # The stock master verifies the linked evidence group separately.
+    request.pop("notice_ids", None)
+    if not 0 < len(found) <= MAX_CLOSING_SYMBOLS or request != _request(
+        provider, found
+    ):
         raise ValueError("stock_master_closing_scope_invalid")
     return found
 
@@ -135,9 +140,9 @@ def read_closing_status(store, captures, day, eligible):
     return set(left)
 
 
-def capture_closing_status(store, day: date, symbols, clock):
+def capture_closing_status(store, day: date, symbols, clock, *, notice_ids):
     """One bounded batch per source, only after the closing session."""
-    if not 0 < len(symbols) <= _MAX_SYMBOLS or clock() < datetime.combine(
+    if not 0 < len(symbols) <= MAX_CLOSING_SYMBOLS or clock() < datetime.combine(
         day, time(15, 30), _ZONE
     ):
         return []
@@ -153,7 +158,7 @@ def capture_closing_status(store, day: date, symbols, clock):
             store,
             provider=provider,
             operation="closing_status",
-            request=request,
+            request={**request, "notice_ids": sorted(notice_ids)},
             raw_payload=raw,
             payload_format=_FORMAT,
             adapter_version=_ADAPTER,

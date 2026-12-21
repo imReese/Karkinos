@@ -404,3 +404,80 @@ def test_closing_checks_resolve_a_prior_continuation_after_primary_denial(
     ] == ["600000"]
     assert not stock_master_nontrading_instruments(new, session_date=master.DAYS[0])
     assert not market.db.get_action_tasks_sync()
+
+
+def test_partial_recovery_rechecks_only_the_remaining_stock(
+    market, tmp_path, monkeypatch
+):
+    import requests
+
+    from data.providers import closing_status
+    from server.services.market import stock_session_status
+    from tests.data.providers.test_closing_status import (
+        START,
+        _closed,
+        _full_day,
+        _notice,
+        _quote,
+        _shanghai_page,
+    )
+
+    # Two gaps on one native page. The second proof arrives on a later pass.
+    original = stock_session_status._observed_symbols
+    monkeypatch.setattr(
+        stock_session_status,
+        "_observed_symbols",
+        lambda *args: original(*args) - {"600001"},
+    )
+    _shanghai_page(
+        tmp_path,
+        monkeypatch,
+        [
+            _closed("600000"),
+            sse._row(
+                productCode="600001",
+                startStopDate=START.strftime("%Y%m%d"),
+                endStopDate="",
+                endStopReason="",
+            ),
+        ],
+        [_full_day("600000"), _notice("600001")],
+    )
+
+    def timeout(request):
+        raise requests.Timeout()
+
+    monkeypatch.setattr(closing_status, "_download", timeout)
+    first = market.service().run_due(now=master.NOW + timedelta(hours=1))
+    assert json.loads(first["payload_json"])["session_status"][
+        "unresolved_symbols"
+    ] == ["600001"]
+    before = market.store.get_market_universe_snapshot(trade_date=DAY)
+
+    def restored(request):
+        assert request["url"].endswith("=sh600001")
+        return _quote("sh600001", "sina" if "sinajs" in request["url"] else "tencent")
+
+    monkeypatch.setattr(closing_status, "_download", restored)
+    from data.providers.exchange_status import capture_exchange_halts
+
+    monkeypatch.setattr(
+        market.source,
+        "capture_exchange_halts",
+        lambda *a, **kw: capture_exchange_halts(
+            *a, **kw, clock=lambda: master.NOW + timedelta(hours=3)
+        ),
+    )
+    second = market.service().run_due(now=master.NOW + timedelta(hours=4))
+    assert json.loads(second["payload_json"])["session_status"]["unresolved_count"] == 0
+    after = market.store.get_market_universe_snapshot(trade_date=DAY)
+    assert set(before["source_capture_ids"]) < set(after["source_capture_ids"])
+    for snap, count in [(before, 1), (after, 2)]:
+        require_stock_master_capture_evidence(market.objects, snap)
+        assert len(stock_master_nontrading_instruments(snap, session_date=DAY)) == count
+    assert (
+        market.store.get_market_universe_snapshot(
+            trade_date=DAY, as_of=master.NOW + timedelta(hours=2)
+        )
+        == before
+    )

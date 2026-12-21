@@ -219,3 +219,157 @@ def test_require_exact_batch_and_continuous_notice(evidence, monkeypatch, proble
             closing_status, "_download", lambda req: pytest.fail("unqualified notice")
         )
     assert not collect()[0]
+
+
+def _shanghai_page(tmp_path, monkeypatch, rows, notices):
+    objects, page = sse._capture(tmp_path, rows=rows)
+    response = SimpleNamespace(
+        content=read_provider_raw_payload(objects, page), raise_for_status=lambda: None
+    )
+    monkeypatch.setattr("requests.get", lambda **kw: response)
+    monkeypatch.setattr(
+        eastmoney_suspension,
+        "_download",
+        lambda req: json.dumps(
+            {
+                "success": True,
+                "result": {"count": len(notices), "pages": 1, "data": notices},
+            }
+        ).encode(),
+    )
+    return objects
+
+
+def _closed(symbol, **fields):
+    stamp = DAY.strftime("%Y%m%d")
+    return sse._row(
+        productCode=symbol, startStopDate=stamp, endStopDate=stamp, **fields
+    )
+
+
+def _full_day(symbol):
+    return dict(
+        _notice(symbol),
+        SUSPEND_START_TIME=f"{DAY} 09:30:00",
+        SUSPEND_END_TIME=f"{DAY} 15:00:00",
+        SUSPEND_START_DATE=f"{DAY} 00:00:00",
+    )
+
+
+def test_shanghai_replay_never_expands_the_checked_stock_scope(tmp_path, monkeypatch):
+    objects = _shanghai_page(
+        tmp_path,
+        monkeypatch,
+        [_closed("600000"), _closed("600001")],
+        [_full_day("600000")],
+    )
+    refs, errors, _ = capture_exchange_halts(
+        objects, trade_date=str(DAY), symbols={"600000"}, clock=lambda: master.NOW
+    )
+    assert not errors and len(refs) == 1
+    _, roster, _, _ = master._capture(objects, roster_only=True)
+    rows, _, _ = read_official_stock_master_captures(
+        objects, [*roster, *refs], trade_date=DAY
+    )
+    assert [r["symbol"] for r in rows if r.get("trade_status") == "0"] == ["600000"]
+
+
+@pytest.mark.parametrize("other_scope", [True, False])
+def test_conflict_with_partial_notice_rejects_entire_exchange_page(
+    tmp_path, monkeypatch, other_scope
+):
+    objects = _shanghai_page(
+        tmp_path,
+        monkeypatch,
+        [_closed("600000"), _closed("600001", type="LSTP", stopTime="AM")],
+        [_full_day("600000"), _full_day("600001")],
+    )
+    refs, _, detail = capture_exchange_halts(
+        objects,
+        trade_date=str(DAY),
+        symbols={"600000"} if other_scope else {"600000", "600001"},
+        clock=lambda: master.NOW,
+    )
+    assert not refs and detail["conflicts"] == ["600001"]
+
+
+def test_later_closing_batch_binds_its_own_notices_without_replacing_prior_evidence(
+    tmp_path, monkeypatch
+):
+    # A later poll supplies new evidence for another name on the same native page.
+    rows = [
+        sse._row(
+            productCode=s,
+            startStopDate=START.strftime("%Y%m%d"),
+            endStopDate="",
+            endStopReason="",
+        )
+        for s in ("600000", "600001")
+    ]
+    objects = _shanghai_page(
+        tmp_path, monkeypatch, rows, [_notice("600000"), _notice("600001")]
+    )
+    _, roster, _, _ = master._capture(objects, roster_only=True)
+    refs = []
+    for i, symbol in enumerate(("600000", "600001")):
+
+        def download(request):
+            assert request["url"].endswith("=sh" + symbol)
+            return _quote(
+                "sh" + symbol, "sina" if "sinajs" in request["url"] else "tencent"
+            )
+
+        monkeypatch.setattr(closing_status, "_download", download)
+        batch, failures, detail = capture_exchange_halts(
+            objects,
+            trade_date=str(DAY),
+            symbols={symbol},
+            clock=lambda: master.NOW + timedelta(minutes=i),
+        )
+        assert not failures and detail["closing_confirmed_count"] == 1
+        refs.extend(batch)
+        replay, _, _ = read_official_stock_master_captures(
+            objects, sorted([*roster, *refs]), trade_date=DAY
+        )
+        assert [r["symbol"] for r in replay if r.get("trade_status") == "0"] == [
+            "600000",
+            "600001",
+        ][: i + 1]
+    for missing in refs:
+        with pytest.raises(ValueError):
+            read_official_stock_master_captures(
+                objects, [*roster, *(r for r in refs if r != missing)], trade_date=DAY
+            )
+
+
+def test_legacy_unscoped_session_replays_without_modifying_the_capture(evidence):
+    from data.market.capture import capture_provider_payload
+
+    objects, collect, _, _ = evidence
+    refs, _, _ = collect()
+    _, roster, _, _ = master._capture(objects, roster_only=True)
+    legacy = []
+    for ref in refs:
+        c = read_provider_capture(objects, objects.resolve_ref(ref))
+        request = json.loads(c.request_json)
+        request.pop("stock_master_symbols", None)
+        request.pop("notice_ids", None)
+        native = capture_provider_payload(
+            objects,
+            request=request,
+            provider=c.provider,
+            operation=c.operation,
+            raw_payload=read_provider_raw_payload(objects, c),
+            payload_format=c.payload_format,
+            adapter_version=c.adapter_version,
+            started_at=c.started_at,
+            completed_at=c.completed_at,
+        )
+        legacy.append(native.capture_id)
+    rows, _, _ = read_official_stock_master_captures(
+        objects, [*roster, *legacy], trade_date=DAY
+    )
+    assert {r["symbol"] for r in rows if r.get("trade_status") == "0"} == {
+        "300001",
+        "600000",
+    }

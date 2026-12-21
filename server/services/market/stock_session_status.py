@@ -168,21 +168,13 @@ def refresh_session_status(
 
     if observed is not None:
         gaps = _unresolved(metadata, observed, day, refs)
-        # Never substitute another response for an already bound observation.
-        if any(c.provider == "sse_suspension" for c in captures):
-            targets = {s for s in gaps if not s.startswith("6")}
-        else:
-            targets = gaps
-        supported = {s for s in targets if s.startswith(("6", "00", "30"))}
+        # A prior page may cover only some of the gaps. Retain its facts
+        # and query a separately scoped batch for the remaining instruments.
+        supported = {s for s in gaps if s.startswith(("6", "00", "30"))}
         if supported:
             contacted = True
             extra, failures, comparison = source.capture_exchange_halts(
-                objects,
-                trade_date=day,
-                symbols=supported,
-                allow_closing=not any(
-                    c.operation == "closing_status" for c in captures
-                ),
+                objects, trade_date=day, symbols=supported
             )
             details["exchange_failures"] = failures
             details["eastmoney"] = comparison

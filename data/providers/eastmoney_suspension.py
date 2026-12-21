@@ -156,12 +156,7 @@ def compare_suspensions(store, *, day, symbols, exchange_status, clock):
     except ValueError:
         return {**detail, "status": "invalid"}
     shared = observations.keys() & exchange_status.keys()
-    conflicts = sorted(
-        s
-        for s in shared
-        if (observations[s], exchange_status[s])
-        in {("partial", "0"), ("full", "not_full_day")}
-    )
+    conflicts = conflicting_symbols(observations, exchange_status)
     return {
         **detail,
         "status": "conflict" if conflicts else "checked",
@@ -172,3 +167,13 @@ def compare_suspensions(store, *, day, symbols, exchange_status, clock):
         ),
         "conflicts": conflicts,
     }
+
+
+def conflicting_symbols(observations, exchange_status):
+    shared = observations.keys() & exchange_status.keys()
+    return sorted(
+        s
+        for s in shared
+        if (observations[s], exchange_status[s])
+        in {("partial", "0"), ("full", "not_full_day")}
+    )

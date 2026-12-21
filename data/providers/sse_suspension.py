@@ -156,6 +156,20 @@ def read_sse_structured_suspension_status(
     ):
         raise ValueError("sse_suspension_source_invalid")
     request = _json(capture.request_json)
+    # The HTTP request remains an all-market page. New stock-master captures
+    # also freeze the consumer selection; old native captures have no selector.
+    if isinstance(request, dict) and "stock_master_symbols" in request:
+        scope = request.pop("stock_master_symbols")
+        if (
+            not isinstance(scope, list)
+            or not scope
+            or not all(
+                isinstance(symbol, str) and symbol in selected for symbol in scope
+            )
+            or scope != sorted(set(scope))
+        ):
+            raise ValueError("sse_suspension_stock_master_scope_invalid")
+        selected = {s: selected[s] for s in scope}
     if not isinstance(request, dict) or set(request) != {"url", "params"}:
         raise ValueError("sse_suspension_request_invalid")
     params = request["params"]
@@ -254,9 +268,18 @@ def read_sse_structured_suspension_status(
         )
     ):
         raise ValueError("sse_suspension_page_identity_invalid")
+    return (
+        capture,
+        planned,
+        page_statuses(body["result"], selected, start, end, capture.started_at),
+    )
+
+
+def page_statuses(rows, selected, start, end, captured_at):
+    """Evaluate native rows for either the frozen selection or whole-page conflicts."""
     statuses: dict[date, dict[InstrumentKey, str]] = {}
     seen = set()
-    for row in body["result"]:
+    for row in rows:
         if (
             not isinstance(row, dict)
             or set(row) != _ROWS
@@ -281,7 +304,7 @@ def read_sse_structured_suspension_status(
         # checks. The query end is already closed at capture start, so even an
         # unclosed or future-ending record has a finite observable projection.
         status = "unknown"
-        closed = not unclosed and _close(last) <= capture.started_at
+        closed = not unclosed and _close(last) <= captured_at
         if closed and row["type"] == "LXTP" and row["stopTime"] == "":
             status = "0"
         elif closed and row["type"] == "LSTP" and first == last:
@@ -307,4 +330,4 @@ def read_sse_structured_suspension_status(
                 "not_full_day" if "not_full_day" in (previous, status) else status
             )
             day += timedelta(days=1)
-    return capture, planned, statuses
+    return statuses
