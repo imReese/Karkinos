@@ -308,6 +308,22 @@ Rules:
 * User-facing state should express decision-relevant meaning.
 * Data quality and freshness must be evaluated in the context of intended use.
 
+#### Reading a coverage discrepancy
+
+Lead with the affected use, scope, interval, cutoff and last measurement.
+Keep the source's missing keys separate from the residual after admissible
+research supplements. Show their intersection when both measurements are
+available. If they refer to different scopes or cutoffs, show them separately
+and withhold the combined total. Count a security and session once even if
+several sources cover it.
+
+Drill down from exchange and session to the affected instrument, reason,
+source, revision and safe recovery action. A directory listing may show
+declared instruments and date ranges. It cannot display an inferred coverage
+percentage. A new source arrival can reduce the source gap while leaving
+research coverage unchanged. Preserve the timestamp on the earlier result
+while the next check is pending.
+
 ---
 
 ## 6. Research

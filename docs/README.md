@@ -1,5 +1,12 @@
 # Karkinos Documentation
 
+For an end-to-end change, start with the
+[system map](ARCHITECTURE.md#1-system), check the
+[handoff contracts](ARCHITECTURE.md#handoff-contracts) and follow the
+[transition sequence](PLAN.md#architecture-transition).
+
+[中文架构导读与故障推演](guides/architecture-walkthrough.md)从一次行情补采追踪到组合决策、人工复核和成交对账，附源码与回归测试入口。
+
 ## Canonical documents
 
 | Document | Scope |

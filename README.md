@@ -255,6 +255,11 @@ once per ticket per day. [Opt in separately](docs/guides/configuration.md#个人
 for at most one external intraday reminder per trading day. Sampled prices
 may miss brief moves between polls and never confirm execution.
 
+Decision displays a verified publication while account and risk checks run.
+Only a matching current review can offer manual confirmation. If the next
+year's calendar is unavailable, the log retains the verified dates and
+outcomes from the previous year. Cross-year targets wait for verification.
+
 Open **Decision → Daily decision history and review** for frozen quotes and
 separate next-open observations at 1, 5 and 20 sessions. The matched reference
 averages stocks trading at both endpoints on the same feed. Close drawdown
@@ -286,7 +291,11 @@ quantities and estimated fees.
 
 **Compare rankings** compares liquidity with 20-session risk-adjusted momentum
 under identical book constraints. This measures hypothetical new entries against
-available cash, excluding dividends and actual fill constraints. With a complete matched pool, the cash comparison adds CNY 1,000 or 3,000 to
+available cash, excluding dividends and actual fill constraints. As soon as
+the next opening prices are verified, the comparison checks each fixed basket
+against the original budget including costs. If either basket exceeds the
+budget the day is excluded from paired returns at both horizons.
+With a complete matched pool, the cash comparison adds CNY 1,000 or 3,000 to
 both cash and equity and repeats the liquidity allocation with unchanged board,
 lot and holding constraints. It never releases expected sale proceeds or changes
 the account. Pairwise correlations use 20 daily returns of the selected entries.

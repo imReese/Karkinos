@@ -79,6 +79,16 @@ Development runs the Web UI with Vite HMR. Backend reload ignores the
 frontend, tests and local dependency and runtime directories, including
 `.uv-cache`, `.venv` and `.run`. Restart the managed runtime after changing
 dependencies or worker code so all processes use the same version.
+After restarting, check `/api/health/readiness`. A supervised worker needs
+a fresh heartbeat from the current launch and matching source revision.
+In a development checkout the revision shows the base commit with a suffix
+for tracked Python changes. The liveness endpoint alone cannot verify this.
+
+Once the latest collection is settled, full-market sync can repair up to
+three older partial dates per pass. It keeps the full receipts and writes
+only missing rows from the same provider as scoped receipts. Empty or failed
+attempts back off independently of the next close, up to 16 hours. Recovery
+does not override verified halts, provider limits or dataset admission checks.
 
 The development addresses are
 

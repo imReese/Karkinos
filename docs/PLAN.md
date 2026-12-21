@@ -269,6 +269,34 @@ on this machine, not a complete daily recommendation or research-cycle SLA.
      tested scope, last target/settlement, capital/cost assumptions and the real
      automation decision source. A completed scan or running worker is not edge.
 
+### Architecture transition
+
+Use the [handoff contracts](ARCHITECTURE.md#handoff-contracts) to change one
+consumer at a time within the delivery scope above. The following rows describe
+cutover dependencies, not completion claims. The
+[implementation walkthrough](guides/architecture-walkthrough.md) maps them to
+code, example failures and existing test surfaces.
+
+| Order | Change and starting point | Evidence required before switching the consumer | If evidence differs |
+| --- | --- | --- | --- |
+| 1. Market Data and Dataset | Start with the existing receipt reader, scoped additions and verified archive reader. Reconcile the same declared interval by key and field. | Explain every missing, excluded, conflicting and recovered key. Prove that widening a pool invalidates old coverage, that late data stays late and that previous bindings still replay. | Keep the affected inputs quarantined. Preserve the old binding, raw observations and current-session collection. |
+| 2. Accounting and simulation | Trace one actual ledger read and one isolated backtest through position, cash, cost and valuation owners. | Reconcile each session, including corrections, partial fills, distributions, cash flows and recovery after interruption. Replaying a simulation must produce no actual ledger delta. | Stop affected writes or settlement. Use the last verified read with its age and a recovery reason. Resolve financial discrepancies before continuing. |
+| 3. Strategy and application | Compare the existing formula, replay and account adapters on the same frozen scope, policy, clock and book. | Per-session forecasts, rankings, rejections, quantities, cost reservations and risk decisions agree for equivalent inputs. Record intentional clock or semantic changes as new evaluations. | Keep the incumbent only where it remains eligible. Do not transfer publication or revive an expired source. |
+| 4. Decisions, operations and Web | Join published tickets, current review and outcomes by their existing identities. Switch read-only views before retiring duplicate decisions. | With concurrent refresh, expiry, restart, missing prices and a failed optional widget, preserve historical evidence and expose no invalid confirmation. Measure first ticket and completed review separately. | Fall back to verified read-only state. Disable the affected command and retain the original attempt. |
+
+For each change, capture the previous result before modifying its reader.
+Compare old and proposed reads against **the same immutable inputs**, outside
+the live write path. Never double-post a trade or run a second publisher to
+perform this comparison. A discrepancy must be classified as a data defect,
+an implementation defect, or an intentional semantic change. Only the last
+may justify a new evaluation baseline. A correction can supersede an input
+but cannot alter the historical evaluation that used it.
+
+Retire a legacy path only after checking live consumers, archived contracts
+and restart recovery. Code rollback is safe only with a compatible persisted
+format. Follow [database recovery](guides/database-lifecycle.md) for an
+incompatible change. Do not roll back financial history to match code.
+
 ## Verification for this delivery
 
 Use the commands and layers in [Engineering](ENGINEERING.md#4-tests-ci-promotion-and-governance).

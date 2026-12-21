@@ -2,27 +2,81 @@
 
 ## 1. System
 
-```text
-                         Human / Scheduler / AI
-                                  |
-                                  v
-External Data -> Market Data -> PIT Dataset -> Research -> Published Forecast
-                                                       ^              |
-                                                       |              v
-                                                Alpha / Model      Portfolio
-                                                   Health             |
-                                                       ^              v
-                                                       |        Risk Guardrails
-                                                       |              |
-                                                       |              v
-                                                Attribution <- Outcomes
-                                                       ^          /       \
-                                                       |         /         \
-                                                Accounting   Simulation   Execution
-                                                       ^         |           |
-                                                       |         v           v
-                                                       +------ Fills / Financial Events
+Karkinos runs as a **local modular monolith**. A domain boundary identifies
+who decides, who writes and what the next reader can trust. A process boundary
+provides isolation, scheduling or recovery. The diagram describes the target
+flow. See [migration order](PLAN.md#architecture-transition) and the
+[Chinese implementation walkthrough](guides/architecture-walkthrough.md)
+for current paths, open gaps and worked examples.
+
+```mermaid
+flowchart TB
+    M[Market observations and revisions] --> D[Dataset for one scope and cutoff]
+    D --> R[Research and validation]
+    R -->|Publication for a specific consumer| F[Forecast]
+    F --> P[Portfolio target]
+    B[Book and valuation] --> P
+    P --> G{Risk decision}
+    G -->|Recalculate with constraints| P
+    G -->|Blocked| X[Reason and affected scope]
+    G -->|Allowed| L[Rebalance plan]
+    L -->|Research book| S[Simulation or target observation]
+    L -->|Qualified account source and publication checks| T[Frozen recommendation]
+    T --> V{Current account and pre-trade checks}
+    V -->|Blocked or expired| X
+    V -->|Eligible for review| H[Human decision]
+    H -.->|Only confirmed execution evidence| A[Actual financial events]
+    A --> B
+    S --> O[Outcomes by book and clock]
+    B --> O
+    T -->|Ticket comparison| O
+    O --> Q[Attribution and strategy health]
+    Q -->|New hypothesis| R
 ```
+
+The book input belongs to the chosen path. A simulated fill changes only its
+simulated book. The dotted edge requires separate execution evidence. The
+human can decline or take no action. An unrelated trade keeps its own origin.
+
+### Runtime topology and storage
+
+| Boundary | Reads | Writes and recovery |
+| --- | --- | --- |
+| Web and CLI | Application queries with book, scope, status and time | Explicit commands only. A retry retains its identity. Refreshing a view cannot initiate a financial mutation. |
+| HTTP application | Persisted evidence and bounded projections | Routes validate inputs and dispatch. Domain services decide. Persistence adapters commit each change and its receipt. |
+| Scheduler and workers | Calendar, budgets, claims, controls and frozen inputs | Run existing acquisition, research and decision operations. A worker that lost its lease cannot publish. External I/O stays outside financial write transactions. |
+| `meta.db` | Instrument observations, source batches, scoped additions and daily bars | The market store protects receipt-bound values. A partial batch remains partial. |
+| `research/objects` and `research/catalog` | Captures, materializations, comparison evidence and Dataset manifests | Store immutable objects before indexing. Use the catalog for discovery. Reopen and validate selected content before use. |
+| `app.db` | Jobs, controls, calendar evidence, decisions, account facts and valuations | Commit financial changes under the owning unit of work. Keep research books separate from the actual ledger. |
+| Serving projections, reports and browser cache | Derived display or analysis | Rebuild from pinned inputs. Projections cannot supply missing authority. |
+
+No cross-store atomic commit is assumed. Prepare immutable content, validate
+references, then commit the consuming record under its existing transaction
+and identity checks. A crash before that commit can leave unused content.
+A retry verifies it before reuse. If an already committed reference cannot be
+read, block its dependent operation and recover the original bytes. Substituting
+a similar current object would change history. Use the
+[database recovery procedure](guides/database-lifecycle.md) for storage repair.
+
+Keep private data, credentials and experiment inputs inside the selected
+workspace. Outbound requests carry only the fields needed by an explicitly
+enabled provider or notification channel. Reads and offline replay cannot
+silently initiate external work.
+
+### Request and background work
+
+1. Keep the published ticket readable independently of full portfolio and
+   strategy replay. Current-account reads use the bound valuation and ledger
+   cutoff. Only historical performance needs the full price matrix.
+2. Give current-session capture and time-limited decisions priority over
+   historical repair. Check budgets and cooldowns before external work.
+   Recheck claim ownership before publishing. Preserve a missed attempt.
+3. Reuse verified immutable inputs within one read when their identities
+   match. A changed source revision invalidates reuse. Recheck mutable facts
+   at consumption. An expired plan remains visible only as history.
+4. Separate process liveness, worker freshness, data eligibility and financial
+   permission. A supervised worker must match its launch instance and expected
+   revision. A heartbeat or completed job cannot authorize account action.
 
 ## 2. Domain ownership
 
@@ -39,6 +93,28 @@ External Data -> Market Data -> PIT Dataset -> Research -> Published Forecast
 | **Attribution / Alpha Health** | Outcome decomposition and evidence for promotion, degradation, isolation, retirement |
 
 One canonical calculation/write owner per fact. Derived representations may exist without becoming new owners.
+
+### Handoff contracts
+
+These obligations apply to existing records and functions. An identity may be
+carried by a validated reference. They do not require a table, network call
+or service for each handoff.
+
+| Handoff | Identity and values required | Failure boundary |
+| --- | --- | --- |
+| Market Data → Dataset | Typed instrument, venue, session, price and units basis, source revision, event, availability and capture clocks, membership and provenance | An unknown basis or conflicting identity prevents the affected composition. |
+| Dataset → Research | Members by session, selected partitions or receipt references, exclusions, cutoff, source class, action coverage and intended use | Keep limitations visible. Never silently narrow the eligible population. |
+| Research → Portfolio | Published version, consumer and book, scope, as-of time, horizon and forecast, allocation policy | An expired, retired, revoked or mismatched source cannot propose fresh account targets. |
+| Portfolio → Risk | Whole target, positions, reserved cash and quantities, cost assumptions, valuation and ledger identity | Recalculation yields a distinct proposal for a fresh check. Preserve reasons for rejection. |
+| Risk → Plan and review | Allowed target, account, controls, quotes, expiry, lots, fees and capacity constraints | Reject drift or ambiguity. Recompute from current facts without editing the published ticket. |
+| Execution or simulation → Accounting | Book, origin, order/fill or other financial event, time, quantity, amount, charges, settlement and reversal links | Reject duplicates with different payloads. Keep unlinked observations separate from booked execution. |
+| Accounting and observations → Attribution | Book and interval, opening and closing valuations, external flows, linked fills, benchmark, comparison basis and missingness | Make unresolved contributions explicit. Never aggregate an observed price as a realized fill. |
+
+Every handoff answers three questions. **Which facts were used?** Pin
+immutable references and time boundaries. **Which calculation ran?** Bind
+policy, implementation and parameters. **What may happen now?** Resolve
+current scope, grants, risk and expiry again. Matching the first two answers
+enables replay. Only the third can allow a new action.
 
 ## 3. Data and PIT datasets
 
@@ -72,6 +148,7 @@ Rules:
 - Later provider corrections do not mutate prior experiment input.
 - Dataset identity must be reproducible; a full physical copy is not required.
 - Research views bind exact daily receipts and a versioned units conversion. Original receipts and prior experiments retain their original values; unknown historical units block normalization.
+- New research may fill absent instrument sessions from overlapping verified Datasets. Bind the exact Dataset IDs and selected instrument dates. Check overlapping prices before joining a series, keep each receipt's units, and replay only the pinned inputs. A catalog listing alone proves neither coverage nor agreement.
 - Replaying captured historical prices does not establish historical availability or point-in-time universe membership. Those limitations remain explicit in the dataset.
 - Automatic capture, per-source quality, cross-source agreement, historical availability, and return basis are separate claims. Research consumers admit inputs according to their use; a verified source pair does not imply historical PIT or total return.
 - Trading calendars, historical universe membership, corporate actions, suspensions, price limits, and lot rules are shared market semantics.
@@ -85,6 +162,77 @@ checks whether the latest universe has changed. Legacy observations retain
 their exact identity but have unknown availability and cannot satisfy an as-of
 read. Capturing today's active stock list never establishes survivorship-free
 historical membership or provider raw-response provenance.
+
+### Use-specific coverage
+
+Fix the use, session set, membership rule, information cutoff, source policy,
+units and fields **before** counting rows. The logical key for coverage is a
+typed security at a venue and session, with the required frequency and price
+basis. Resolve symbol changes using dated identity evidence. Multiple revisions
+or providers for a key supply evidence about one observation.
+
+For a known expected set `E`, classify each key exactly once for that use.
+
+| Set | Meaning | Treatment |
+| --- | --- | --- |
+| `C` | Unresolved identity, revision, units, trading status or required-field conflict | Quarantine for this use, including a trade that contradicts a verified full-day halt. |
+| `X` | Affirmative, dated reason the observation is unnecessary | Count the exclusion with its reason. No synthetic zero price or fill. |
+| `P` | Admissible primary observation | Retain its exact source and revision. |
+| `A` | Admissible supplement for a remaining key | Retain the selected source, Dataset or scoped receipt and exact membership. |
+| `M` | Still missing, late or unverified | Report the unresolved dependency and next eligible recovery action. |
+
+Resolve conflicts before exclusions and select primary rows before additions.
+Then `|E| = |C| + |X| + |P| + |A| + |M|`. Report unresolved keys as `C ∪ M`.
+Report observation coverage as `(|P| + |A|) / (|E| − |X|)` only with a positive
+known denominator. If the expected universe or calendar itself is unknown,
+report that missing prerequisite. Never derive the denominator from successful
+fetches. A provider-specific check admits only evidence allowed for that
+provider. A research union may admit another source without changing that
+provider's result. Report actual feature evaluations and portfolio feasibility
+separately from price coverage.
+
+| Use | Required evidence | Allowed degradation |
+| --- | --- | --- |
+| Inventory and service diagnostics | Index identity, measurement time, dates and counts | Show last measurement with age. No assertion of historical completeness. |
+| New retrospective research | Exact primary and selected supplement references, units and field compatibility, explicit limitations | A named exploratory slice can run. A cutoff after the fact cannot certify historical availability. |
+| Frozen replay | Original manifest or receipt binding, revisions, policy, implementation and clocks | Reject missing or changed references. Never discover substitutes. |
+| Prospective evaluation and publication | Declared deployment coverage, dated membership, evidence available and captured by the applicable decision deadline, matching return basis and controls | Preserve missed sessions. Block a rank-changing gap. A later correction cannot rescue a missed observation. |
+| Actual position and account review | Current ledger-bound valuation, instrument-specific facts, permissions, quotes and current risk checks | Preserve unrelated valuations and eligible exit review. An unknown holding cannot be valued at zero or silently sold. |
+
+### Acquisition, repair and replay
+
+Keep four time boundaries separate. Acquisition sets the inventory range.
+The strategy sets its initialization history. The experiment sets development,
+warmup and final intervals. A decision sets its own information cutoff.
+Changing an acquisition setting cannot reset an active strategy, reopen a
+holdout or delete an older observation. See the
+[window configuration](guides/configuration.md#行情采集和回看区间).
+
+For new research, first resolve the exact primary chain and compatible scoped
+additions. Intersect candidate archives with the remaining **instrument and
+session** keys. Respect each archive's full identity context even when only a
+small slice is consumed. Validate source evidence, timing and required fields.
+Freeze the chosen keys and IDs. Provider precision exceptions require the
+bound comparison policy and source proof. Never infer units, adjustment factors
+or tolerance from the size of a discrepancy.
+
+For acquisition, compute residuals under the requested source policy. Prioritize
+the latest session, then repair dated gaps within the existing budgets. A
+provider that only serves daily batches may return a whole day. Commit only
+eligible missing rows. Check the source's capabilities for every instrument
+in a batch. An outage may select another permitted independent pair. A
+disagreement remains a conflict. Validate the new receipt and **recompute**
+coverage from storage before reporting progress. A cursor, attempt count or
+downloaded row count cannot establish recovery.
+
+An expansion of exchanges, boards or eligibility rules changes the input
+scope. Verify that the master covers the requested universe before filtering
+provider rows. If it cannot, retain the previous scope under its original
+identity and block the expanded claim. Reassess every required session,
+including sessions with existing receipts. Bind new conclusions to the new
+scope without retroactively qualifying any old result.
+
+### Corporate actions and return basis
 
 Stock dividend and bonus-share observations use the existing ProviderCapture and
 content-addressed object store. The source facts have an identity separate from
@@ -388,6 +536,31 @@ Reconciliation:
 - Accounting: local financial state vs external cash/position/fee/account evidence.
 
 China-market rules are shared wherever they materially affect Portfolio, Simulation, Execution, or Accounting.
+
+### Financial reconciliation and correction
+
+Use the book's exact monetary and quantity precision. Apply instrument,
+currency and fee rounding at the owning boundary. Retain reported precision
+and the difference to a modeled cost. Never drive a posting from a rounded
+display value.
+
+For each book, reconcile opening cash plus signed cash movements to closing
+cash. Reconcile opening quantities plus fills, transfers and share events to
+closing quantities. Reconcile equity to cash, marked positions, receivables
+and liabilities, with each component included once. External deposits and
+withdrawals change capital. Remove their signed net amount from the equity
+change before attributing investment P&L. Percentage returns require the
+declared flow-timing method and a valid denominator. An unexplained residual
+or missing material mark prevents a reconciled claim.
+
+A financial command must bind the intended book, request identity and
+payload. An identical retry returns its prior outcome. Reusing the identity
+with different economics is a conflict. Commit accepted ledger changes and
+their dependent projections under the owning transaction. A correction
+references the original event and preserves the original history. If valuation
+publication cannot complete, retain the last valid snapshot and expose its age
+and any recovery blocker. Never present it as the current book after a ledger
+change. See [return accounting](guides/return-accounting.md).
 
 ## 7. Outcomes and Alpha health
 

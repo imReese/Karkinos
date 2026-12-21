@@ -202,6 +202,14 @@ Token 写入 `.env`，不写入 `config.json`。
 
 新配置应分别使用 `market_data.source_policy` 与 `market_data.verification_source_policy`。显式核验任务的响应包含其 `source_policy_id`；已提交任务保留原策略身份。如果排队任务的策略与当前核验策略不同，worker 会在请求 Provider 前拒绝该任务，需按新策略重新提交。旧 Dataset 的 ID 和离线重放语义不变。历史 `data_source.provider` / `KARKINOS_DATA_SOURCE` 仅保留兼容读取，不作为新数据飞轮的配置方式。
 
+### 行情采集和回看区间
+
+- `market_data.history_start_date` 控制全市场日线采集与缺口统计的起点。
+- `market_data.scan_history_start_date` 只为没有冻结初始化日期的旧策略指定回看起点。已发布策略优先使用自己的初始化日期。
+- 两者使用 `YYYY-MM-DD`。未设置的字段沿用原 `start_date`，缺少有效旧值时沿用 540 个自然日的回退窗口。要独立变更回测的 `start_date`，先显式固定上述两个日期。修改起点不删除旧数据，也不改写已绑定的实验。
+
+总览的每日运行诊断分别展示逐年日线批次、研究目录和本轮覆盖检查的起止日期。研究目录按结束年份展示标的最多的单个数据集，不能用该数量代替每天实际可用的股票数。跨来源补充仅用于新研究，不能替代指定行情商的原始日线，不能推断历史时点可见性。
+
 ### 采集预算和接口限速
 
 行情页的研究数据维护区和 `GET /api/market/daily-provider-budget` 同时显示两种用量。
