@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -134,7 +133,7 @@ def archived_stock_status(
                 ),
             )
         return result
-    except (ValueError, TypeError, KeyError, OSError, RuntimeError, sqlite3.Error):
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError):
         logging.getLogger(__name__).warning(
             "Cannot verify archived trading status", exc_info=True
         )

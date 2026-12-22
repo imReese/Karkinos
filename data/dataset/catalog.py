@@ -301,8 +301,6 @@ class DatasetCatalog:
 
         因此查询结果稳定，但不会隐式把第一条当作 Research 输入。
         """
-        self._require_catalog()
-
         clauses = [
             "kind = ?",
         ]
@@ -378,11 +376,12 @@ class DatasetCatalog:
             sql += " LIMIT ?"
             parameters.append(limit)
 
-        with closing(self._connect(read_only=True)) as connection:
-            rows = connection.execute(
-                sql,
-                tuple(parameters),
-            ).fetchall()
+        try:
+            self._require_catalog()
+            with closing(self._connect(read_only=True)) as connection:
+                rows = connection.execute(sql, tuple(parameters)).fetchall()
+        except sqlite3.Error as exc:
+            raise DatasetCatalogError("dataset_catalog_read_failed") from exc
 
         return tuple(_entry_from_row(row) for row in rows)
 

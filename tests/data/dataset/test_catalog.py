@@ -11,6 +11,7 @@ import pytest
 from core.types import InstrumentKey, InstrumentType
 from data.dataset.catalog import (
     DatasetCatalog,
+    DatasetCatalogError,
     DatasetCatalogIntegrityError,
     DatasetCatalogNotFoundError,
 )
@@ -782,6 +783,17 @@ def test_list_rejects_boolean_limit(
         match="dataset_catalog_limit_must_be_int",
     ):
         catalog.list_daily_bar_datasets(limit=True)
+
+
+def test_list_reports_an_unreadable_index_as_a_catalog_failure(tmp_path):
+    store = ContentAddressedObjectStore(tmp_path / "objects")
+    catalog = DatasetCatalog(tmp_path / "catalog-root")
+    ref, _ = _publish(store)
+    catalog.register(store, ref, registered_at=_registered_at(1))
+    with sqlite3.connect(catalog.path) as connection:
+        connection.execute("ALTER TABLE dataset_catalog RENAME TO unavailable")
+    with pytest.raises(DatasetCatalogError, match="dataset_catalog_read_failed"):
+        catalog.list_daily_bar_datasets()
 
 
 def test_catalog_rejects_unsupported_schema_version(
