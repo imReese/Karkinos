@@ -381,6 +381,9 @@ class AccountStateResponse(BaseModel):
     risks: list["RiskSummaryItem"]
     next_step: str
     overview: OverviewState | None = None
+    trading_plan: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda plan: plan is None
+    )
 
 
 class RiskSummaryItem(BaseModel):

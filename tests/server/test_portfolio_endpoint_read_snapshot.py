@@ -268,6 +268,84 @@ def test_portfolio_state_endpoint_supports_etag_and_304(
         assert mismatch_response.status_code == 200
 
 
+@pytest.mark.parametrize("outcome", ["review", "changed", "unavailable", "replay"])
+def test_overview_plan_is_bound_to_the_account_read(tmp_path, monkeypatch, outcome):
+    from server.services.decision import operations_projection, trading_plan_review
+
+    state = _build_etf_state(tmp_path)
+    now = datetime.fromisoformat("2026-09-04T16:00:00+08:00")
+    valuation = state.require_database().publish_current_valuation_snapshot_sync(
+        now=now
+    )
+    monkeypatch.setattr(portfolio_routes, "get_shanghai_now", lambda: now)
+    reads = []
+    context = {
+        "valuation_snapshot": {"snapshot_id": "different"}
+        if outcome == "changed"
+        else valuation
+    }
+
+    def portfolio(_state):
+        reads.append("account")
+        return context
+
+    async def decision(_state, *, portfolio_context):
+        assert portfolio_context is context
+        reads.append("decision")
+        return {"decision_date": "2026-09-04", "candidates": []}
+
+    def review(_state, decision, portfolio_context, *, defer_scan_replay):
+        assert defer_scan_replay and portfolio_context is context
+        assert decision["decision_date"] == "2026-09-04"
+        reads.append("review")
+        if outcome == "unavailable":
+            raise RuntimeError("review unavailable")
+        if outcome == "replay":
+            raise trading_plan_review.ScanReplayRequired
+        return {"plan_date": "2026-09-04", "manual_ready_count": 0}
+
+    monkeypatch.setattr(operations_projection, "_decision_portfolio_context", portfolio)
+    monkeypatch.setattr(operations_projection, "_today_decision_payload", decision)
+    monkeypatch.setattr(
+        operations_projection,
+        "_build_trading_plan_from_decision",
+        lambda *_: {"manual_ready_count": 1},
+    )
+    monkeypatch.setattr(
+        operations_projection,
+        "_build_today_operations_from_facts",
+        lambda *_: {
+            "daily_operations": {"default_execution_mode": "manual_confirmation"},
+            "daily_plan": {"manual_ready_count": 1},
+            "attention_items": [],
+        },
+    )
+    monkeypatch.setattr(trading_plan_review, "build_reviewed_trading_plan", review)
+    with TestClient(_test_app(state)) as client:
+        response = client.get("/api/portfolio/state?include_plan=true")
+        assert response.status_code == 200
+        doc = response.json()
+        assert doc["snapshot"]["valuation_snapshot_id"] == valuation["snapshot_id"]
+        assert (
+            doc["summary"]["daily_operations"]["default_execution_mode"]
+            == "manual_confirmation"
+        )
+        assert doc["overview"]["attention_status"] == "available"
+        assert reads == (
+            ["account", "decision"]
+            if outcome == "changed"
+            else ["account", "decision", "review"]
+        )
+        if outcome == "review":
+            assert doc["trading_plan"]["manual_ready_count"] == 0
+        else:
+            assert "trading_plan" not in doc
+        reads.clear()
+        plain = client.get("/api/portfolio/state")
+        assert "trading_plan" not in plain.json()
+        assert reads == ["account", "decision"]
+
+
 def test_portfolio_equity_curve_series_endpoint_supports_etag_and_304(
     tmp_path,
     monkeypatch,

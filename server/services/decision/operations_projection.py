@@ -59,16 +59,27 @@ from server.services.decision.plan import build_daily_trading_plan
 
 async def build_today_operations_payload(state: Any) -> dict[str, Any]:
     """Build the canonical persisted-fact Operations projection."""
+    operations, _, _ = await build_operations_with_decision_inputs(state)
+    return operations
+
+
+async def build_operations_with_decision_inputs(
+    state: Any,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Keep the underlying decision and its portfolio local to the same request."""
     if state.db is None:
         raise HTTPException(status_code=503, detail="Database is not initialized")
 
-    decision_payload, trading_plan = await current_decision_and_trading_plan(state)
-    return await asyncio.to_thread(
+    decision_payload, trading_plan, context = await _current_decision_with_context(
+        state
+    )
+    operations = await asyncio.to_thread(
         _build_today_operations_from_facts,
         state,
         decision_payload,
         trading_plan,
     )
+    return operations, decision_payload, context
 
 
 def _build_today_operations_from_facts(
@@ -163,6 +174,13 @@ def _build_today_operations_from_facts(
 async def current_decision_and_trading_plan(
     state: Any,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    decision, plan, _ = await _current_decision_with_context(state)
+    return decision, plan
+
+
+async def _current_decision_with_context(
+    state: Any,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     portfolio_context = await asyncio.to_thread(
         _decision_portfolio_context,
         state,
@@ -177,7 +195,7 @@ async def current_decision_and_trading_plan(
         decision_payload,
         portfolio_context,
     )
-    return decision_payload, trading_plan
+    return decision_payload, trading_plan, portfolio_context
 
 
 def _build_trading_plan_from_decision(
@@ -328,5 +346,6 @@ def _safe_pilot_source_list(reader: Any) -> list[dict[str, Any]]:
 __all__ = [
     "build_controlled_per_order_pilot_readiness",
     "build_today_operations_payload",
+    "build_operations_with_decision_inputs",
     "current_decision_and_trading_plan",
 ]

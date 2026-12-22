@@ -225,10 +225,11 @@ def create_router(
     async def get_account_state(
         request: Request = None,  # type: ignore[assignment]
         response: Response = None,  # type: ignore[assignment]
+        include_plan: bool = False,
     ) -> AccountStateResponse | Response:
         """获取规范化账户状态投影。"""
         state = dependencies.get_state()
-        account = await build_account_state_response(state)
+        account = await build_account_state_response(state, include_plan=include_plan)
         not_modified = portfolio_response_not_modified(
             account.model_dump(mode="json"), request, response
         )

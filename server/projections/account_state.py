@@ -10,6 +10,7 @@ from datetime import datetime
 from server.contracts.http.ledger_models import EquitySeriesPoint
 from server.contracts.http.portfolio_models import (
     AccountStateResponse,
+    DailyOperationsSummary,
     OverviewRefreshHealth,
     PortfolioSnapshot,
 )
@@ -34,6 +35,7 @@ from server.services.account.account_state import (
     read_overview_refresh_health,
 )
 from server.services.decision.operations_projection import (
+    build_operations_with_decision_inputs,
     build_today_operations_payload,
 )
 from server.services.decision.operations_today import build_overview_attention_items
@@ -49,6 +51,7 @@ async def build_overview_account_state_response(
     state,
     *,
     snapshot: PortfolioSnapshot | None = None,
+    include_plan: bool = False,
     now: datetime | None = None,
 ) -> AccountStateResponse:
     frozen_now = get_shanghai_now(now)
@@ -116,7 +119,22 @@ async def build_overview_account_state_response(
         account.summary = account.summary.model_copy(update=drawdown_update)
         operations = None
         try:
-            operations = await build_today_operations_payload(state)
+            if include_plan:
+                (
+                    operations,
+                    decision,
+                    context,
+                ) = await build_operations_with_decision_inputs(state)
+                account.trading_plan = await _overview_plan(
+                    state, snapshot, decision, context
+                )
+            else:
+                operations = await build_today_operations_payload(state)
+            daily = operations.get("daily_operations")
+            if daily and daily.get("default_execution_mode"):
+                account.summary.daily_operations = (
+                    DailyOperationsSummary.model_validate(daily)
+                )
         except Exception:
             logging.getLogger(__name__).warning(
                 "Overview attention projection unavailable", exc_info=True
@@ -154,6 +172,41 @@ async def build_overview_account_state_response(
         if not attention_available:
             account.overview.attention_status = "unavailable"
         return account
+
+
+async def _overview_plan(
+    state, snapshot: PortfolioSnapshot, decision: dict, context: dict
+) -> dict | None:
+    """Reuse only this valuation's inputs. The operations plan lacks review gates."""
+    from server.services.decision.decision_projection import (
+        suppress_unverified_daily_scan_candidates,
+    )
+    from server.services.decision.trading_plan_review import (
+        ScanReplayRequired,
+        build_reviewed_trading_plan,
+    )
+
+    valuation = context.get("valuation_snapshot") or {}
+    if (
+        not snapshot.valuation_snapshot_id
+        or valuation.get("snapshot_id") != snapshot.valuation_snapshot_id
+    ):
+        return None
+    try:
+        return await asyncio.to_thread(
+            build_reviewed_trading_plan,
+            state,
+            suppress_unverified_daily_scan_candidates(decision),
+            context,
+            defer_scan_replay=True,
+        )
+    except ScanReplayRequired:
+        return None
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Overview plan review unavailable", exc_info=True
+        )
+        return None
 
 
 def _date(value: str | None) -> str | None:

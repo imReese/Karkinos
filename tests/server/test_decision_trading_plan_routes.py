@@ -6,10 +6,11 @@ from datetime import datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import pytest
 from fastapi.routing import APIRoute
 
 from server.routes import decision as decision_routes
-from server.services.decision import decision_application
+from server.services.decision import decision_application, trading_plan_review
 from server.services.decision.daily_decision_evidence_identity import (
     daily_candidate_input_fingerprint,
     daily_candidate_record_fingerprint,
@@ -104,7 +105,18 @@ def test_blocked_scan_stays_blocked_without_replaying_market_inputs(monkeypatch)
             if status == "blocked"
             else [],
         }
-        blockers, fingerprint = decision_routes._current_account_action_evidence(
+        if status != "blocked":
+            calls_before = len(replays)
+            with pytest.raises(trading_plan_review.ScanReplayRequired):
+                trading_plan_review._current_account_action_evidence(
+                    state,
+                    decision_payload=decision,
+                    trading_plan=plan,
+                    promoted_scan=scan,
+                    defer_scan_replay=True,
+                )
+            assert len(replays) == calls_before
+        blockers, fingerprint = trading_plan_review._current_account_action_evidence(
             state,
             decision_payload=decision,
             trading_plan=plan,
@@ -169,8 +181,8 @@ def test_expired_intent_blocks_both_plan_and_account_before_market_replay(monkey
     clock = SimpleNamespace(
         now=lambda _: datetime.fromisoformat("2026-07-01T09:41:01+08:00")
     )
-    monkeypatch.setattr(decision_routes, "datetime", clock)
-    blockers, fingerprint = decision_routes._current_account_action_evidence(
+    monkeypatch.setattr(trading_plan_review, "datetime", clock)
+    blockers, fingerprint = trading_plan_review._current_account_action_evidence(
         state,
         decision_payload={},
         trading_plan=plan,
@@ -260,9 +272,7 @@ def test_screening_cannot_offer_confirmation_before_account_review(monkeypatch):
     monkeypatch.setattr(
         decision_routes, "_decision_portfolio_context", lambda _state: context
     )
-    monkeypatch.setattr(
-        decision_routes, "_build_daily_trading_plan_for_state", build_plan
-    )
+    monkeypatch.setattr(trading_plan_review, "build_reviewed_trading_plan", build_plan)
     combined = asyncio.run(_endpoint("/api/decision/today")(include_plan=True))
     assert calls == ["plan"]
     assert combined.pop("trading_plan") == {"manual_ready_count": 1}
@@ -307,7 +317,7 @@ def test_bound_zero_allocation_short_circuits_only_denials(monkeypatch):
     }
 
     def check():
-        return decision_routes._current_account_action_evidence(
+        return trading_plan_review._current_account_action_evidence(
             state, decision_payload=decision, trading_plan={}, promoted_scan=scan
         )[0]
 
@@ -557,7 +567,7 @@ def test_decision_trading_plan_route_returns_read_only_order_intent(monkeypatch)
         )
 
     monkeypatch.setattr(
-        decision_routes,
+        trading_plan_review,
         "_research_simulation_preview_for_state",
         expensive_research_read,
     )
@@ -567,7 +577,7 @@ def test_decision_trading_plan_route_returns_read_only_order_intent(monkeypatch)
 
     preview = {"status": "unavailable", "blockers": ["fixture_data_pending"]}
     monkeypatch.setattr(
-        decision_routes,
+        trading_plan_review,
         "_research_simulation_preview_for_state",
         lambda *_args, **_kwargs: preview,
     )
@@ -852,8 +862,8 @@ def test_today_suppresses_orphan_scan_tasks_but_retains_other_manual_actions(
         decision_routes, "_decision_portfolio_context", lambda _state: {}
     )
     monkeypatch.setattr(
-        decision_routes,
-        "_build_daily_trading_plan_for_state",
+        trading_plan_review,
+        "build_reviewed_trading_plan",
         lambda _state, decision, _context: {
             "candidate_action_ids": [
                 item["action_id"] for item in decision["candidates"]
@@ -949,7 +959,9 @@ def test_ticket_review_reads_only_the_verified_publication_before_account_replay
         raise AssertionError("publication must not trigger account or universe replay")
 
     monkeypatch.setattr(decision_routes, "_trading_plan_inputs", forbidden)
-    monkeypatch.setattr(decision_routes, "_current_account_action_evidence", forbidden)
+    monkeypatch.setattr(
+        trading_plan_review, "_current_account_action_evidence", forbidden
+    )
     generation = {
         "run_date": day,
         "status": "completed_with_candidates",

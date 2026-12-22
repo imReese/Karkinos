@@ -281,7 +281,7 @@ def test_malformed_latest_metrics_do_not_hide_explicit_valid_history(research_pa
 
 @pytest.mark.unit
 def test_existing_get_adds_only_a_nullable_history_sibling(monkeypatch):
-    from server.routes import decision
+    from server.services.decision import trading_plan_review
 
     recommendation = {"status": "blocked", "actions": [], "strategy_context": {}}
     pair = {"status": "recorded_pair", "anchor_result_id": 19}
@@ -290,9 +290,13 @@ def test_existing_get_adds_only_a_nullable_history_sibling(monkeypatch):
         "resolve_latest_verified_research_operation_preview",
         lambda *_args, **_kwargs: {},
     )
-    monkeypatch.setattr(decision, "_trading_plan_positions", lambda *_a, **_k: {})
     monkeypatch.setattr(
-        decision, "_current_account_action_evidence", lambda *_a, **_k: ([], "")
+        trading_plan_review, "trading_plan_positions", lambda *_a, **_k: {}
+    )
+    monkeypatch.setattr(
+        trading_plan_review,
+        "_current_account_action_evidence",
+        lambda *_a, **_k: ([], ""),
     )
     monkeypatch.setattr(
         "server.projections.account_action_recommendation.resolve_latest_verified_promoted_strategy_scan",
@@ -315,7 +319,7 @@ def test_existing_get_adds_only_a_nullable_history_sibling(monkeypatch):
             "server.projections.account_action_recommendation.resolve_historical_research_comparison",
             lambda *_a, **_k: value,
         )
-        result = decision._build_daily_trading_plan_for_state(
+        result = trading_plan_review.build_reviewed_trading_plan(
             SimpleNamespace(), {"decision_date": "2026-06-12", "candidates": []}, {}
         )
         assert result["manual_ready_count"] == 0

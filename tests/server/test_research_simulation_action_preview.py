@@ -408,7 +408,7 @@ def test_other_asset_holdings_keep_their_slots_and_are_not_rebalanced(preview_in
 @pytest.fixture
 def preview_route(preview_inputs, lineage, monkeypatch):
     """Bind real projection and gate owners to synthetic request inputs."""
-    from server.routes import decision
+    from server.services.decision import trading_plan_review
 
     payload = deepcopy(preview_inputs["decision_payload"])
     payload.update(decision_date="2026-08-29", generated_at="2026-08-29T01:30:00Z")
@@ -473,7 +473,7 @@ def preview_route(preview_inputs, lineage, monkeypatch):
         raising=False,
     )
     return SimpleNamespace(
-        read=lambda: decision._research_simulation_preview_for_state(
+        read=lambda: trading_plan_review._research_simulation_preview_for_state(
             state,
             decision_payload=payload,
             trading_plan=plan,

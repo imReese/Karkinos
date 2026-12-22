@@ -213,12 +213,14 @@ async def build_account_state_response(
     state,
     *,
     snapshot: PortfolioSnapshot | None = None,
+    include_plan: bool = False,
 ) -> AccountStateResponse:
     """Bind the route clock while delegating account-state composition."""
 
     return await _build_account_state_response(
         state,
         snapshot=snapshot,
+        include_plan=include_plan,
         now=get_shanghai_now(),
     )
 
