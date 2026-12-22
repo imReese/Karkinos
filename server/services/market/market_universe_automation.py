@@ -31,9 +31,12 @@ from server.services.market.history import history_session_symbols, market_histo
 from server.services.market.hours import get_shanghai_now
 from server.services.market.market_universe_coverage import (
     MARKET_UNIVERSE_COVERAGE_POLICY_ID,
+    StockSessionStatus,
+    archived_stock_status,
     automation_coverage_policy_dict,
     compute_market_coverage_evidence_fingerprint,
     measure_history_coverage,
+    missing_exchanges,
     scoped_symbols_by_date,
     session_gap,
 )
@@ -254,6 +257,10 @@ class MarketUniverseAutomationService:
                 scope_drift = True
                 scoped_receipts = []
 
+        # Replay the archive at most once per run. A new close collects first.
+        archive = (
+            self._archived_status(trading_dates, current) if latest_master else None
+        )
         verified_halts = (
             self._verified_session_halts(
                 trading_dates,
@@ -262,6 +269,7 @@ class MarketUniverseAutomationService:
                 master_members,
                 master_metadata,
                 as_of=current,
+                archive=archive,
             )
             if latest_master
             else {}
@@ -427,6 +435,7 @@ class MarketUniverseAutomationService:
                 member_metadata=snapshot.get("member_metadata") or [],
                 snapshot_id=snapshot.get("snapshot_id"),
                 as_of=coverage_as_of,
+                archive=archive,
                 verified_halts=verified_halts
                 if latest_master
                 and latest_master.get("snapshot_id") == snapshot.get("snapshot_id")
@@ -799,7 +808,7 @@ class MarketUniverseAutomationService:
         members: Sequence[str],
         snapshot: Mapping[str, Any] | None = None,
         trade_date: str | None = None,
-        verified_halts: Mapping[str, tuple[str, frozenset[str]]] | None = None,
+        verified_halts: Mapping[str, StockSessionStatus] | None = None,
     ) -> tuple[int, int, int, int]:
         updated = 0
         failed = 0
@@ -877,7 +886,8 @@ class MarketUniverseAutomationService:
                         except (ValueError, OSError):
                             scoped_symbols = set()
                     if verified_halts and market_date in verified_halts:
-                        halted_symbols.update(verified_halts[market_date][1])
+                        halted_symbols.update(verified_halts[market_date].halted)
+                        halted_symbols.update(verified_halts[market_date].conflicts)
                     covered = receipt_symbols | scoped_symbols | halted_symbols
                     missing_symbols = expected_symbols - covered
                     if not missing_symbols or "source_volumes" in receipt:
@@ -983,12 +993,27 @@ class MarketUniverseAutomationService:
         return updated, failed, remote_attempted, receipt_skipped
 
     def _recover_missing_symbols(
-        self, day: str, provider: str, missing: set[str]
+        self,
+        day: str,
+        provider: str,
+        missing: set[str],
+        *,
+        known: set[str] | None = None,
     ) -> int:
         """Freeze only new rows from the same provider, without changing the full receipt."""
         frame = self._daily_batch_source.fetch_market_daily_bars(day)
         recovered = frame.loc[frame["symbol"].astype(str).isin(missing)].copy()
         if recovered.empty:
+            # Never suppress another attempt on an empty or truncated response.
+            if known is not None and (
+                frame.empty
+                or not known.issubset(set(frame["symbol"].astype(str)))
+                or not (
+                    pd.to_datetime(frame["timestamp"]).dt.date
+                    == datetime.fromisoformat(day).date()
+                ).all()
+            ):
+                raise ValueError("market_daily_recheck_incomplete")
             return 0
         self._data_store.ingest_scoped_market_daily_batch(
             trade_date=day,
@@ -1042,18 +1067,48 @@ class MarketUniverseAutomationService:
         scopes = scoped_symbols_by_date(
             select_replayable_scoped_receipts(receipts, scoped)
         )
+        # A successful recheck without a new bar is scheduling information
+        # only. It never qualifies a halt or reduces the reported gap.
+        checked = previous.get("awaiting_status")
+        if not isinstance(checked, dict):
+            checked = {}
+        waiting = {}
+        fingerprints = {}
         gaps = {}
         for day in sessions:
             receipt = by_day.get(day)
             if day >= trade_date or not receipt or "source_volumes" in receipt:
                 continue
-            gap = session_gap(members, metadata, receipt, scopes.get(day, set()))
-            if day in halts:
-                gap.difference_update(halts[day][1])
-            if gap:
-                gaps[day] = gap
+            status = halts.get(day, StockSessionStatus())
+            additions = scopes.get(day, set())
+            gap = session_gap(members, metadata, receipt, additions)
+            gap.difference_update(status.halted, status.conflicts)
+            if not gap:
+                continue
+            known = set(receipt["symbols"]) | additions
+            if not (gap & status.active) and not missing_exchanges(gap, known):
+                signature = content_fingerprint(
+                    {
+                        "receipt": receipt.get("receipt_fingerprint"),
+                        "missing": sorted(gap),
+                        "scoped_symbols": sorted(additions),
+                        "dataset_id": status.dataset_id,
+                        "master_id": status.master_id,
+                    }
+                )
+                if checked.get(day) == signature:
+                    waiting[day] = signature
+                    continue
+                fingerprints[day] = signature
+            gaps[day] = gap
         if not gaps:
-            return {}
+            if not waiting:
+                return {}
+            return {
+                "last_day": previous["last_day"],
+                "attempted": 0,
+                "awaiting_status": waiting,
+            }
 
         # Each request covers one session. Start with the widest gaps and
         # rotate after a stall so persistent suspensions cannot block other dates.
@@ -1069,7 +1124,12 @@ class MarketUniverseAutomationService:
             attempted += 1
             last = day
             try:
-                recovered = self._recover_missing_symbols(day, provider, gaps[day])
+                recovered = self._recover_missing_symbols(
+                    day,
+                    provider,
+                    gaps[day],
+                    known=set(by_day[day]["symbols"]) | scopes.get(day, set()),
+                )
             except Exception:
                 logger.warning(
                     "Historical daily recovery stopped for %s", day, exc_info=True
@@ -1079,6 +1139,8 @@ class MarketUniverseAutomationService:
             if recovered:
                 updated += 1
                 rows += recovered
+            elif day in fingerprints:
+                waiting[day] = fingerprints[day]
         prior = previous.get("stalls")
         stalls = (
             0
@@ -1087,6 +1149,7 @@ class MarketUniverseAutomationService:
         )
         return {
             "last_day": last,
+            "awaiting_status": waiting,
             "attempted": attempted,
             "updated": updated,
             "failed": failed,
@@ -1095,22 +1158,38 @@ class MarketUniverseAutomationService:
             "retry_at": (current + timedelta(hours=2**stalls)).isoformat(),
         }
 
-    def _verified_session_halts(
-        self, trading_dates, receipts, scoped_receipts, members, metadata, *, as_of
-    ):
-        """Only dated, replayed master captures can explain a missing bar."""
-        from data.store import (
-            require_stock_master_capture_evidence,
-            stock_master_nontrading_instruments,
+    def _archived_status(self, trading_dates, as_of):
+        root = getattr(self._data_store, "_root", None)
+        return (
+            archived_stock_status(root / "research", trading_dates, as_of=as_of)
+            if root
+            else {}
         )
 
-        result: dict[str, tuple[str, frozenset[str]]] = {}
-        if not hasattr(self._data_store, "_root"):
+    def _verified_session_halts(
+        self,
+        trading_dates,
+        receipts,
+        scoped_receipts,
+        members,
+        metadata,
+        *,
+        as_of,
+        archive=None,
+    ):
+        """Reconcile dated status against the exact traded set, before exclusions."""
+        from data.store import require_stock_master_capture_evidence
+
+        result: dict[str, StockSessionStatus] = {}
+        if not hasattr(self._data_store, "_root") or not trading_dates:
             return result
+        if archive is None:
+            archive = self._archived_status(trading_dates, as_of)
         scopes = scoped_symbols_by_date(
             select_replayable_scoped_receipts(receipts, scoped_receipts)
         )
         sessions = set(trading_dates)
+        latest = max(sessions)
         objects = ContentAddressedObjectStore(
             self._data_store._root / "research" / "objects"
         )
@@ -1118,27 +1197,47 @@ class MarketUniverseAutomationService:
             day = str(receipt["trade_date"])
             if day not in sessions:
                 continue
-            gap = session_gap(members, metadata, receipt, scopes.get(day, set()))
-            if not gap:
-                continue
+            expected = history_session_symbols(members, metadata, day)
+            observed = set(receipt["symbols"]) | scopes.get(day, set())
+            gap = expected - observed
+            past = (
+                archive.get(day, StockSessionStatus())
+                if day < latest
+                else StockSessionStatus()
+            )
+            master_id = None
+            activity = {}
             try:
                 master = self._data_store.get_market_universe_snapshot(
                     trade_date=day, as_of=as_of
                 )
-                if not master or not master.get("source_capture_ids"):
-                    continue
-                halted = frozenset(
-                    key.symbol
-                    for key in stock_master_nontrading_instruments(
-                        master, session_date=day
+                if master and master.get("source_capture_ids"):
+                    require_stock_master_capture_evidence(
+                        objects, master, dated_activity=activity
                     )
-                    if key.symbol in gap
-                )
-                if halted:
-                    require_stock_master_capture_evidence(objects, master)
-                    result[day] = (str(master["snapshot_id"]), halted)
+                    master_id = str(master["snapshot_id"])
             except (ValueError, OSError, RuntimeError):
                 logger.warning("Unverified suspension evidence for %s", day)
+                continue
+
+            states = activity.get(datetime.fromisoformat(day).date(), {})
+            halted = {
+                key.symbol for key, value in states.items() if value == "0"
+            } & expected
+            active = {
+                key.symbol for key, value in states.items() if value == "1"
+            } | past.active
+            supplemental = (past.archive_halts & expected) - halted
+            conflicts = (halted | supplemental) & (observed | active | past.partial)
+            if halted or supplemental or (gap and (master_id or past.dataset_id)):
+                result[day] = StockSessionStatus(
+                    master_id=master_id,
+                    master_halts=frozenset(halted - conflicts),
+                    dataset_id=past.dataset_id,
+                    archive_halts=frozenset(supplemental - conflicts),
+                    active=frozenset((gap & active) - conflicts),
+                    conflicts=frozenset(conflicts),
+                )
         return result
 
     def _history_coverage(
@@ -1151,6 +1250,7 @@ class MarketUniverseAutomationService:
         members,
         member_metadata=(),
         snapshot_id=None,
+        archive=None,
         verified_halts=None,
         as_of: datetime | None = None,
     ):
@@ -1190,6 +1290,7 @@ class MarketUniverseAutomationService:
                 members,
                 member_metadata,
                 as_of=as_of or datetime.now(timezone.utc),
+                archive=archive,
             )
         return measure_history_coverage(
             policy=self._policy,

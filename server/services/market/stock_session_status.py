@@ -101,16 +101,18 @@ def _observed_symbols(store, day, provider):
 def _unresolved(metadata, observed, day, refs):
     members = [item["symbol"] for item in metadata]
     missing = history_session_symbols(members, metadata, day) - observed
-    unresolved = set()
     for item in metadata:
+        if item.get("trade_status") != "0":
+            continue
         symbol = item["symbol"]
-        if item.get("trade_status") == "0" and symbol in observed:
+        if symbol in observed:
             raise ValueError("stock_master_traded_bar_conflicts_with_halt")
-        if symbol in missing and observed_stock_session_exclusion(
-            item, symbol, session=day, status_capture_ids=refs
-        ) in (None, "trading_state_unverified"):
-            unresolved.add(symbol)
-    return unresolved
+        if (
+            item.get("status_session_date") == day
+            and item.get("status_capture_id") in refs
+        ):
+            missing.discard(symbol)
+    return missing
 
 
 def _warn_if_due(db, day, now, details):
@@ -192,7 +194,23 @@ def refresh_session_status(
                 remaining = _unresolved(metadata, observed, day, refs)
                 details["exchange_resolved_count"] = len(gaps - remaining)
                 gaps = remaining
-        details.update(unresolved_count=len(gaps), unresolved_symbols=sorted(gaps)[:8])
+        # Acquisition covers listed stocks, including ST. Only the warning and
+        # the existing screening projection depend on eligibility for new buys.
+        screening = sorted(
+            item["symbol"]
+            for item in metadata
+            if item["symbol"] in gaps
+            and observed_stock_session_exclusion(
+                item, item["symbol"], session=day, status_capture_ids=refs
+            )
+            in (None, "trading_state_unverified")
+        )
+        details.update(
+            unresolved_count=len(screening),
+            unresolved_symbols=screening[:8],
+            market_unresolved_count=len(gaps),
+            market_unresolved_symbols=sorted(gaps)[:8],
+        )
     if changed:
         snapshot = store.save_market_universe_snapshot(
             trade_date=day,

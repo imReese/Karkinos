@@ -86,9 +86,17 @@ for tracked Python changes. The liveness endpoint alone cannot verify this.
 
 Once the latest collection is settled, full-market sync can repair up to
 three older partial dates per pass. It keeps the full receipts and writes
-only missing rows from the same provider as scoped receipts. Empty or failed
-attempts back off independently of the next close, up to 16 hours. Recovery
-does not override verified halts, provider limits or dataset admission checks.
+only missing rows from the same provider as scoped receipts. Before retrying,
+it replays dated stock status. For older sessions it can also use the registered,
+verified union covering the most sessions in the window. Every applied archive
+halt binds the Dataset ID, date and stocks. A conflict with trading evidence
+blocks coverage. These observations cannot change a published decision.
+
+A complete response that reproduces the known stocks but adds no rows puts an
+unchanged, unverified gap on hold. New receipt, scope or status evidence allows
+a new check. Known trading gaps, whole missing exchanges and failed requests
+remain eligible for retry with backoff up to 16 hours. The latest close has
+separate priority and provider limits still apply.
 
 The development addresses are
 

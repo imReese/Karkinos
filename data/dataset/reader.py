@@ -1541,20 +1541,13 @@ def _membership_master_evidence(store, source, *, include_activity: bool = False
             stock_master_nontrading_instruments,
         )
 
-        require_stock_master_capture_evidence(store, source)
+        require_stock_master_capture_evidence(
+            store, source, dated_activity=activity if include_activity else None
+        )
         day = date.fromisoformat(source["trade_date"])
         dated_nontrading[day] = stock_master_nontrading_instruments(
             source, session_date=day
         )
-        if include_activity:
-            from data.providers.eastmoney import read_official_stock_master_captures
-
-            read_official_stock_master_captures(
-                store,
-                source["source_capture_ids"],
-                trade_date=source["trade_date"],
-                dated_activity=activity,
-            )
     members = {
         InstrumentKey(str(row["symbol"]), InstrumentType.STOCK)
         for row in source["members"]

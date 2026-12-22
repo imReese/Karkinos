@@ -3,13 +3,23 @@
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
+from core.types import InstrumentType
+from data.dataset.catalog import DatasetCatalog
+from data.dataset.manifest import read_daily_bar_dataset_manifest
+from data.dataset.reader import read_dataset_membership_evidence
 from data.research_market_data import select_replayable_scoped_receipts
+from data.storage.objects import ContentAddressedObjectStore
+from domain.instrument import a_share_identity
 from server.contracts.content_identity import content_fingerprint
 from server.services.market.history import history_session_symbols
 from server.services.market.market_universe_truth import MarketUniversePolicy
@@ -19,12 +29,141 @@ MARKET_UNIVERSE_COVERAGE_POLICY_ID = (
 )
 
 
+@dataclass(frozen=True)
+class StockSessionStatus:
+    """Dated evidence for one session. A traded bar always vetoes a halt."""
+
+    master_id: str | None = None
+    master_halts: frozenset[str] = frozenset()
+    dataset_id: str | None = None
+    archive_halts: frozenset[str] = frozenset()
+    active: frozenset[str] = frozenset()
+    partial: frozenset[str] = frozenset()
+    conflicts: frozenset[str] = frozenset()
+
+    @property
+    def halted(self) -> frozenset[str]:
+        return self.master_halts | self.archive_halts
+
+
+def archived_stock_status(
+    root: Path, sessions: Sequence[str], *, as_of: datetime
+) -> dict[str, StockSessionStatus]:
+    """Replay one registered union's raw observations for older sessions only.
+
+    The catalog selects a candidate by date coverage, never by the number of
+    exclusions. No archive price, historical membership or live authority transfers.
+    """
+    from server.services.research.dataset_policy import (
+        EXPLICIT_VERIFIED_SOURCE_UNION_POLICY_ID,
+        require_supported_snapshot,
+    )
+
+    catalog = DatasetCatalog(root)
+    if not catalog.path.is_file() or len(sessions) < 2:
+        return {}
+    latest = max(sessions)
+    historical = {date.fromisoformat(d) for d in sessions if d < latest}
+    if not historical:
+        return {}
+    first, last = min(historical), max(historical)
+    try:
+        candidates = catalog.list_daily_bar_datasets(
+            cutoff_lte=as_of,
+            resolver_policy_id=EXPLICIT_VERIFIED_SOURCE_UNION_POLICY_ID,
+        )
+        chosen = max(
+            (
+                entry
+                for entry in candidates
+                if entry.registered_at <= as_of
+                and entry.start_date <= last
+                and entry.end_date >= first
+            ),
+            key=lambda entry: (
+                sum(entry.start_date <= d <= entry.end_date for d in historical),
+                entry.instrument_count,
+                entry.cutoff,
+                entry.ref.dataset_id,
+            ),
+            default=None,
+        )
+        if chosen is None:
+            return {}
+        objects = ContentAddressedObjectStore(root / "objects")
+        snapshot = read_daily_bar_dataset_manifest(objects, chosen.ref)
+        require_supported_snapshot(snapshot)
+        if (
+            snapshot.resolver_policy_id != chosen.resolver_policy_id
+            or snapshot.cutoff != chosen.cutoff
+            or snapshot.cutoff > as_of
+            or snapshot.start_date != chosen.start_date
+            or snapshot.end_date != chosen.end_date
+            or snapshot.instrument_count != chosen.instrument_count
+            or snapshot.partition_count != chosen.partition_count
+        ):
+            raise ValueError("market_history_archive_identity_mismatch")
+        evidence = {}
+        halted = read_dataset_membership_evidence(
+            objects, snapshot, cross_section_evidence=evidence
+        )
+        declared = {
+            k for k in snapshot.instruments if k.instrument_type is InstrumentType.STOCK
+        }
+        result = {}
+        for membership in snapshot.session_memberships:
+            d = membership.partition_date
+            if d not in historical or membership.available_at > as_of:
+                continue
+            excluded = declared.intersection(halted.get(d, ()))
+            if not excluded.isdisjoint(
+                membership.instruments
+            ) or not excluded.isdisjoint(membership.maintenance_instruments):
+                raise ValueError("market_history_archive_trading_conflict")
+            status = evidence[d][1]
+            result[d.isoformat()] = StockSessionStatus(
+                dataset_id=chosen.ref.dataset_id,
+                archive_halts=frozenset(k.symbol for k in excluded),
+                active=frozenset(
+                    k.symbol for k, v in status.items() if k in declared and v == "1"
+                ),
+                partial=frozenset(
+                    k.symbol
+                    for k, v in status.items()
+                    if k in declared and v == "not_full_day"
+                ),
+            )
+        return result
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError, sqlite3.Error):
+        logging.getLogger(__name__).warning(
+            "Cannot verify archived trading status", exc_info=True
+        )
+        return {}
+
+
 def automation_coverage_policy_dict(policy: MarketUniversePolicy) -> dict[str, Any]:
-    """Serialize MarketUniversePolicy binding explicit panel_size for automation."""
+    """Bind the source eligibility and coverage rules used by this measurement."""
+    from server.services.research.dataset_policy import (
+        EXPLICIT_VERIFIED_SOURCE_UNION_POLICY_ID,
+    )
+
     return {
         **policy.to_dict(),
         "panel_size": policy.panel_size,
+        "historical_status_source": EXPLICIT_VERIFIED_SOURCE_UNION_POLICY_ID,
+        "require_exchange_coverage": True,
     }
+
+
+def missing_exchanges(missing, observed):
+    """Return venues with expected stocks but no primary or supplemental bar."""
+
+    def venues(symbols):
+        return {
+            identity["exchange"] for s in symbols if (identity := a_share_identity(s))
+        }
+
+    return sorted(venues(missing) - venues(observed))
 
 
 def session_gap(members, metadata, receipt, scoped_symbols):
@@ -48,7 +187,7 @@ def check_receipts_session_coverage(
     members: Sequence[str] | None = None,
     member_metadata: Sequence[Mapping[str, Any]] | None = None,
     scoped_receipts: Sequence[Mapping[str, Any]] | None = None,
-    verified_halts: Mapping[str, tuple[str, frozenset[str]]] | None = None,
+    verified_halts: Mapping[str, StockSessionStatus] | None = None,
 ) -> bool:
     """Verify that receipts exist for every required trading date and cover all listed symbols."""
     if not trading_dates or not receipts:
@@ -69,10 +208,15 @@ def check_receipts_session_coverage(
             missing = session_gap(
                 member_symbols, metadata, receipt, scoped_by_date.get(session, set())
             )
-            if missing and (
-                not verified_halts
-                or session not in verified_halts
-                or not missing.issubset(verified_halts[session][1])
+            status = (verified_halts or {}).get(session, StockSessionStatus())
+            if (
+                status.conflicts
+                or missing != status.halted
+                or (status.master_halts and not status.master_id)
+                or (
+                    status.archive_halts
+                    and (not status.dataset_id or session == max(trading_dates))
+                )
             ):
                 return False
     return True
@@ -86,7 +230,7 @@ def compute_market_coverage_evidence_fingerprint(
     members: Sequence[str] | None = None,
     member_metadata: Sequence[Mapping[str, Any]] | None = None,
     scoped_receipts: Sequence[Mapping[str, Any]] | None = None,
-    verified_halts: Mapping[str, tuple[str, frozenset[str]]] | None = None,
+    verified_halts: Mapping[str, StockSessionStatus] | None = None,
 ) -> str | None:
     """Deterministic content fingerprint binding master snapshot and daily bar receipts.
 
@@ -137,9 +281,15 @@ def compute_market_coverage_evidence_fingerprint(
     }
     if verified_halts:
         payload["dated_status_sources"] = {
-            day: {"snapshot_id": identity, "symbols": sorted(symbols)}
-            for day, (identity, symbols) in sorted(verified_halts.items())
+            day: {
+                "snapshot_id": status.master_id,
+                "symbols": sorted(status.master_halts),
+            }
+            for day, status in sorted(verified_halts.items())
+            if status.master_halts
         }
+        if archived := _archive_bindings(verified_halts):
+            payload["archived_halts"] = archived
     if scoped_cores:
         payload["scoped_receipts"] = sorted(
             scoped_cores,
@@ -382,6 +532,14 @@ def is_qualified_market_universe_coverage_run(
     return True
 
 
+def _archive_bindings(statuses):
+    return {
+        day: {"dataset_id": status.dataset_id, "symbols": sorted(status.archive_halts)}
+        for day, status in sorted(statuses.items())
+        if status.archive_halts
+    }
+
+
 def measure_history_coverage(
     *,
     policy: MarketUniversePolicy,
@@ -418,7 +576,10 @@ def measure_history_coverage(
     partial_dates = []
     missing_symbol_sessions = 0
     missing_by_exchange: dict[str, int] = {}
-    from domain.instrument import a_share_identity
+    conflicts = {}
+    missing_bars = 0
+    latest_gaps = 0
+    absent_venues = []
 
     for receipt in receipts:
         session = str(receipt["trade_date"])
@@ -427,14 +588,33 @@ def measure_history_coverage(
         missing = session_gap(
             members, member_metadata, receipt, scoped_by_date.get(session, set())
         )
-        if session in verified_halts:
-            missing.difference_update(verified_halts[session][1])
+        status = verified_halts.get(session, StockSessionStatus())
+        missing.difference_update(status.halted)
+        missing_bars += len(missing & status.active)
+        if status.conflicts:
+            conflicts[session] = {
+                "master_id": status.master_id,
+                "dataset_id": status.dataset_id,
+                "symbols": sorted(status.conflicts),
+            }
+            missing.update(status.conflicts)
+        if session == trade_date:
+            latest_gaps = len(missing)
+            expected = history_session_symbols(members, member_metadata, session)
+            present = set(receipt.get("symbols") or []) | scoped_by_date.get(
+                session, set()
+            )
+            absent_venues = missing_exchanges(missing, expected & present)
         if missing:
             partial_dates.append(session)
             missing_symbol_sessions += len(missing)
             for symbol in missing:
                 exchange = (a_share_identity(symbol) or {}).get("exchange", "unknown")
                 missing_by_exchange[exchange] = missing_by_exchange.get(exchange, 0) + 1
+    if conflicts:
+        blockers.append("full_market_trading_status_conflict")
+    if absent_venues:
+        blockers.append("full_market_exchange_missing")
     if partial_dates:
         blockers.append("full_market_daily_symbol_coverage_unverified")
     end_receipt: Mapping[str, Any] = next(
@@ -460,6 +640,7 @@ def measure_history_coverage(
         blockers.append("full_market_latest_cross_section_incomplete")
     if ready < minimum_ready_count:
         blockers.append("full_market_persisted_bar_coverage_incomplete")
+    conflict_count = sum(len(s.conflicts) for s in verified_halts.values())
     full_coverage = not missing_receipt_dates and not partial_dates and not blockers
     return {
         "full_market_daily_receipt_count": len(receipts),
@@ -470,8 +651,22 @@ def measure_history_coverage(
         "full_market_uncovered_symbol_session_count": missing_symbol_sessions,
         "uncovered_symbol_sessions_by_exchange": missing_by_exchange,
         "verified_halt_session_count": sum(
-            len(item[1]) for item in verified_halts.values()
+            len(s.halted) for s in verified_halts.values()
         ),
+        "archived_halts": _archive_bindings(verified_halts),
+        "archived_halt_count": sum(
+            len(s.archive_halts) for s in verified_halts.values()
+        ),
+        "trading_status_conflict_count": conflict_count,
+        "unverified_session_count": missing_symbol_sessions
+        - missing_bars
+        - conflict_count,
+        "trading_status_conflicts": conflicts,
+        "missing_bar_count": missing_bars,
+        "latest_session_uncovered": latest_gaps
+        if trade_date in receipt_dates
+        else None,
+        "missing_exchanges": absent_venues,
         "history_repair_entrypoint": "market_sync.full-market"
         if partial_dates
         else None,

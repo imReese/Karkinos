@@ -46,12 +46,14 @@ def _sse_page(tmp_path, *, closed=True, symbol="600000"):
 
 
 @pytest.fixture
-def market(tmp_path, monkeypatch):
+def market(tmp_path, monkeypatch, request):
     objects, _ = _composed(tmp_path)
     store = DataStore(tmp_path)
     db = AppDatabase(tmp_path / "app.db")
     db.init_sync()
-    roster = master._capture(objects, roster_only=True)
+    roster = master._capture(
+        objects, roster_only=True, names=getattr(request, "param", None)
+    )
     source = AKShareSource()
     calls = []
 
@@ -203,6 +205,36 @@ def test_denied_status_preserves_membership_and_recovers_from_exchange_after_res
         for i in stock_master_nontrading_instruments(recovered, session_date=DAY)
     ] == ["600000"]
     assert not market.db.get_action_tasks_sync()
+
+
+@pytest.mark.parametrize("market", [{"600000": "*ST样例"}], indirect=True)
+def test_excluded_stock_still_needs_dated_market_evidence(
+    market, monkeypatch, tmp_path
+):
+    first = market.service().run_due(now=master.NOW)
+    payload = json.loads(first["payload_json"])
+    status = payload["session_status"]
+    assert "exchange" in market.calls
+    assert status["unresolved_count"] == 0 and not status["unresolved_symbols"]
+    assert status["market_unresolved_symbols"] == ["600000"]
+    from server.services.decision.daily_diagnostics import _coverage
+
+    session = _coverage(market.db, DAY)["session_status"]
+    assert session["verification"] == "degraded"
+    assert session["market_unresolved_count"] == 1 and session["unresolved_count"] == 0
+    assert payload["full_market_uncovered_symbol_session_count"] == 1
+
+    monkeypatch.setattr("requests.get", lambda **kwargs: _sse_page(tmp_path))
+    later = market.service().run_due(now=master.NOW + timedelta(hours=2))
+    payload = json.loads(later["payload_json"])
+    assert payload["session_status"]["market_unresolved_count"] == 0
+    assert payload["full_market_uncovered_symbol_session_count"] == 0
+    assert payload["verified_halt_session_count"] == 1
+    current = market.store.get_market_universe_snapshot(trade_date=DAY)
+    require_stock_master_capture_evidence(market.objects, current)
+    assert [
+        k.symbol for k in stock_master_nontrading_instruments(current, session_date=DAY)
+    ] == ["600000"]
 
 
 def test_conflicting_active_status_cannot_be_replaced_with_exchange_halt(

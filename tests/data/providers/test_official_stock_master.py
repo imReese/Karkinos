@@ -32,7 +32,7 @@ from tests.server.test_deployment_scope_datasets import _composed
 from tests.server.test_verified_interval_dataset import DAYS, NOW
 
 
-def _capture(objects, *, status_rows=None, roster_only=False):
+def _capture(objects, *, status_rows=None, roster_only=False, names=None):
     calls = []
     buffer = BytesIO()
     pd.DataFrame(
@@ -55,7 +55,9 @@ def _capture(objects, *, status_rows=None, roster_only=False):
             rows = [
                 {
                     "A_STOCK_CODE": symbol,
-                    "SEC_NAME_CN": "拟合并公司" if symbol == "601059" else "普通股票",
+                    "SEC_NAME_CN": (names or {}).get(
+                        symbol, "拟合并公司" if symbol == "601059" else "普通股票"
+                    ),
                     "LIST_DATE": "20000101",
                     "DELIST_DATE": "20260921" if symbol == "601059" else None,
                 }

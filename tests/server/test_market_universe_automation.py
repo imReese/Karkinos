@@ -17,6 +17,7 @@ from server.services.market.market_universe_automation import (
     validate_market_universe_automation_payload,
     verified_trading_dates,
 )
+from server.services.market.market_universe_coverage import StockSessionStatus
 from server.services.market.market_universe_truth import (
     normalize_a_share_members,
 )
@@ -4654,7 +4655,9 @@ def test_partial_receipt_with_verified_halts_skips_provider_and_has_no_blockers(
         svc._verified_session_halts(*args, as_of=completed - timedelta(seconds=1)) == {}
     )
     halts = svc._verified_session_halts(*args, as_of=completed)
-    assert halts == {trade_date: (snap["snapshot_id"], frozenset({"600000"}))}
+    assert halts == {
+        trade_date: StockSessionStatus(snap["snapshot_id"], frozenset({"600000"}))
+    }
     from server.services.market.market_universe_coverage import (
         compute_market_coverage_evidence_fingerprint,
     )
@@ -4672,7 +4675,9 @@ def test_partial_receipt_with_verified_halts_skips_provider_and_has_no_blockers(
     )
     assert bound and bound != compute_market_coverage_evidence_fingerprint(
         **evidence,
-        verified_halts={trade_date: ("different-master", frozenset({"600000"}))},
+        verified_halts={
+            trade_date: StockSessionStatus("different-master", frozenset({"600000"}))
+        },
     )
 
 
@@ -5376,7 +5381,7 @@ def test_history_prioritizes_largest_gaps_after_listing_and_halt_exclusions(
             scoped=store.list_market_daily_scoped_receipts(
                 provider_name="unit_fixture"
             ),
-            halts={dates[1]: ("master", frozenset(["600001"]))},
+            halts={dates[1]: StockSessionStatus("master", frozenset(["600001"]))},
             sessions=dates,
         )
 
@@ -5424,7 +5429,7 @@ def test_no_progress_history_retry_survives_restart_and_skips_unreplayable_days(
     )
     now = datetime(2026, 8, 21, 20, tzinfo=ZoneInfo("Asia/Shanghai"))
 
-    def recover(at):
+    def recover(at, *, status=None, more=False):
         svc = MarketUniverseAutomationService(
             db=db,
             config=SimpleNamespace(),
@@ -5441,11 +5446,11 @@ def test_no_progress_history_retry_survives_restart_and_skips_unreplayable_days(
             current=at,
             trade_date=dates[-1],
             provider="unit_fixture",
-            members=["600000", "600001"],
+            members=["600000", "600001"] + (["600002"] if more else []),
             metadata=[],
             receipts=full,
             scoped=[],
-            halts={},
+            halts=status or {},
             sessions=dates,
         )
         records.append(
@@ -5461,4 +5466,14 @@ def test_no_progress_history_retry_survives_restart_and_skips_unreplayable_days(
     assert recover(now + timedelta(hours=1))["cooling_down"]
     assert source.daily_calls == dates[1:4]
     assert recover(now + timedelta(hours=2))["stalls"] == 2
-    assert source.daily_calls[3:] == [dates[4], dates[1], dates[2]]
+    assert source.daily_calls[3:] == [dates[4]]
+    waiting = recover(now + timedelta(hours=6))
+    assert waiting["attempted"] == 0 and set(waiting["awaiting_status"]) == set(
+        dates[1:5]
+    )
+    assert recover(now + timedelta(days=1))["attempted"] == 0
+    assert source.daily_calls == dates[1:5]
+    active = StockSessionStatus(active=frozenset({"600001"}))
+    assert recover(now + timedelta(days=1), status={dates[2]: active})["attempted"] == 1
+    assert source.daily_calls[-1] == dates[2]
+    assert recover(now + timedelta(days=2), more=True)["attempted"] == 3
