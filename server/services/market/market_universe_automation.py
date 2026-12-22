@@ -248,94 +248,9 @@ class MarketUniverseAutomationService:
         has_complete_current_receipts = bool(
             trading_dates and receipt_dates.issuperset(trading_dates)
         )
-        scoped_receipts = []
-        scope_drift = False
-        if hasattr(self._data_store, "list_market_daily_scoped_receipts"):
-            try:
-                scoped_receipts = self._data_store.list_market_daily_scoped_receipts(
-                    start_date=start_date.isoformat(),
-                    end_date=trade_date,
-                    provider_name=daily_provider_name,
-                    verify=True,
-                )
-            except (ValueError, OSError):
-                scope_drift = True
-                scoped_receipts = []
-
-        # Replay the archive at most once per run. A new close collects first.
-        archive = (
-            self._archived_status(trading_dates, current) if latest_master else None
+        scoped_receipts, scope_drift = self._read_scoped_receipts(
+            start_date, trade_date, daily_provider_name
         )
-        verified_halts = (
-            self._verified_session_halts(
-                trading_dates,
-                current_receipts,
-                scoped_receipts,
-                master_members,
-                master_metadata,
-                as_of=current,
-                archive=archive,
-            )
-            if latest_master
-            else {}
-        )
-        evidence_fingerprint = (
-            compute_market_coverage_evidence_fingerprint(
-                snapshot_id=str(latest_master.get("snapshot_id") or ""),
-                trading_dates=trading_dates,
-                receipts=current_receipts,
-                members=master_members,
-                member_metadata=master_metadata,
-                scoped_receipts=scoped_receipts,
-                verified_halts=verified_halts,
-            )
-            if (latest_master and has_complete_current_receipts)
-            else None
-        )
-
-        run_id = market_sync_run_id(
-            trade_date=trade_date,
-            task_key=task_key,
-            validation_policy_id=validation_policy_id,
-            policy_fingerprint=policy_fingerprint,
-            evidence_fingerprint=evidence_fingerprint,
-        )
-        legacy_candidate_ids = market_universe_legacy_candidate_ids(
-            master_provider_name=master_provider_name,
-            daily_provider_name=daily_provider_name,
-            trade_date=trade_date,
-            task_key=task_key,
-        )
-
-        reusable_run = resolve_reusable_completed_run(
-            self._db,
-            self._policy,
-            run_id=run_id,
-            prior_run=prior_run,
-            task_key=task_key,
-            trade_date=trade_date,
-            master_provider_name=master_provider_name,
-            daily_provider_name=daily_provider_name,
-            legacy_candidate_ids=legacy_candidate_ids,
-            latest_master=latest_master,
-            master_members=master_members,
-            evidence_fingerprint=evidence_fingerprint,
-            validation_policy_id=validation_policy_id,
-            policy_fingerprint=policy_fingerprint,
-        )
-        if reusable_run is not None:
-            return reusable_run
-
-        # 3. Throttle / backoff check if prior run failed with identical inputs
-        if prior_run and is_failed_run_throttled(
-            prior_run=prior_run,
-            validation_policy_id=validation_policy_id,
-            policy_fingerprint=policy_fingerprint,
-            evidence_fingerprint=evidence_fingerprint,
-            latest_master=latest_master,
-            current=current,
-        ):
-            return prior_run
 
         stock_master_metadata_fetched = False
         stock_master_useful_name_count = 0
@@ -343,7 +258,83 @@ class MarketUniverseAutomationService:
         provider_contacted = False
         snapshot: dict[str, Any] | None = None
         session_status: dict[str, Any] = {}
+        evidence_fingerprint = None
         try:
+            # Replay the archive at most once per run. A new close collects first.
+            archive = (
+                self._archived_status(trading_dates, current) if latest_master else None
+            )
+            verified_halts = (
+                self._verified_session_halts(
+                    trading_dates,
+                    current_receipts,
+                    scoped_receipts,
+                    master_members,
+                    master_metadata,
+                    as_of=current,
+                    archive=archive,
+                )
+                if latest_master
+                else {}
+            )
+            evidence_fingerprint = (
+                compute_market_coverage_evidence_fingerprint(
+                    snapshot_id=str(latest_master.get("snapshot_id") or ""),
+                    trading_dates=trading_dates,
+                    receipts=current_receipts,
+                    members=master_members,
+                    member_metadata=master_metadata,
+                    scoped_receipts=scoped_receipts,
+                    verified_halts=verified_halts,
+                )
+                if latest_master and has_complete_current_receipts and not scope_drift
+                else None
+            )
+
+            run_id = market_sync_run_id(
+                trade_date=trade_date,
+                task_key=task_key,
+                validation_policy_id=validation_policy_id,
+                policy_fingerprint=policy_fingerprint,
+                evidence_fingerprint=evidence_fingerprint,
+            )
+            legacy_candidate_ids = market_universe_legacy_candidate_ids(
+                master_provider_name=master_provider_name,
+                daily_provider_name=daily_provider_name,
+                trade_date=trade_date,
+                task_key=task_key,
+            )
+
+            reusable_run = resolve_reusable_completed_run(
+                self._db,
+                self._policy,
+                run_id=run_id,
+                prior_run=prior_run,
+                task_key=task_key,
+                trade_date=trade_date,
+                master_provider_name=master_provider_name,
+                daily_provider_name=daily_provider_name,
+                legacy_candidate_ids=legacy_candidate_ids,
+                latest_master=latest_master,
+                master_members=master_members,
+                evidence_fingerprint=evidence_fingerprint,
+                validation_policy_id=validation_policy_id,
+                policy_fingerprint=policy_fingerprint,
+            )
+            if reusable_run is not None:
+                return reusable_run
+
+            # 3. Throttle / backoff check if prior run failed with identical inputs
+            if prior_run and is_failed_run_throttled(
+                prior_run=prior_run,
+                validation_policy_id=validation_policy_id,
+                policy_fingerprint=policy_fingerprint,
+                evidence_fingerprint=evidence_fingerprint,
+                latest_master=latest_master,
+                current=current,
+            ):
+                return prior_run
+
             (
                 snapshot,
                 provider_contacted,
@@ -1088,7 +1079,9 @@ class MarketUniverseAutomationService:
             status = halts.get(day, StockSessionStatus())
             additions = scopes.get(day, set())
             gap = session_gap(members, metadata, receipt, additions)
-            gap.difference_update(status.nontrading, status.conflicts)
+            gap.difference_update(
+                status.nontrading, status.conflicts, status.unavailable
+            )
             if not gap:
                 continue
             known = set(receipt["symbols"]) | additions
@@ -1128,9 +1121,14 @@ class MarketUniverseAutomationService:
                 through=trade_date,
                 cursor=(last_status_attempt or {}).get("status_cursor"),
             )
-            for day in detail.pop("checked_dates", ()):
-                # Replay the new facts before the next attempt to fetch these prices.
-                gaps.pop(day, None)
+            for day, symbols in detail.pop("checked_scope", {}).items():
+                # Only defer keys just checked. A partial price request cannot
+                # establish a no-progress fingerprint for the original scope.
+                if day in gaps:
+                    gaps[day].difference_update(symbols)
+                    fingerprints.pop(day, None)
+                    if not gaps[day]:
+                        del gaps[day]
         if previous.get("retry_at"):
             try:
                 retry_at = datetime.fromisoformat(previous["retry_at"])
@@ -1280,8 +1278,10 @@ class MarketUniverseAutomationService:
                 key.symbol for key, value in states.items() if value == "1"
             } | past.active
             supplemental = (past.archive_halts & expected) - halted
+            no_trades = (past.archive_no_transactions & expected) - halted
             official, partial, checked, runs = set(), set(), set(), set()
             open_notices = []
+            unavailable = set()
             for symbol, observations in history.get(day, {}).items():
                 if symbol not in expected:
                     continue
@@ -1295,31 +1295,37 @@ class MarketUniverseAutomationService:
                         active.add(symbol)
                     elif flag == "not_full_day":
                         partial.add(symbol)
+                    elif flag == "unavailable":
+                        unavailable.add(symbol)
                     elif isinstance(flag, date):
                         open_notices.append((through, symbol, flag))
-            conflicts = (halted | supplemental | official) & (
+            conflicts = (halted | supplemental | no_trades | official) & (
                 observed | active | past.partial | partial
             )
+            blocked = conflicts | unavailable
             for end, symbol, start in open_notices:
                 if symbol in gap and symbol not in (
-                    active | partial | past.partial | conflicts
+                    active | partial | past.partial | blocked
                 ):
                     candidates.setdefault((end, symbol, start), set()).add(day)
-            extra = official - halted - supplemental - conflicts
+            extra = official - halted - supplemental - no_trades - blocked
             inactive = {s for s in extra if s.startswith("920")}
             if (
                 halted
                 or supplemental
+                or no_trades
                 or runs
                 or (gap and (master_id or past.dataset_id))
             ):
                 result[day] = StockSessionStatus(
                     master_id=master_id,
-                    master_halts=frozenset(halted - conflicts),
+                    master_halts=frozenset(halted - blocked),
                     dataset_id=past.dataset_id,
-                    archive_halts=frozenset(supplemental - conflicts),
-                    active=frozenset((gap & active) - conflicts),
+                    archive_halts=frozenset(supplemental - blocked),
+                    archive_no_transactions=frozenset(no_trades - blocked),
+                    active=frozenset((gap & active) - blocked),
                     conflicts=frozenset(conflicts),
+                    unavailable=frozenset(unavailable),
                     exchange_halts=frozenset(extra - inactive),
                     no_transactions=frozenset(inactive),
                     exchange_runs=tuple(sorted(runs)),
@@ -1327,6 +1333,20 @@ class MarketUniverseAutomationService:
                 )
         reconcile_continuations(result, sessions, anchors, candidates)
         return result
+
+    def _read_scoped_receipts(self, start_date, trade_date, provider):
+        read = getattr(self._data_store, "list_market_daily_scoped_receipts", None)
+        if not callable(read):
+            return [], False
+        try:
+            return read(
+                start_date=start_date.isoformat(),
+                end_date=trade_date,
+                provider_name=provider,
+                verify=True,
+            ), False
+        except (ValueError, OSError):
+            return [], True
 
     def _history_coverage(
         self,
@@ -1347,22 +1367,9 @@ class MarketUniverseAutomationService:
             end_date=trade_date,
             provider_name=daily_provider_name,
         )
-        scoped_drift = False
-        scoped_receipts: list[dict[str, Any]] = []
-        if hasattr(self._data_store, "list_market_daily_scoped_receipts"):
-            try:
-                scoped_receipts = [
-                    dict(sc)
-                    for sc in self._data_store.list_market_daily_scoped_receipts(
-                        start_date=start_date.isoformat(),
-                        end_date=trade_date,
-                        provider_name=daily_provider_name,
-                        verify=True,
-                    )
-                ]
-            except (ValueError, OSError):
-                scoped_drift = True
-
+        scoped_receipts, scoped_drift = self._read_scoped_receipts(
+            start_date, trade_date, daily_provider_name
+        )
         scoped_receipts = select_replayable_scoped_receipts(receipts, scoped_receipts)
         frames = self._data_store.load_market_bar_windows(
             symbols=members,

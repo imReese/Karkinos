@@ -73,33 +73,48 @@ def historical_observations(db, objects, sessions, *, as_of):
         return result
     latest = max(sessions)
     for row in lookup(run_type=_RUN_TYPE):
+        if row["status"] != "completed":
+            continue
+        # Only a verified scope can localize a broken capture to its keys.
+        # A malformed index entry must not silently disappear from the replay.
         try:
+            published = datetime.fromisoformat(row["finished_at"])
+            if published.utcoffset() is None:
+                raise ValueError("historical_status_publication_time_invalid")
+            if published > as_of:
+                continue
             payload = json.loads(row["payload_json"])
             scope = payload["sessions"]
-            days = sessions.intersection(scope) - {latest}
-            if not days or row["status"] != "completed" or payload["through"] > latest:
-                continue
-            if row["run_id"] != _identity(payload) or max(scope) >= payload["through"]:
+            through = payload["through"]
+            if (
+                row["run_id"] != _identity(payload)
+                or not isinstance(scope, dict)
+                or max(scope) >= through
+                or date.fromisoformat(through).isoformat() != through
+            ):
                 raise ValueError("historical_status_binding_invalid")
-            published = datetime.fromisoformat(row["finished_at"])
-            if published.utcoffset() is None or published > as_of:
-                continue
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ValueError("historical_status_index_unverifiable") from exc
+        days = sessions.intersection(scope) - {latest}
+        if not days or through > latest:
+            continue
+        try:
             pages, states = read_historical_status(
-                objects, scope, payload["capture_ids"], through=payload["through"]
+                objects, scope, payload["capture_ids"], through=through
             )
-            if any(page.completed_at > as_of for page in pages):
-                continue
-            for day in days:
-                for symbol in scope[day]:
-                    result[day][symbol].append(
-                        (row["run_id"], payload["through"], states.get((day, symbol)))
-                    )
+            if any(page.completed_at > published for page in pages):
+                raise ValueError("historical_status_publication_before_capture")
         except (ValueError, TypeError, KeyError, OSError, RuntimeError):
             logger.warning(
                 "Unusable historical exchange observation %s",
-                row.get("run_id"),
+                row["run_id"],
                 exc_info=True,
             )
+            states = None
+        for day in days:
+            for symbol in scope[day]:
+                flag = "unavailable" if states is None else states.get((day, symbol))
+                result[day][symbol].append((row["run_id"], through, flag))
     return result
 
 
@@ -123,7 +138,7 @@ def collect_historical_status(db, objects, capture, gaps, *, through, cursor=Non
         return {
             "status_attempted": True,
             "status_run_id": run_id,
-            "checked_dates": list(scope),
+            "checked_scope": scope,
         }
     except (ValueError, RuntimeError, OSError, TypeError, KeyError):
         logger.warning("Historical exchange check unavailable", exc_info=True)

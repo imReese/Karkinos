@@ -36,9 +36,11 @@ class StockSessionStatus:
     master_halts: frozenset[str] = frozenset()
     dataset_id: str | None = None
     archive_halts: frozenset[str] = frozenset()
+    archive_no_transactions: frozenset[str] = frozenset()
     active: frozenset[str] = frozenset()
     partial: frozenset[str] = frozenset()
     conflicts: frozenset[str] = frozenset()
+    unavailable: frozenset[str] = frozenset()
     exchange_halts: frozenset[str] = frozenset()
     no_transactions: frozenset[str] = frozenset()
     exchange_runs: tuple[str, ...] = ()
@@ -51,7 +53,7 @@ class StockSessionStatus:
 
     @property
     def nontrading(self) -> frozenset[str]:
-        return self.halted | self.no_transactions
+        return self.halted | self.no_transactions | self.archive_no_transactions
 
 
 def archived_stock_status(
@@ -112,8 +114,12 @@ def archived_stock_status(
         ):
             raise ValueError("market_history_archive_identity_mismatch")
         evidence = {}
+        no_activity = {}
         halted = read_dataset_membership_evidence(
-            objects, snapshot, cross_section_evidence=evidence
+            objects,
+            snapshot,
+            cross_section_evidence=evidence,
+            no_transaction_evidence=no_activity,
         )
         declared = {
             k for k in snapshot.instruments if k.instrument_type is InstrumentType.STOCK
@@ -129,9 +135,11 @@ def archived_stock_status(
             ) or not excluded.isdisjoint(membership.maintenance_instruments):
                 raise ValueError("market_history_archive_trading_conflict")
             status = evidence[d][1]
+            inactive = excluded.intersection(no_activity.get(d, ()))
             result[d.isoformat()] = StockSessionStatus(
                 dataset_id=chosen.ref.dataset_id,
-                archive_halts=frozenset(k.symbol for k in excluded),
+                archive_halts=frozenset(k.symbol for k in excluded - inactive),
+                archive_no_transactions=frozenset(k.symbol for k in inactive),
                 active=frozenset(
                     k.symbol for k, v in status.items() if k in declared and v == "1"
                 ),
@@ -220,6 +228,7 @@ def check_receipts_session_coverage(
             status = (verified_halts or {}).get(session, StockSessionStatus())
             if (
                 status.conflicts
+                or status.unavailable
                 or missing != status.nontrading
                 or (
                     (status.exchange_halts or status.no_transactions)
@@ -227,7 +236,7 @@ def check_receipts_session_coverage(
                 )
                 or (status.master_halts and not status.master_id)
                 or (
-                    status.archive_halts
+                    (status.archive_halts or status.archive_no_transactions)
                     and (not status.dataset_id or session == max(trading_dates))
                 )
             ):
@@ -562,9 +571,17 @@ def _exchange_bindings(statuses):
 
 def _archive_bindings(statuses):
     return {
-        day: {"dataset_id": status.dataset_id, "symbols": sorted(status.archive_halts)}
+        day: {
+            "dataset_id": status.dataset_id,
+            "symbols": sorted(status.archive_halts),
+            **(
+                {"no_transactions": sorted(status.archive_no_transactions)}
+                if status.archive_no_transactions
+                else {}
+            ),
+        }
         for day, status in sorted(statuses.items())
-        if status.archive_halts
+        if status.archive_halts or status.archive_no_transactions
     }
 
 
@@ -605,6 +622,7 @@ def measure_history_coverage(
     missing_symbol_sessions = 0
     missing_by_exchange: dict[str, int] = {}
     conflicts = {}
+    unavailable = {}
     missing_bars = 0
     latest_gaps = 0
     absent_venues = []
@@ -619,6 +637,9 @@ def measure_history_coverage(
         status = verified_halts.get(session, StockSessionStatus())
         missing.difference_update(status.nontrading)
         missing_bars += len(missing & status.active)
+        if status.unavailable:
+            unavailable[session] = sorted(status.unavailable)
+            missing.update(status.unavailable)
         if status.conflicts:
             conflicts[session] = {
                 "master_id": status.master_id,
@@ -639,6 +660,8 @@ def measure_history_coverage(
             for symbol in missing:
                 exchange = (a_share_identity(symbol) or {}).get("exchange", "unknown")
                 missing_by_exchange[exchange] = missing_by_exchange.get(exchange, 0) + 1
+    if unavailable:
+        blockers.append("historical_status_evidence_unavailable")
     if conflicts:
         blockers.append("full_market_trading_status_conflict")
     if absent_venues:
@@ -686,7 +709,8 @@ def measure_history_coverage(
             len(s.exchange_halts) for s in verified_halts.values()
         ),
         "no_transaction_count": sum(
-            len(s.no_transactions) for s in verified_halts.values()
+            len(s.no_transactions | s.archive_no_transactions)
+            for s in verified_halts.values()
         ),
         "archived_halts": _archive_bindings(verified_halts),
         "archived_halt_count": sum(
@@ -697,6 +721,7 @@ def measure_history_coverage(
         - missing_bars
         - conflict_count,
         "trading_status_conflicts": conflicts,
+        "unavailable_status_evidence": unavailable,
         "missing_bar_count": missing_bars,
         "latest_session_uncovered": latest_gaps
         if trade_date in receipt_dates

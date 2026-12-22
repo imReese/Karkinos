@@ -883,6 +883,7 @@ def read_dataset_membership_evidence(
     snapshot: DailyBarDatasetSnapshot | None,
     *,
     session_date: date | None = None,
+    no_transaction_evidence: dict[date, frozenset[InstrumentKey]] | None = None,
     cross_section_evidence: dict[
         date,
         tuple[
@@ -901,6 +902,7 @@ def read_dataset_membership_evidence(
         snapshot,
         session_date=session_date,
         cross_section_evidence=cross_section_evidence,
+        no_transaction_evidence=no_transaction_evidence,
     )
 
 
@@ -1221,6 +1223,7 @@ def _validate_membership_evidence(
     snapshot: DailyBarDatasetSnapshot,
     *,
     session_date: date | None = None,
+    no_transaction_evidence: dict[date, frozenset[InstrumentKey]] | None = None,
     cross_section_evidence: dict[
         date, tuple[tuple[dict[str, Any], ...], dict[InstrumentKey, str]]
     ]
@@ -1262,6 +1265,7 @@ def _validate_membership_evidence(
     )
     if (
         cross_section_evidence is None
+        and no_transaction_evidence is None
         and verified is not None
         and cache_key is not None
         and cache_key in verified
@@ -1294,6 +1298,8 @@ def _validate_membership_evidence(
             continue
         members: set[InstrumentKey] = set()
         session_nontrading: set[InstrumentKey] = set()
+        no_transactions: set[InstrumentKey] = set()
+        explicit_halts: set[InstrumentKey] = set()
         historical_status: dict[InstrumentKey, str] = {}
         special_treatment: dict[InstrumentKey, str] = {}
         historical_requests = []
@@ -1437,6 +1443,11 @@ def _validate_membership_evidence(
                             if historical_status[key] == "1":
                                 continue
                         historical_status[key] = status
+                        if no_transaction_evidence is not None and status == "0":
+                            if capture.provider == "bse_official_kline_probe":
+                                no_transactions.add(key)
+                            else:
+                                explicit_halts.add(key)
                     availability.append(capture.completed_at)
                     continue
                 source_members, available, dated_nontrading, master, activity = source
@@ -1449,9 +1460,9 @@ def _validate_membership_evidence(
                         if prior_status == "1":
                             continue
                     historical_status[key] = status
-                session_nontrading.update(
-                    dated_nontrading.get(membership.partition_date, ())
-                )
+                master_halts = dated_nontrading.get(membership.partition_date, ())
+                session_nontrading.update(master_halts)
+                explicit_halts.update(master_halts)
                 availability.append(available)
                 members.update(source_members)
             if historical_requests:
@@ -1477,6 +1488,11 @@ def _validate_membership_evidence(
                 or not set(membership.instruments) <= members
             ):
                 raise ValueError("membership_source_mismatch")
+            if no_transaction_evidence is not None and no_transactions:
+                # A zero-activity K-line alone says nothing about an official halt.
+                no_transaction_evidence[membership.partition_date] = frozenset(
+                    no_transactions - explicit_halts
+                )
             if session_nontrading:
                 nontrading[membership.partition_date] = tuple(
                     sorted(

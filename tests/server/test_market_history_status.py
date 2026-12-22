@@ -28,9 +28,9 @@ from tests.data.dataset.test_historical_session_status import CAPTURED_AT, DAYS,
 from tests.server.test_verified_interval_dataset import _verified_day
 
 
-def _archived(tmp_path):
+def _archived(tmp_path, inputs=_inputs):
     root = tmp_path / "research"
-    objects, base, _, capture = _inputs(root)
+    objects, base, _, capture = inputs(root)
     parts = []
     for original in base.partitions:
         ref = _verified_day(
@@ -217,3 +217,57 @@ def test_absent_venue_and_incomplete_responses_never_park_price_recovery(tmp_pat
     pending = check("600002")
     assert list(pending["awaiting_status"]) == [day]
     assert calls == [day, day, day]
+
+
+def test_archive_preserves_beijing_no_transaction_without_claiming_a_halt(tmp_path):
+    from tests.data.dataset import test_bse_official_activity as bse
+
+    svc = _service(tmp_path)
+    ref, _, _ = _archived(tmp_path, bse._inputs)
+    end = (bse.DAYS[-1] + timedelta(days=1)).isoformat()
+    day = str(bse.DAYS[-1])
+    members = [k.symbol for k in bse.KEYS]
+    days = [day, end]
+    prices = [
+        dict(trade_date=day, symbols=members[1:], row_count=1),
+        dict(trade_date=end, symbols=members, row_count=2),
+    ]
+    states = svc._verified_session_halts(
+        days, prices, [], members, [], as_of=bse.CAPTURED_AT + timedelta(hours=1)
+    )
+    assert states[day].archive_no_transactions == {members[0]}
+    assert not states[day].halted
+    stats = measure_history_coverage(
+        policy=MarketUniversePolicy(),
+        frames={},
+        trading_dates=days,
+        trade_date=end,
+        members=members,
+        member_metadata=[],
+        receipts=prices,
+        scoped_receipts=[],
+        verified_halts=states,
+        snapshot_id="master",
+        scoped_drift=False,
+    )
+    assert stats["verified_halt_session_count"] == stats["archived_halt_count"] == 0
+    assert (
+        stats["no_transaction_count"] == 1
+        and stats["full_market_uncovered_symbol_session_count"] == 0
+    )
+    assert stats["archived_halts"][day] == {
+        "dataset_id": ref.dataset_id,
+        "symbols": [],
+        "no_transactions": [members[0]],
+    }
+    assert compute_market_coverage_evidence_fingerprint(
+        snapshot_id="master",
+        trading_dates=days,
+        receipts=prices,
+        members=members,
+        verified_halts=states,
+    )
+    prices[0]["symbols"] = members
+    assert svc._verified_session_halts(
+        days, prices, [], members, [], as_of=bse.CAPTURED_AT + timedelta(hours=1)
+    )[day].conflicts == {members[0]}

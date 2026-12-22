@@ -135,7 +135,8 @@ def test_beijing_no_transaction_requires_raw_replay_and_cannot_hide_activity(tmp
         is None
     )
     objects._path_for(cap.raw_object_ref.object_id).unlink()
-    assert not replay()
+    broken = replay()[DAY]
+    assert broken.unavailable == {symbol} and not broken.nontrading
 
 
 def test_status_recovery_precedes_price_retry_even_during_backoff(
@@ -260,3 +261,85 @@ def test_bad_exchange_page_does_not_starve_another_venue(tmp_path):
         None, None, unavailable, gaps, through=END, cursor=failed["status_cursor"]
     )
     assert attempts == [{DAY: ["600000", "600001"]}, {DAY: ["300001"]}]
+
+
+@pytest.mark.parametrize("lost_trade", [True, False])
+def test_lost_counterevidence_never_turns_a_conflict_into_coverage(
+    tmp_path, lost_trade
+):
+    svc = _service(tmp_path)
+    objects = ContentAddressedObjectStore(tmp_path / "research" / "objects")
+    symbol = bse.KEYS[0].symbol
+    days = [DAY, END]
+    full = [
+        dict(trade_date=DAY, symbols=["920123"], row_count=1),
+        dict(trade_date=END, symbols=["920123", symbol], row_count=2),
+    ]
+    captures = {}
+    for traded in (False, True):
+        cap = bse._capture(objects, rows=[bse._row(bse.DAYS[1], traded=traded)])
+        captures[traded] = cap
+        record_historical_status(
+            svc._db, objects, {DAY: [symbol]}, [cap.capture_id], through=END
+        )
+
+    def replay():
+        states = svc._verified_session_halts(
+            days, full, [], [symbol, "920123"], [], as_of=NOW
+        )
+        assert (
+            compute_market_coverage_evidence_fingerprint(
+                snapshot_id="master",
+                trading_dates=days,
+                receipts=full,
+                members=[symbol, "920123"],
+                verified_halts=states,
+            )
+            is None
+        )
+        return states[DAY]
+
+    assert replay().conflicts == {symbol}
+    raw = objects._path_for(captures[lost_trade].raw_object_ref.object_id)
+    backup = raw.with_suffix(".missing")
+    raw.rename(backup)
+    broken = replay()
+    assert broken.unavailable == {symbol} and not broken.nontrading
+    full[0].update(symbols=[symbol, "920123"], row_count=2)
+    assert replay().unavailable == {symbol}
+    backup.rename(raw)
+    assert replay().conflicts == {symbol}
+
+
+def test_one_roster_check_does_not_delay_another_stocks_price(tmp_path, monkeypatch):
+    from server.services.market.market_universe_coverage import StockSessionStatus
+
+    svc = _service(tmp_path)
+    objects, cap = sh._capture(tmp_path / "research")
+    monkeypatch.setattr(
+        exchange_status, "_download", lambda *a: read_provider_raw_payload(objects, cap)
+    )
+    svc._security_master_source = SimpleNamespace(
+        capture_historical_status=capture_historical_status
+    )
+    calls = []
+
+    def recover(day, provider, missing, *, known):
+        calls.append((day, missing))
+        return len(missing)
+
+    svc._recover_missing_symbols = recover
+    result = svc._recover_history(
+        current=NOW,
+        trade_date=END,
+        provider="test",
+        members=["600000", "600001", "600002"],
+        metadata=[],
+        receipts=[dict(trade_date=DAY, provider_name="test", symbols=["600002"])],
+        scoped=[],
+        halts={DAY: StockSessionStatus(active=frozenset({"600001"}))},
+        sessions=[DAY, END],
+    )
+    assert result["status_run_id"]
+    assert calls == [(DAY, {"600001"})]
+    assert result["recovered_rows"] == 1
