@@ -1,5 +1,9 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
-import { installOverviewFixture, overviewFixture } from './overview-fixture';
+import {
+  installOverviewFixture,
+  overviewFixture,
+  overviewTradingPlanFixture,
+} from './overview-fixture';
 import {
   candidateSourceReport,
   researchStatus,
@@ -1507,6 +1511,49 @@ test('portfolio initial load preserves the holdings hierarchy without fabricated
   expect(analysisRequestCount.liveHoldings).toBe(1);
 });
 
+test('desktop overview shares its account read with the toolbar and consumes the reviewed plan', async ({
+  page,
+}) => {
+  await installOverviewFixture(page);
+  const state = overviewFixture();
+  const session = {
+    ...state.overview.market_session,
+    status: 'open',
+    market_date: overviewTradingPlanFixture.plan_date,
+  };
+  const requests: string[] = [];
+  page.on('request', (request) =>
+    requests.push(new URL(request.url()).pathname),
+  );
+  await page.route(/\/api\/portfolio\/state\?include_plan=true$/, (route) =>
+    route.fulfill({
+      json: {
+        ...state,
+        overview: { ...state.overview, market_session: session },
+        summary: {
+          ...state.summary,
+          daily_operations: { default_execution_mode: 'manual_confirmation' },
+        },
+        trading_plan: overviewTradingPlanFixture,
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/overview');
+  await expect(page.getByTestId('overview-total-value')).toContainText(
+    '100,500.00',
+  );
+  await expect(
+    page.getByTestId('overview-recommendation-evidence'),
+  ).toBeVisible();
+  await expect(page.getByTestId('status-pill-valuation')).toBeVisible();
+  expect(
+    requests.filter((path) => path === '/api/portfolio/state'),
+  ).toHaveLength(1);
+  expect(requests).not.toContain('/api/portfolio/overview');
+  expect(requests).not.toContain('/api/decision/trading-plan');
+});
+
 test('overview loads one account projection before history without fabricated financial values', async ({
   page,
 }) => {
@@ -1516,10 +1563,13 @@ test('overview loads one account projection before history without fabricated fi
     releaseAccount = resolve;
   });
   await installOverviewFixture(page);
-  await page.route('**/api/portfolio/state', async (route) => {
-    await held;
-    await route.fulfill({ json: overviewFixture() });
-  });
+  await page.route(
+    /\/api\/portfolio\/state(?:\?include_plan=true)?$/,
+    async (route) => {
+      await held;
+      await route.fulfill({ json: overviewFixture() });
+    },
+  );
   page.on('request', (request) => {
     requestedPaths.push(new URL(request.url()).pathname);
   });
@@ -1566,20 +1616,23 @@ for (const width of [1440, 390]) {
     const state = overviewFixture();
     const { promise, resolve } = Promise.withResolvers<void>();
     await installOverviewFixture(page);
-    await page.route('**/api/portfolio/state', async (route) => {
-      await promise;
-      const session = {
-        ...state.overview.market_session,
-        market_date: day,
-        status: 'open',
-      };
-      await route.fulfill({
-        json: {
-          ...state,
-          overview: { ...state.overview, market_session: session },
-        },
-      });
-    });
+    await page.route(
+      /\/api\/portfolio\/state(?:\?include_plan=true)?$/,
+      async (route) => {
+        await promise;
+        const session = {
+          ...state.overview.market_session,
+          market_date: day,
+          status: 'open',
+        };
+        await route.fulfill({
+          json: {
+            ...state,
+            overview: { ...state.overview, market_session: session },
+          },
+        });
+      },
+    );
     const publication = { read_only: true, authorizes_execution: false };
     await page.route('**/api/decision/ticket-review', (route) =>
       route.fulfill({
@@ -1695,8 +1748,9 @@ test('risk initial load preserves priorities, metrics, and controlled-action hie
     duplicateRiskSummaryRequestCount += 1;
     await route.abort();
   });
-  await page.route('**/api/portfolio/state', (route) =>
-    holdPrimaryResponse(route, stateResponseHeld),
+  await page.route(
+    /\/api\/portfolio\/state(?:\?include_plan=true)?$/,
+    (route) => holdPrimaryResponse(route, stateResponseHeld),
   );
   await page.route('**/api/portfolio/risk-workspace', (route) =>
     holdPrimaryResponse(route, workspaceResponseHeld),

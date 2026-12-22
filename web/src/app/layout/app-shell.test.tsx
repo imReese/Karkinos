@@ -100,6 +100,9 @@ function installShellStatusFetchMock({
           : input instanceof Request
             ? input.url
             : input.toString();
+      if (url.includes('/api/portfolio/state')) {
+        return jsonResponse({ summary: overview });
+      }
       if (url.includes('/api/portfolio/overview')) {
         return jsonResponse(overview);
       }

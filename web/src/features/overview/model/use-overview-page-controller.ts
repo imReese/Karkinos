@@ -22,7 +22,7 @@ export function useOverviewPageController() {
   const [equityCurveRange, setEquityCurveRange] =
     useState<EquityCurveRange>('all');
   const [researchPreviewOpen, setResearchPreviewOpen] = useState(false);
-  const account = useAccountStateQuery();
+  const account = useAccountStateQuery({ includePlan: true });
   const accountReady = Boolean(account.data);
   const marketSession = account.data?.overview.market_session;
   const marketClosed =

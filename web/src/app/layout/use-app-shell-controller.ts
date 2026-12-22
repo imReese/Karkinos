@@ -4,6 +4,7 @@ import { useRouterState } from '@tanstack/react-router';
 
 import { usePreferences } from '../../shared/preferences/context';
 import { useCopy } from '../copy';
+import { OVERVIEW_ROUTE } from './app-shell-navigation-config';
 import { useToolbarStatusController } from './use-toolbar-status-controller';
 
 const DESKTOP_NAVIGATION = '(min-width: 1280px)';
@@ -33,6 +34,7 @@ export function useAppShellController() {
     locale,
     showFinancialStatus,
     desktop ? desktopNavExpanded : mobileNavOpen,
+    pathname === OVERVIEW_ROUTE,
   );
 
   useLayoutEffect(() => {

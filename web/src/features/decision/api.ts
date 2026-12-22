@@ -32,6 +32,7 @@ export {
   useBatchPreTradeRiskMutation,
   useCaptureDecisionQualityMutation,
   useCreateManualOrderFromActionMutation,
+  dailyTradingPlanKey,
   useDailyTradingPlanQuery,
   useDecisionOutcomeReviewPreviewMutation,
   useDecisionQualityQuery,

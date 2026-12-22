@@ -215,8 +215,9 @@ export const overviewTradingPlanFixture = {
 };
 
 export async function installOverviewFixture(page: Page) {
-  await page.route('**/api/portfolio/state', (route) =>
-    route.fulfill({ json: overviewFixture() }),
+  await page.route(
+    /\/api\/portfolio\/state(?:\?include_plan=true)?$/,
+    (route) => route.fulfill({ json: overviewFixture() }),
   );
   await page.route('**/api/portfolio/overview', (route) =>
     route.fulfill({ json: overviewFixture().summary }),

@@ -351,6 +351,78 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test('uses a matching reviewed plan once and revalidates it independently', async () => {
+  const review = tradingPlanFixture();
+  const state = Object.assign(accountFixture(), { trading_plan: review });
+  const fetch = installFetch(state);
+  const { client } = renderPage('zh');
+  const card = await screen.findByTestId('overview-strategy-recommendation');
+  await waitFor(() => expect(card).toHaveTextContent('无操作'));
+  const reads = () => fetch.mock.calls.map(([url]) => String(url));
+  expect(reads()).not.toContain('/api/decision/trading-plan');
+  expect(client.getQueryData(['account-state'])).not.toHaveProperty(
+    'trading_plan',
+  );
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['decision', 'trading-plan'] });
+    await client.invalidateQueries({ queryKey: ['account-state'] });
+  });
+  expect(
+    reads().filter((url) => url === '/api/decision/trading-plan'),
+  ).toHaveLength(1);
+  expect(reads().filter((url) => url.includes('/api/portfolio/state'))).toEqual(
+    ['/api/portfolio/state?include_plan=true', '/api/portfolio/state'],
+  );
+});
+
+test.each(['date', 'valuation', 'ledger', 'quotes'])(
+  'rejects a mismatched bundled review by %s',
+  async (field) => {
+    const review = manualReviewPlanFixture();
+    const evidence = review.account_action_recommendation!.account_evidence;
+    if (field === 'date') review.plan_date = '2026-09-13';
+    if (field === 'ledger') evidence.ledger_cutoff_id = 43;
+    if (field === 'quotes') evidence.quote_set_fingerprint = 'revised-quotes';
+    if (field === 'valuation') evidence.valuation_snapshot_id = 'other';
+    const fetch = installFetch(
+      Object.assign(accountFixture(), { trading_plan: review }),
+    );
+    renderPage('zh');
+    const card = await screen.findByTestId('overview-strategy-recommendation');
+    await waitFor(() => expect(card).toHaveTextContent('无操作'));
+    expect(fetch.mock.calls.map(([url]) => String(url))).toContain(
+      '/api/decision/trading-plan',
+    );
+    expect(card.querySelector('a[href="/trading"]')).toBeNull();
+  },
+);
+
+test('an in-flight account read cannot replace a newer review', async () => {
+  const fetch = installFetch();
+  const original = fetch.getMockImplementation()!;
+  let resolve!: (value: Response) => void;
+  const promise = new Promise<Response>((finish) => {
+    resolve = finish;
+  });
+  fetch.mockImplementation((input) =>
+    String(input).includes('/api/portfolio/state') ? promise : original(input),
+  );
+  const { client } = renderPage('zh');
+  await screen.findByTestId('overview-loading-workspace');
+  await act(async () => {
+    client.setQueryData(['decision', 'trading-plan'], tradingPlanFixture());
+    resolve(
+      Response.json({
+        ...accountFixture(),
+        trading_plan: manualReviewPlanFixture(),
+      }),
+    );
+  });
+  const card = await screen.findByTestId('overview-strategy-recommendation');
+  await waitFor(() => expect(card).toHaveTextContent('无操作'));
+  expect(card.querySelector('a[href="/trading"]')).toBeNull();
+});
+
 test('reads one coherent account projection and a separate canonical history', async () => {
   const fetch = installFetch();
   renderPage();
@@ -358,7 +430,7 @@ test('reads one coherent account projection and a separate canonical history', a
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
   expect(fetch.mock.calls.map(([url]) => String(url)).sort()).toEqual(
     [
-      '/api/portfolio/state',
+      '/api/portfolio/state?include_plan=true',
       '/api/portfolio/equity-curve/series?range=all',
       '/api/decision/ticket-review',
       '/api/decision/trading-plan',
@@ -456,7 +528,7 @@ test.each(['zh', 'en'] as const)(
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(4));
     expect(fetch.mock.calls.map(([url]) => String(url)).sort()).toEqual(
       [
-        '/api/portfolio/state',
+        '/api/portfolio/state?include_plan=true',
         '/api/portfolio/equity-curve/series?range=all',
         '/api/decision/ticket-review',
         '/api/decision/trading-plan',
@@ -933,7 +1005,8 @@ test('renders a read-only publication even when account state stalls and then fa
     finishAccount = resolve;
   });
   fetch.mockImplementation(async (input) => {
-    if (String(input).endsWith('/api/portfolio/state')) return accountRead;
+    if (String(input).endsWith('/api/portfolio/state?include_plan=true'))
+      return accountRead;
     if (String(input).endsWith('/api/decision/ticket-review'))
       return Response.json({
         decision_date: '2026-09-14',

@@ -112,9 +112,11 @@ export function useCaptureDecisionQualityMutation() {
   });
 }
 
+export const dailyTradingPlanKey = ['decision', 'trading-plan'] as const;
+
 export function useDailyTradingPlanQuery(enabled = true) {
   return useQuery({
-    queryKey: ['decision', 'trading-plan'],
+    queryKey: dailyTradingPlanKey,
     queryFn: () =>
       apiClient<DailyTradingPlanResponse>('/api/decision/trading-plan'),
     staleTime: 5_000,

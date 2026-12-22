@@ -75,22 +75,24 @@ test('overview surfaces only manually reviewable strategy actions', async ({
   const account = overviewFixture();
   const day = overviewTradingPlanFixture.plan_date;
   await page.clock.setFixedTime(new Date(`${day}T09:37:00+08:00`));
-  await page.route('**/api/portfolio/state', (route) =>
-    route.fulfill({
-      json: {
-        ...account,
-        overview: {
-          ...account.overview,
-          market_session: {
-            ...account.overview.market_session,
-            status: 'open',
-            market_date: day,
-            latest_completed_trade_date: '2026-09-10',
-            expected_quote_date: day,
+  await page.route(
+    /\/api\/portfolio\/state(?:\?include_plan=true)?$/,
+    (route) =>
+      route.fulfill({
+        json: {
+          ...account,
+          overview: {
+            ...account.overview,
+            market_session: {
+              ...account.overview.market_session,
+              status: 'open',
+              market_date: day,
+              latest_completed_trade_date: '2026-09-10',
+              expected_quote_date: day,
+            },
           },
         },
-      },
-    }),
+      }),
   );
   await page.unroute('**/api/decision/trading-plan');
   await page.route('**/api/decision/trading-plan', (route) =>

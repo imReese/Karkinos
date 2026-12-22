@@ -5,6 +5,7 @@ import type { Locale } from '../../shared/preferences/context';
 import type { AppCopy } from '../copy';
 import {
   useAccountOverviewQuery,
+  useAccountStateQuery,
   useMarketDataHealthQuery,
   useRefreshMarketQuotesMutation,
 } from './app-shell-feature-boundary';
@@ -22,6 +23,7 @@ export function useToolbarStatusController(
   locale: Locale,
   enabled: boolean,
   sidebarVisible: boolean,
+  onOverview: boolean,
 ) {
   const [statusRailVisible, setStatusRailVisible] = useState(() =>
     typeof window === 'undefined' || typeof window.matchMedia !== 'function'
@@ -36,7 +38,18 @@ export function useToolbarStatusController(
     enabled && sidebarVisible,
     SESSION_FRESHNESS_MS,
   );
-  const accountOverview = useAccountOverviewQuery(statusQueriesEnabled);
+  const account = useAccountStateQuery({
+    enabled: onOverview && statusQueriesEnabled,
+    includePlan: true,
+  });
+  const overview = useAccountOverviewQuery(!onOverview && statusQueriesEnabled);
+  const accountOverview = onOverview
+    ? {
+        data: account.data?.summary,
+        isError: account.isError,
+        isLoading: account.isLoading,
+      }
+    : overview;
   const marketHealth = useMarketDataHealthQuery(statusQueriesEnabled);
   const refreshQuotesMutation = useRefreshMarketQuotesMutation();
   const isRefreshingQuotes = refreshQuotesMutation.isPending;

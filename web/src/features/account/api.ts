@@ -1,11 +1,13 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { apiClient } from '../../shared/api/client';
+import { apiClient, requestJson } from '../../shared/api/client';
 import { visiblePersistedProjectionRefetchInterval } from '../../shared/api/query-policy';
 import type { DailyOperationsSummary } from '../../shared/contracts/daily-operations';
-import type {
-  PortfolioSnapshot,
-  OperationsAttentionItem,
+import {
+  dailyTradingPlanKey,
+  type DailyTradingPlanResponse,
+  type PortfolioSnapshot,
+  type OperationsAttentionItem,
 } from './account-feature-boundary';
 
 export type { DailyOperationsSummary } from '../../shared/contracts/daily-operations';
@@ -313,10 +315,57 @@ export function useEquityCurveSeriesQuery(
   });
 }
 
-export function useAccountStateQuery() {
+export function useAccountStateQuery({
+  enabled = true,
+  includePlan = false,
+} = {}) {
+  const client = useQueryClient();
   return useQuery({
     queryKey: ['account-state'],
-    queryFn: () => apiClient<AccountStateResponse>('/api/portfolio/state'),
+    enabled,
+    queryFn: async ({ signal }) => {
+      // Only the first overview read can supply the initial review. Polls and
+      // invalidations stay on the independent, shorter Decision schedule.
+      const requestPlan =
+        includePlan && !client.getQueryData(dailyTradingPlanKey);
+      const { trading_plan, ...state } = await requestJson<
+        AccountStateResponse & {
+          trading_plan?: DailyTradingPlanResponse | null;
+        }
+      >(
+        requestPlan
+          ? '/api/portfolio/state?include_plan=true'
+          : '/api/portfolio/state',
+        { signal },
+      );
+      if (!requestPlan || !trading_plan || signal.aborted) return state;
+
+      // A refresh or a later plan may have arrived while the account was loading.
+      const cached = client.getQueryState(dailyTradingPlanKey);
+      if (
+        cached &&
+        (cached.status !== 'pending' ||
+          cached.fetchStatus !== 'idle' ||
+          cached.isInvalidated)
+      )
+        return state;
+
+      const recommendation = trading_plan.account_action_recommendation;
+      const evidence = recommendation?.account_evidence;
+      if (
+        recommendation?.read_only === true &&
+        recommendation.authorizes_execution === false &&
+        trading_plan.plan_date === state.overview.market_session.market_date &&
+        evidence?.valuation_snapshot_id &&
+        evidence.valuation_snapshot_id ===
+          state.snapshot.valuation_snapshot_id &&
+        evidence.ledger_cutoff_id === state.snapshot.ledger_cutoff_id &&
+        evidence.quote_set_fingerprint === state.snapshot.quote_set_fingerprint
+      ) {
+        client.setQueryData(dailyTradingPlanKey, trading_plan);
+      }
+      return state;
+    },
     staleTime: 10_000,
     placeholderData: (previousData) => previousData,
     refetchInterval: visiblePersistedProjectionRefetchInterval,

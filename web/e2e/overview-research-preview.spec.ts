@@ -26,21 +26,23 @@ for (const width of [1440, 390]) {
       });
       await installOverviewFixture(page);
       const account = overviewFixture();
-      await page.route('**/api/portfolio/state', (route) =>
-        route.fulfill({
-          json: {
-            ...account,
-            overview: {
-              ...account.overview,
-              market_session: {
-                ...account.overview.market_session,
-                status: 'non_trading_day',
-                market_date: '2026-09-12',
-                next_trading_date: '2026-09-14',
+      await page.route(
+        /\/api\/portfolio\/state(?:\?include_plan=true)?$/,
+        (route) =>
+          route.fulfill({
+            json: {
+              ...account,
+              overview: {
+                ...account.overview,
+                market_session: {
+                  ...account.overview.market_session,
+                  status: 'non_trading_day',
+                  market_date: '2026-09-12',
+                  next_trading_date: '2026-09-14',
+                },
               },
             },
-          },
-        }),
+          }),
       );
       const preview = researchSimulationFixture();
       if (state === 'blocked') {

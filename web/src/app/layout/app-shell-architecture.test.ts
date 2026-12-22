@@ -330,7 +330,10 @@ test('app shell keeps fail-closed query enablement and canonical models', () => 
     'statusRailVisible || openStatusPanel !== null',
   );
   expect(statusController).toContain(
-    'useAccountOverviewQuery(statusQueriesEnabled)',
+    'useAccountOverviewQuery(!onOverview && statusQueriesEnabled)',
+  );
+  expect(statusController).toContain(
+    'enabled: onOverview && statusQueriesEnabled',
   );
   expect(statusController).toContain(
     'useMarketDataHealthQuery(statusQueriesEnabled)',
