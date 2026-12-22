@@ -221,6 +221,8 @@ export const overviewCopyZh = {
     },
     decisionReasonLabels: {
       signal_selection_changed_after_quote_freeze: '冻结行情后选集发生变化',
+      promoted_strategy_scan_market_receipts_changed:
+        '早盘扫描后行情数据有更新，需重新核验。',
       promoted_strategy_scan_current_inputs_not_replayed:
         '尚未用当前账户和行情重新核验信号',
 

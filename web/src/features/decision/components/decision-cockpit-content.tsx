@@ -7,6 +7,7 @@ import { formatPublicCode } from '../../../shared/public-labels';
 import { DecisionQualityPanel } from './decision-quality-panel';
 import { tradingPlanConclusionLabel } from './decision-trading-plan-model';
 import { AutomationCockpitPanel } from './automation-cockpit-panel';
+import { screeningIncomplete, screeningSummary } from './buy-screening';
 import { DailyTradingPlanPanel } from './daily-trading-plan-panel';
 import {
   DecisionNextActionGuidePanel,
@@ -81,6 +82,18 @@ export function DecisionCockpitContent({
     idleTradingPlan,
   } = model;
   const [qualityOpen, setQualityOpen] = useState(false);
+  const generation = today.data?.generation;
+  const plan = tradingPlan.data;
+  const screening = plan?.buy_screening ?? plan?.ticket_review?.buy_screening;
+  const showScreeningGap =
+    !model.reviewMismatch &&
+    !tradingPlan.isError &&
+    generation?.status === 'completed_with_candidates' &&
+    generation.run_date === plan?.plan_date &&
+    !!generation.scan_run_id &&
+    generation.scan_run_id ===
+      plan?.account_action_recommendation?.promoted_scan?.run_id &&
+    screeningIncomplete(screening);
   const tradingPlanPanel = (
     <DailyTradingPlanPanel
       plan={tradingPlan.data}
@@ -99,7 +112,7 @@ export function DecisionCockpitContent({
   );
   return (
     <section
-      className="app-workbench-route min-w-0 space-y-4 sm:space-y-5 pb-8"
+      className="app-workbench-route"
       data-workbench-route="decision"
       data-workbench-width="wide"
     >
@@ -116,28 +129,35 @@ export function DecisionCockpitContent({
         }
       />
 
-      {today.data?.generation ? (
+      {generation ? (
         <div
           data-testid="decision-daily-generation-status"
-          className="flex min-w-0 flex-wrap items-center gap-2 border-y border-[var(--app-divider)] px-3 py-2 text-xs"
+          className="flex min-w-0 flex-wrap items-center gap-2 border-b border-[var(--app-divider)] pb-3 text-xs"
         >
           <StatusBadge
             tone={
-              today.data.generation.status === 'completed_with_candidates'
-                ? 'success'
-                : today.data.generation.status === 'completed_no_signal'
+              generation.status === 'completed_with_candidates'
+                ? showScreeningGap
+                  ? 'warning'
+                  : 'success'
+                : generation.status === 'completed_no_signal'
                   ? 'neutral'
                   : 'warning'
             }
           >
-            {generationLabels[locale][today.data.generation.status]}
+            {generationLabels[locale][generation.status]}
           </StatusBadge>
           <span className="text-[var(--app-text-secondary)]">
-            {today.data.generation.run_date}
-            {today.data.generation.failure_code
-              ? ` · ${formatPublicCode(today.data.generation.failure_code, locale)}`
+            {generation.run_date}
+            {generation.failure_code
+              ? ` · ${formatPublicCode(generation.failure_code, locale)}`
               : ''}
           </span>
+          {showScreeningGap && (
+            <span className="font-medium text-[var(--app-warning-text)] [overflow-wrap:anywhere]">
+              {screeningSummary(screening, locale)}
+            </span>
+          )}
         </div>
       ) : null}
 

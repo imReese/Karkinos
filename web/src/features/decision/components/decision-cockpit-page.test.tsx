@@ -1764,7 +1764,19 @@ test('loads the saved daily decision before starting dependent reads', async () 
       jsonResponse({
         ...dailyDecision,
         decision_date: '2026-09-23',
+        generation: {
+          run_date: '2026-09-23',
+          status: 'completed_with_candidates',
+          scan_run_id: 'scan',
+        },
         trading_plan: {
+          plan_date: '2026-09-23',
+          buy_screening: {
+            status: 'incomplete',
+            market_date: '2026-09-22',
+            strategy_count: 1,
+            gaps: [{ strategy_id: 'demo', unresolved: 1 }],
+          },
           account_action_recommendation: {
             promoted_scan: { run_id: 'scan' },
             reason_codes: [],
@@ -1780,6 +1792,9 @@ test('loads the saved daily decision before starting dependent reads', async () 
     );
   });
 
+  const result = await screen.findByTestId('decision-daily-generation-status');
+  expect(result.textContent).toContain('Buy screening incomplete');
+  expect(result.textContent).toContain('Data unverified for 1 stock');
   expect(await screen.findByText('Decision platform')).toBeTruthy();
   expect(screen.getByTestId('decision-intraday-state').textContent).toContain(
     'Intraday evidence is still loading.',

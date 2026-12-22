@@ -249,6 +249,8 @@ export const overviewCopyEn = {
     decisionReasonLabels: {
       signal_selection_changed_after_quote_freeze:
         'Signal selection changed after prices were frozen',
+      promoted_strategy_scan_market_receipts_changed:
+        'Market data changed after the morning scan. Recheck the plan.',
       promoted_strategy_scan_current_inputs_not_replayed:
         'Signals have not been rechecked against the current account and market data',
 

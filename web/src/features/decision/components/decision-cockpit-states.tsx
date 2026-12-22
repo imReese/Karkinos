@@ -13,7 +13,7 @@ export function DecisionCockpitLoading() {
   const labels = copy.decision;
   return (
     <section
-      className="app-workbench-route min-w-0 space-y-4 sm:space-y-5"
+      className="app-workbench-route"
       data-workbench-route="decision"
       data-workbench-width="wide"
     >
@@ -125,7 +125,7 @@ export function DecisionCockpitError({ error }: { error: unknown }) {
   const labels = copy.decision;
   return (
     <section
-      className="app-workbench-route space-y-5"
+      className="app-workbench-route"
       data-workbench-route="decision"
       data-workbench-width="wide"
     >

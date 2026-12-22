@@ -1,4 +1,8 @@
-import { formatCurrency, formatPercent } from '../../../shared/format';
+import {
+  formatCurrency,
+  formatPercent,
+  formatQuantity,
+} from '../../../shared/format';
 import { useQuoteExpired } from './decision-trading-plan-model';
 import { handleClientNavigation } from '../../../shared/routing/client-navigate';
 import type { Locale } from '../../../shared/preferences/context';
@@ -29,7 +33,9 @@ export function notificationReceiptLabel(status: string, locale: Locale) {
 export function NotificationChannel({
   channel,
   locale,
+  inline = false,
 }: {
+  inline?: boolean;
   channel: DailyTradingPlanResponse['notification'];
   locale: Locale;
 }) {
@@ -37,11 +43,13 @@ export function NotificationChannel({
   const localOnly = channel.type === 'console';
   const zh = locale === 'zh';
   return (
-    <p className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 text-xs leading-5 text-[var(--app-text-secondary)]">
+    <p
+      className={`flex flex-wrap items-baseline gap-x-2 text-xs leading-5 text-[var(--app-text-secondary)] ${inline ? '' : 'mt-2 justify-between'}`}
+    >
       <span>
         {localOnly
           ? zh
-            ? '当前仅写本机日志，未开启手机推送'
+            ? '仅本机日志，未开启手机推送'
             : 'Local log only. Phone notifications are off.'
           : channel.configured
             ? [
@@ -159,16 +167,96 @@ function LimitObservation({
   );
 }
 
+function TicketPrice({
+  label,
+  value,
+  stamp,
+  align,
+  primary = false,
+}: {
+  label?: string;
+  value?: string | number | null;
+  stamp: string;
+  align: 'text-left' | 'text-center' | 'text-right';
+  primary?: boolean;
+}) {
+  const amount = Number(value);
+  const emphasis = primary ? 'font-semibold' : 'font-medium';
+  return (
+    <td className={label ? align : undefined}>
+      {label && (
+        <span aria-hidden="true" className="block">
+          {label}
+        </span>
+      )}
+      <span
+        className={`block text-[var(--app-text)] ${emphasis} ${label ? 'leading-6' : ''} ${primary && label ? 'text-base' : 'text-sm'}`}
+      >
+        {Number.isFinite(amount) && amount > 0 ? formatCurrency(amount) : '—'}
+      </span>
+      {stamp}
+    </td>
+  );
+}
+
+function PublishedInstrument({
+  item,
+  name,
+  zh,
+}: {
+  item: TicketReview['entries'][number];
+  name?: string | null;
+  zh: boolean;
+}) {
+  const buy = item.side === 'buy';
+  const quantity = item.quantity;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-left">
+      <span
+        className={`shrink-0 rounded-[var(--app-radius-control)] px-2 py-0.5 font-semibold ${
+          buy
+            ? 'bg-[var(--app-accent-bg)] text-[var(--app-accent-text)]'
+            : 'bg-[var(--app-info-bg)] text-[var(--app-info-text)]'
+        }`}
+      >
+        {buy ? (zh ? '买入' : 'Buy') : zh ? '卖出' : 'Sell'}
+      </span>
+      <strong className="app-type-section-title min-w-0 text-[var(--app-text)] [overflow-wrap:anywhere]">
+        {name || item.symbol}
+      </strong>
+      {name && name !== item.symbol && <span>{item.symbol}</span>}
+      {quantity != null && Number.isSafeInteger(quantity) && quantity > 0 && (
+        <span className="ml-auto whitespace-nowrap">
+          {zh ? '早盘计划' : 'Planned'}{' '}
+          <strong className="text-sm font-semibold text-[var(--app-text)]">
+            {formatQuantity(quantity)} {zh ? '股' : 'shares'}
+          </strong>
+        </span>
+      )}
+    </div>
+  );
+}
+
 export function MorningTicketReview({
   ticket,
   plan,
   locale,
+  overview,
 }: {
   ticket: TicketReview;
   plan?: DailyTradingPlanResponse;
   locale: Locale;
+  overview?: { channel: DailyTradingPlanResponse['notification'] };
 }) {
   const zh = locale === 'zh';
+  const combinedReceipt =
+    overview?.channel?.type === 'console' &&
+    ticket.notification_status === 'console_only';
+  const prices = [
+    zh ? '信号收盘价' : overview ? 'Signal close' : 'Close',
+    zh ? '早盘限价' : overview ? 'Morning limit' : 'Limit',
+    zh ? '观察价' : overview ? 'Observed' : 'Mark',
+  ];
   const actions =
     plan?.account_action_recommendation?.presentation?.actions ?? [];
   const noLinks = ticket.entries.every(
@@ -179,25 +267,41 @@ export function MorningTicketReview({
       data-testid="morning-ticket-review"
       className="mt-2 min-w-0 text-xs leading-5 text-[var(--app-text-secondary)]"
     >
-      <div className="flex flex-wrap items-baseline justify-between gap-x-2 border-b border-[var(--app-divider)] pb-1">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 pb-1">
         <strong className="font-semibold text-[var(--app-text)]">
           {zh ? '早盘候选' : 'Morning tickets'} ·{' '}
           {quoteTime(ticket.published_at)}
         </strong>
-        <span>
-          {notificationReceiptLabel(ticket.notification_status, locale)}
-        </span>
+        {combinedReceipt ? (
+          <NotificationChannel
+            channel={overview.channel}
+            locale={locale}
+            inline
+          />
+        ) : (
+          <span>
+            {notificationReceiptLabel(ticket.notification_status, locale)}
+          </span>
+        )}
       </div>
-      <BuyScreeningNotice screen={ticket.buy_screening} locale={locale} />
-      <table className="w-full table-fixed text-right tabular-nums">
-        <thead className="text-[var(--app-text-secondary)]">
+      {!overview && (
+        <BuyScreeningNotice screen={ticket.buy_screening} locale={locale} />
+      )}
+      <table className="w-full table-fixed text-right tabular-nums [overflow-wrap:anywhere]">
+        <thead
+          className={overview ? 'sr-only' : 'text-[var(--app-text-secondary)]'}
+        >
           <tr className="[&>th]:py-1 [&>th]:font-normal">
-            <th scope="col" className="w-[28%] text-left">
-              {zh ? '标的' : 'Stock'}
-            </th>
-            <th scope="col">{zh ? '信号收盘价' : 'Close'}</th>
-            <th scope="col">{zh ? '早盘限价' : 'Limit'}</th>
-            <th scope="col">{zh ? '观察价' : 'Mark'}</th>
+            {!overview && (
+              <th scope="col" className="w-[28%] text-left">
+                {zh ? '标的' : 'Stock'}
+              </th>
+            )}
+            {prices.map((label) => (
+              <th key={label} scope="col">
+                {label}
+              </th>
+            ))}
           </tr>
         </thead>
         {ticket.entries.map((item) => {
@@ -223,43 +327,58 @@ export function MorningTicketReview({
               key={item.action_id}
               className="border-t border-[var(--app-divider)]"
             >
+              {overview && (
+                <tr>
+                  <th
+                    colSpan={3}
+                    scope="rowgroup"
+                    className="pt-3 pb-1 font-normal"
+                  >
+                    <PublishedInstrument item={item} name={name} zh={zh} />
+                  </th>
+                </tr>
+              )}
               <tr className="align-top [&>*]:pt-1.5">
-                <th className="text-left font-normal" scope="row">
-                  <span className="block truncate text-sm font-semibold text-[var(--app-text)]">
-                    {name || item.symbol}
-                  </span>
-                  {item.side === 'buy'
-                    ? zh
-                      ? '买'
-                      : 'Buy'
-                    : zh
-                      ? '卖'
-                      : 'Sell'}{' '}
-                  {name && name !== item.symbol ? item.symbol : null}
-                </th>
-                <td>
-                  <span className="block">
-                    {item.reference_close == null
-                      ? '—'
-                      : formatCurrency(item.reference_close)}
-                  </span>
-                  {item.reference_date?.slice(5) ?? '—'}
-                </td>
-                <td>
-                  <b className="block text-sm text-[var(--app-text)]">
-                    {formatCurrency(Number(item.limit_price))}
-                  </b>
-                  {quoteTime(item.limit_quote_at)}
-                </td>
-                <td>
-                  <span className="block text-sm font-medium text-[var(--app-text)]">
-                    {mark ? formatCurrency(Number(mark.price)) : '—'}
-                  </span>
-                  {quoteTime(mark?.timestamp ?? null)}
-                </td>
+                {!overview && (
+                  <th className="text-left font-normal" scope="row">
+                    <span className="block truncate text-sm font-semibold text-[var(--app-text)]">
+                      {name || item.symbol}
+                    </span>
+                    {item.side === 'buy'
+                      ? zh
+                        ? '买'
+                        : 'Buy'
+                      : zh
+                        ? '卖'
+                        : 'Sell'}{' '}
+                    {name && name !== item.symbol ? item.symbol : null}
+                  </th>
+                )}
+                <TicketPrice
+                  label={overview && prices[0]}
+                  value={item.reference_close}
+                  stamp={item.reference_date?.slice(5) ?? '—'}
+                  align="text-left"
+                />
+                <TicketPrice
+                  label={overview && prices[1]}
+                  value={item.limit_price}
+                  stamp={quoteTime(item.limit_quote_at)}
+                  align="text-center"
+                  primary
+                />
+                <TicketPrice
+                  label={overview && prices[2]}
+                  value={mark?.price}
+                  stamp={quoteTime(mark?.timestamp)}
+                  align="text-right"
+                />
               </tr>
               <tr>
-                <td colSpan={4} className="pb-1">
+                <td
+                  colSpan={overview ? 3 : 4}
+                  className={overview ? 'py-2 text-left' : 'pb-1'}
+                >
                   {unallocated && (
                     <span className="mr-2 inline-block font-medium text-[var(--app-warning-text)]">
                       {zh ? '当前分配 0 股' : '0 shares allocated'}
@@ -318,6 +437,12 @@ export function MorningTicketReview({
           ? '价差仅供观察，不计为账户收益'
           : 'Price change only. No account return is implied.'}
       </p>
+      {overview && (
+        <BuyScreeningNotice screen={ticket.buy_screening} locale={locale} />
+      )}
+      {overview && !combinedReceipt && (
+        <NotificationChannel channel={overview.channel} locale={locale} />
+      )}
     </div>
   );
 }

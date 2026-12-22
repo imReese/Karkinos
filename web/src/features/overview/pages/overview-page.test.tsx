@@ -1049,6 +1049,55 @@ test.each(['failed', 'blocked', 'other scan'])(
   },
 );
 
+test('shows the published sell size and current blocker before any disclosure', async () => {
+  const plan = tradingPlanFixture();
+  const ticket = morningFixture();
+  const entry = ticket.entries[0]!;
+  entry.side = 'sell';
+  entry.display_name = '合成能源';
+  entry.quantity = 100;
+  ticket.notification_status = 'console_only';
+  ticket.buy_screening = {
+    status: 'incomplete',
+    market_date: '2026-09-11',
+    strategy_count: 1,
+    gaps: [{ strategy_id: 'alpha', unresolved: 1 }],
+  };
+  plan.ticket_review = ticket;
+  plan.notification = { type: 'console', configured: true };
+  plan.conclusion_status = 'review_blocked';
+  const rec = plan.account_action_recommendation!;
+  rec.status = 'blocked';
+  rec.reason_codes = [
+    'promoted_strategy_scan_market_receipts_changed',
+    'promoted_strategy_scan_current_inputs_not_replayed',
+  ];
+  rec.presentation = {
+    level: 'signal',
+    actions: [
+      {
+        side: 'sell',
+        symbol: entry.symbol,
+        asset_class: 'stock',
+        strategy_id: 'alpha',
+        action_id: null,
+        estimated_quantity: 900,
+      },
+    ],
+  };
+  installFetch(accountFixture(), false, plan);
+  renderPage('zh');
+  const card = await screen.findByTestId('overview-strategy-recommendation');
+  const review = await within(card).findByTestId('morning-ticket-review');
+  expect(review).toHaveTextContent(/卖出.*合成能源.*600001.*早盘计划.*100 股/);
+  expect(review).not.toHaveTextContent('900 股');
+  expect(within(card).getByText('当前不可确认')).toBeVisible();
+  expect(within(card).getByText(/早盘扫描后行情数据有更新/)).toBeVisible();
+  expect(within(review).getByText(/买入筛选未完成/)).toBeVisible();
+  expect(within(card).getAllByText(/本机日志/)).toHaveLength(1);
+  expect(within(card).queryByRole('link', { name: '复核交易队列' })).toBeNull();
+});
+
 test('keeps the signal close, published limit and observation separate when review is blocked', async () => {
   const plan = tradingPlanFixture();
   plan.notification = { type: 'console', configured: true };
@@ -1090,6 +1139,7 @@ test('keeps the signal close, published limit and observation separate when revi
   const review = await screen.findByTestId('morning-ticket-review');
   expect(review).toBeVisible();
   expect(review).toHaveTextContent('当前分配 0 股');
+  expect(review).not.toHaveTextContent('早盘计划');
   expect(review).toHaveTextContent('在原限价内');
   expect(review).toHaveTextContent(
     /合成股票.*20\.10.*09-11.*20\.50.*09:36:02.*20\.25.*10:05:10.*-1\.22%/,

@@ -2,6 +2,7 @@ import { getErrorMessage } from '../../../shared/error-message';
 import type { AppCopy } from '../../../shared/i18n/context';
 import {
   currentTicket,
+  tradingPlanBlockerLabel,
   publishedTicket,
   type DailyTradingPlanResponse,
   type PublishedTicketSummary,
@@ -46,4 +47,53 @@ export function getEquityCurveErrorDetail(error: unknown, copy: AppCopy) {
     return copy.overview.curveSnapshotPending;
   }
   return `${copy.overview.curveError} ${detail}`;
+}
+
+export function reviewNotices(
+  recommendation: DailyTradingPlanResponse['account_action_recommendation'],
+  conflict: boolean,
+  expired: boolean,
+  locale: 'zh' | 'en',
+  reasonLabels: Record<string, string>,
+) {
+  const codes = new Set(recommendation?.reason_codes);
+  const stale = 'market_quote_too_old_for_decision';
+  const cash = 'promoted_strategy_scan_current_cash_insufficient';
+  const unallocated = 'reserved_buy_unallocated';
+  const alerts: string[] = [];
+  if (conflict)
+    alerts.push(
+      locale === 'zh'
+        ? '早盘记录与当前计划不一致，暂停复核。'
+        : 'Morning tickets and the current plan differ. Review paused.',
+    );
+  if (codes.delete(stale) || expired) {
+    alerts.push(tradingPlanBlockerLabel(stale, locale));
+    codes.delete('promoted_strategy_scan_current_inputs_not_replayed');
+  }
+  if (codes.delete(cash)) alerts.push(tradingPlanBlockerLabel(cash, locale));
+  if (codes.delete(unallocated)) {
+    alerts.push(tradingPlanBlockerLabel(unallocated, locale));
+    codes.delete('promoted_strategy_scan_current_inputs_not_replayed');
+  }
+  if (codes.has('promoted_strategy_scan_market_receipts_changed')) {
+    codes.delete('promoted_strategy_scan_current_inputs_not_replayed');
+  }
+  const blockedReasons =
+    recommendation?.status === 'blocked' ||
+    recommendation?.status === 'unavailable'
+      ? [...codes]
+      : [];
+  const blockedReasonSummary = [
+    ...new Set(
+      blockedReasons.map(
+        (code) =>
+          reasonLabels[code] ??
+          (locale === 'zh'
+            ? '其他账户证据待核验，请查看决策证据'
+            : 'Other account evidence needs verification; review decision evidence'),
+      ),
+    ),
+  ].join(locale === 'zh' ? '；' : '; ');
+  return { warning: alerts.join(' '), blockedReasons, blockedReasonSummary };
 }

@@ -4,7 +4,6 @@ import { usePreferences } from '../../../shared/preferences/context';
 import { EvidenceState } from '../../../shared/ui/workbench';
 import {
   MorningTicketReview,
-  NotificationChannel,
   type PublishedTicketSummary,
 } from '../overview-feature-boundary';
 
@@ -35,8 +34,11 @@ export function PendingTicketReview({
           ? '当前账户与行情尚未核验，暂不可人工复核。'
           : 'Current account and quote checks are pending. Manual review is unavailable.'}
       </p>
-      <MorningTicketReview ticket={ticket} locale={locale} />
-      <NotificationChannel channel={channel} locale={locale} />
+      <MorningTicketReview
+        ticket={ticket}
+        locale={locale}
+        overview={{ channel }}
+      />
     </section>
   );
 }

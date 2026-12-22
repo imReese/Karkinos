@@ -9,9 +9,9 @@ import {
 import { handleClientNavigation } from '../../../shared/routing/client-navigate';
 import {
   quoteTime,
-  tradingPlanBlockerLabel,
   usePlanReview,
   BuyScreeningNotice,
+  screeningIncomplete,
   MorningTicketReview,
   NotificationChannel,
 } from '../overview-feature-boundary';
@@ -21,7 +21,7 @@ import type {
   PublishedTicketSummary,
   ResearchSimulationPreview,
 } from '../overview-feature-boundary';
-import { overviewReview } from '../model/overview-page-model';
+import { overviewReview, reviewNotices } from '../model/overview-page-model';
 import { OverviewResearchSimulationPreview } from './overview-research-simulation-preview';
 import {
   RecommendationActionItem,
@@ -245,9 +245,9 @@ function ResearchSimulationSection({
       <details
         data-testid="overview-research-simulation-details"
         onToggle={(event) => onToggle(event.currentTarget.open)}
-        className="mt-3 rounded-xl border border-[var(--app-divider)] bg-[var(--app-surface-raised)]/40 px-4 py-3 app-type-compact text-[var(--app-text-secondary)]"
+        className="mt-1 min-w-0 border-t border-[var(--app-divider)] app-type-compact text-[var(--app-text-secondary)]"
       >
-        <summary className="cursor-pointer font-semibold text-[var(--app-text)]">
+        <summary className="min-h-9 cursor-pointer py-2 font-medium">
           {locale === 'zh'
             ? '账户研究／模拟预览'
             : 'Account research / simulation preview'}
@@ -303,6 +303,9 @@ function RecommendationList({
         (item) =>
           item.estimated_gross_amount != null || item.target_amount != null,
       ));
+  const buyPending = screeningIncomplete(
+    plan.buy_screening ?? plan.ticket_review?.buy_screening,
+  );
   const buys = presentationActions.filter((item) => item.side === 'buy').length;
   const sells = presentationActions.filter(
     (item) => item.side === 'sell',
@@ -316,7 +319,8 @@ function RecommendationList({
           </StatusBadge>
           {buys + sells === presentationActions.length ? (
             <span className="tabular-nums text-[var(--app-text-secondary)]">
-              {dashboard.strategyRecommendationBuy} {buys}{' '}
+              {dashboard.strategyRecommendationBuy}{' '}
+              {buyPending && buys === 0 ? (zh ? '待核实' : 'unverified') : buys}{' '}
               <span className="mx-1 text-[var(--app-text-tertiary)]">·</span>{' '}
               {dashboard.strategyRecommendationSell} {sells}
             </span>
@@ -374,50 +378,52 @@ function RecommendationList({
   );
 }
 
-function reviewNotices(
-  recommendation: DailyTradingPlanResponse['account_action_recommendation'],
-  conflict: boolean,
-  expired: boolean,
-  locale: 'zh' | 'en',
-  reasonLabels: Record<string, string>,
-) {
-  const codes = new Set(recommendation?.reason_codes);
-  const stale = 'market_quote_too_old_for_decision';
-  const cash = 'promoted_strategy_scan_current_cash_insufficient';
-  const unallocated = 'reserved_buy_unallocated';
-  const alerts: string[] = [];
-  if (conflict)
-    alerts.push(
-      locale === 'zh'
-        ? '早盘记录与当前计划不一致，暂停复核。'
-        : 'Morning tickets and the current plan differ. Review paused.',
+function TicketReviewNotice({
+  notices,
+  plan,
+  loading,
+}: {
+  notices: ReturnType<typeof reviewNotices>;
+  plan?: DailyTradingPlanResponse;
+  loading: boolean;
+}) {
+  const { locale } = usePreferences();
+  const dashboard = useCopy().overview.dashboard;
+  const zh = locale === 'zh';
+  if (!plan) {
+    return (
+      <p
+        role="status"
+        className="text-xs leading-5 text-[var(--app-text-secondary)]"
+      >
+        {loading
+          ? zh
+            ? '早盘票据仅供查看，正在核验当前账户与行情。'
+            : 'Morning tickets are read only while account and quotes are checked.'
+          : dashboard.accountRecommendationUnavailable}
+      </p>
     );
-  if (codes.delete(stale) || expired) {
-    alerts.push(tradingPlanBlockerLabel(stale, locale));
-    codes.delete('promoted_strategy_scan_current_inputs_not_replayed');
   }
-  if (codes.delete(cash)) alerts.push(tradingPlanBlockerLabel(cash, locale));
-  if (codes.delete(unallocated)) {
-    alerts.push(tradingPlanBlockerLabel(unallocated, locale));
-    codes.delete('promoted_strategy_scan_current_inputs_not_replayed');
-  }
-  const blockedReasons =
-    recommendation?.status === 'blocked' ||
-    recommendation?.status === 'unavailable'
-      ? [...codes]
-      : [];
-  const blockedReasonSummary = [
-    ...new Set(
-      blockedReasons.map(
-        (code) =>
-          reasonLabels[code] ??
-          (locale === 'zh'
-            ? '其他账户证据待核验，请查看决策证据'
-            : 'Other account evidence needs verification; review decision evidence'),
-      ),
-    ),
-  ].join(locale === 'zh' ? '；' : '; ');
-  return { warning: alerts.join(' '), blockedReasons, blockedReasonSummary };
+  const { warning, blockedReasons, blockedReasonSummary } = notices;
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-baseline gap-x-2 gap-y-1 pb-1 text-xs leading-5 text-[var(--app-warning-text)]"
+    >
+      <StatusBadge tone="warning">
+        {zh ? '当前不可确认' : 'Confirmation unavailable'}
+      </StatusBadge>
+      {warning && <span>{warning}</span>}
+      {blockedReasonSummary && (
+        <span
+          data-testid="overview-account-recommendation-blockers"
+          title={blockedReasons.join('\n')}
+        >
+          {blockedReasonSummary}
+        </span>
+      )}
+    </div>
+  );
 }
 
 export function OverviewStrategyRecommendation({
@@ -456,13 +462,14 @@ export function OverviewStrategyRecommendation({
   );
   const { ready, expired } = usePlanReview(conflict ? undefined : plan);
   const recommendation = plan?.account_action_recommendation;
-  const { warning, blockedReasons, blockedReasonSummary } = reviewNotices(
+  const notices = reviewNotices(
     recommendation,
     conflict,
     expired,
     locale,
     dashboard.decisionReasonLabels,
   );
+  const { warning, blockedReasons, blockedReasonSummary } = notices;
   const requestedLevel: PresentationLevel =
     recommendation?.presentation?.level ??
     fallbackPresentationLevel(recommendation);
@@ -479,6 +486,9 @@ export function OverviewStrategyRecommendation({
       presentationLevel,
     ) && presentationActions.length > 0;
   const shouldCollapseResearch = !marketClosed && showDetailedActions;
+  const canReview =
+    presentationLevel === 'manual_review' && ready && showDetailedActions;
+  const ticketBlocked = !marketClosed && !!ticket && !!plan && !canReview;
 
   const zh = locale === 'zh';
   const signalOnly = presentationLevel === 'signal';
@@ -499,8 +509,7 @@ export function OverviewStrategyRecommendation({
     plan &&
     (currentGeneration ||
       !publicationQuery.isLoading ||
-      warning ||
-      blockedReasons.length > 0) ? (
+      (!ticketBlocked && blockedReasons.length > 0)) ? (
       <div
         data-testid="overview-recommendation-evidence"
         className="space-y-1 app-type-compact text-[var(--app-text-secondary)]"
@@ -512,7 +521,7 @@ export function OverviewStrategyRecommendation({
               : dashboard.strategyDailyGenerationUnavailable}
           </p>
         ) : null}
-        {blockedReasons.length > 0 ? (
+        {blockedReasons.length > 0 && !ticketBlocked ? (
           <p
             data-testid="overview-account-recommendation-blockers"
             title={blockedReasons.join('\n')}
@@ -556,13 +565,20 @@ export function OverviewStrategyRecommendation({
         />
       </div>
 
-      {!marketClosed && ready && (
+      {!marketClosed && canReview && (
         <p className="text-sm font-semibold tabular-nums">
           {zh ? '本次报价有效至' : 'Quote validity ends'}{' '}
           {quoteTime(plan?.review_expires_at)}
         </p>
       )}
-      {!marketClosed && warning && (
+      {!marketClosed && ticket && !canReview && (
+        <TicketReviewNotice
+          notices={notices}
+          plan={plan}
+          loading={planQuery.isLoading}
+        />
+      )}
+      {!marketClosed && !ticket && warning && (
         <p
           role="status"
           className="mb-1 text-xs leading-5 text-[var(--app-warning-text)]"
@@ -577,10 +593,11 @@ export function OverviewStrategyRecommendation({
         <MorningTicketReview
           ticket={ticket}
           plan={conflict ? undefined : plan}
+          overview={{ channel }}
           locale={locale}
         />
       )}
-      {!marketClosed && (
+      {!marketClosed && !ticket && (
         <NotificationChannel channel={channel} locale={locale} />
       )}
       {marketClosed ? (
@@ -613,11 +630,11 @@ export function OverviewStrategyRecommendation({
           </a>
         </div>
       ) : plan && showDetailedActions ? (
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-4">
           <details
             key={ticket?.scan_run_id ?? 'signals'}
             open={!ticket || presentationLevel === 'manual_review'}
-            className="mt-1"
+            className="mt-1 min-w-0 open:w-full"
           >
             <summary
               className={
@@ -647,7 +664,7 @@ export function OverviewStrategyRecommendation({
               </p>
             ) : null}
           </details>
-          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 text-xs text-[var(--app-text-secondary)]">
+          <div className="mt-1 flex min-w-0 grow flex-wrap items-baseline justify-between gap-x-3 text-xs text-[var(--app-text-secondary)]">
             {!ticket &&
             presentationLevel !== 'manual_review' &&
             sharedDate &&
@@ -657,7 +674,7 @@ export function OverviewStrategyRecommendation({
                 {zh ? '收盘' : 'close'}
               </span>
             ) : null}
-            {presentationLevel === 'manual_review' && ready ? (
+            {canReview ? (
               <a
                 href="/trading"
                 onClick={(e) => handleClientNavigation(e, '/trading')}
@@ -676,17 +693,13 @@ export function OverviewStrategyRecommendation({
             ) : null}
           </div>
         </div>
-      ) : planQuery.isLoading && !plan ? (
+      ) : ticket ? null : planQuery.isLoading && !plan ? (
         <div className="flex items-center gap-2.5 rounded-xl border border-[var(--app-divider)] bg-[var(--app-surface-raised)]/40 px-4 py-2.5 text-[var(--app-text-secondary)]">
           <span className="inline-block h-2 w-2 rounded-full bg-[var(--app-accent)] opacity-70" />
           <span className="app-type-compact font-medium">
-            {ticket
-              ? zh
-                ? '早盘票据仅供查看，正在核验当前账户与行情。'
-                : 'Morning tickets are read only while account and quotes are checked.'
-              : locale === 'zh'
-                ? '正在读取账户级推荐...'
-                : 'Loading account recommendations...'}
+            {zh
+              ? '正在读取账户级推荐...'
+              : 'Loading account recommendations...'}
           </span>
         </div>
       ) : !plan ? (
