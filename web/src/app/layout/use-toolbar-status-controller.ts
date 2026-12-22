@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { useSystemReadinessQuery } from '../../shared/api/system-readiness';
 import type { Locale } from '../../shared/preferences/context';
 import type { AppCopy } from '../copy';
 import {
@@ -9,6 +10,8 @@ import {
 } from './app-shell-feature-boundary';
 import {
   deriveToolbarStatusModel,
+  SESSION_FRESHNESS_MS,
+  sidebarSession,
   type ToolbarPopoverKey,
 } from './app-shell-status-model';
 
@@ -17,7 +20,8 @@ const STATUS_RAIL_MEDIA_QUERY = '(min-width: 1360px)';
 export function useToolbarStatusController(
   copy: AppCopy,
   locale: Locale,
-  enabled = true,
+  enabled: boolean,
+  sidebarVisible: boolean,
 ) {
   const [statusRailVisible, setStatusRailVisible] = useState(() =>
     typeof window === 'undefined' || typeof window.matchMedia !== 'function'
@@ -28,6 +32,10 @@ export function useToolbarStatusController(
     useState<ToolbarPopoverKey>(null);
   const statusQueriesEnabled =
     enabled && (statusRailVisible || openStatusPanel !== null);
+  const readiness = useSystemReadinessQuery(
+    enabled && sidebarVisible,
+    SESSION_FRESHNESS_MS,
+  );
   const accountOverview = useAccountOverviewQuery(statusQueriesEnabled);
   const marketHealth = useMarketDataHealthQuery(statusQueriesEnabled);
   const refreshQuotesMutation = useRefreshMarketQuotesMutation();
@@ -80,6 +88,10 @@ export function useToolbarStatusController(
   }, [openStatusPanel]);
 
   return {
+    session:
+      readiness.isError || readiness.isStale
+        ? null
+        : sidebarSession(readiness.data),
     ...deriveToolbarStatusModel({
       accountOverview,
       copy,

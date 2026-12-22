@@ -4,7 +4,59 @@ import { copy } from '../copy';
 import {
   deriveToolbarStatusModel,
   formatToolbarTimestamp,
+  sidebarSession,
 } from './app-shell-status-model';
+
+describe('sidebar session evidence', () => {
+  const as_of = '2026-12-22T02:08:00Z';
+  const now = Date.parse(as_of);
+  const open = { status: 'open', is_open: true, market_date: '2026-12-22' };
+
+  it('locates the observation in Shanghai without guessing the phase from the clock', () => {
+    expect(sidebarSession({ as_of, market_session: open }, now)).toEqual({
+      phase: 'open',
+      date: '2026-12-22',
+      time: '10:08',
+    });
+    const holiday = { ...open, status: 'non_trading_day', is_open: false };
+    expect(sidebarSession({ as_of, market_session: holiday }, now)?.phase).toBe(
+      'non_trading_day',
+    );
+  });
+
+  it('does not treat missing, stale, future or conflicting evidence as a closed market', () => {
+    expect(sidebarSession(undefined, now)).toBeNull();
+    for (const invalid of [
+      { ...open, is_open: false },
+      { ...open, market_date: '2026-12-21' },
+      { ...open, status: 'unknown', is_open: false },
+    ]) {
+      expect(
+        sidebarSession({ as_of, market_session: invalid }, now),
+      ).toBeNull();
+    }
+    for (const invalid of [
+      undefined,
+      'bad',
+      '2026-12-22T10:08:00',
+      '2026-12-22T10:07:00+08:00',
+      '2026-12-22T10:09:00+08:00',
+    ]) {
+      expect(
+        sidebarSession({ as_of: invalid, market_session: open }, now),
+      ).toBeNull();
+    }
+    expect(
+      sidebarSession(
+        {
+          as_of: '2026-12-22T23:59:58+08:00',
+          market_session: { ...open, status: 'after_close', is_open: false },
+        },
+        Date.parse('2026-12-23T00:00:00+08:00'),
+      ),
+    ).toBeNull();
+  });
+});
 
 describe('formatToolbarTimestamp', () => {
   const referenceDate = new Date('2026-09-22T12:00:00+08:00');

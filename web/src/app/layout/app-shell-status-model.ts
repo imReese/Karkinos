@@ -1,3 +1,5 @@
+import { PERSISTED_PROJECTION_REFETCH_MS } from '../../shared/api/query-policy';
+import type { SystemReadiness } from '../../shared/api/system-readiness';
 import { isUnconfirmedMarketDataStatus } from '../../shared/market-data-status';
 import {
   hasValidValuationTimestamp,
@@ -181,6 +183,53 @@ export function deriveToolbarStatusModel({
     valuationStatus,
     valuationTimestamp,
   };
+}
+
+export const SESSION_FRESHNESS_MS = 2 * PERSISTED_PROJECTION_REFETCH_MS;
+
+// Session phase comes from the verified exchange calendar. The clock only
+// locates the observation on the regular-hours scale.
+export function sidebarSession(
+  source: Pick<SystemReadiness, 'market_session' | 'as_of'> | undefined,
+  now = Date.now(),
+) {
+  const session = source?.market_session;
+  const stamp = source?.as_of;
+  if (
+    !session ||
+    typeof stamp !== 'string' ||
+    !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(stamp)
+  ) {
+    return null;
+  }
+  const observed = Date.parse(stamp);
+  if (
+    !Number.isFinite(observed) ||
+    observed > now ||
+    now - observed >= SESSION_FRESHNESS_MS
+  ) {
+    return null;
+  }
+  const { year, month, day, time } = getShanghaiDateParts(new Date(observed));
+  const date = [year, month, day].join('-');
+  const today = getShanghaiDateParts(new Date(now));
+  if (
+    date !== [today.year, today.month, today.day].join('-') ||
+    session.market_date !== date ||
+    session.is_open !== (session.status === 'open')
+  ) {
+    return null;
+  }
+  switch (session.status) {
+    case 'pre_open':
+    case 'open':
+    case 'midday_break':
+    case 'after_close':
+    case 'non_trading_day':
+      return { phase: session.status, date, time } as const;
+    default:
+      return null;
+  }
 }
 
 function status(

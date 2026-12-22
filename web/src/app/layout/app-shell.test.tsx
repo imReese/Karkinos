@@ -402,7 +402,8 @@ test('keeps one branded lockup per responsive shell context', async () => {
   expect(sidebarBrand.className).toContain('whitespace-nowrap');
   expect(sidebarBrand.className).toContain('truncate');
   expect(sidebarBrand.closest('.app-brand-lockup')).toBeTruthy();
-  expect(await screen.findByText('Quant workbench')).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Market session' })).toBeTruthy();
+  expect(screen.queryByText('Quant workbench')).toBeNull();
   expect(toolbarBrand.closest('.app-toolbar-brand')).toBeTruthy();
   expect(toolbarBrand.closest('.app-toolbar-brand')?.className).toContain(
     'xl:hidden',

@@ -6,6 +6,8 @@ import { usePreferences } from '../../shared/preferences/context';
 import { useCopy } from '../copy';
 import { useToolbarStatusController } from './use-toolbar-status-controller';
 
+const DESKTOP_NAVIGATION = '(min-width: 1280px)';
+
 export function useAppShellController() {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
@@ -13,6 +15,9 @@ export function useAppShellController() {
   const { locale, setLocale, theme, setTheme } = usePreferences();
   const copy = useCopy();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [desktop, setDesktop] = useState(
+    () => window.matchMedia(DESKTOP_NAVIGATION).matches,
+  );
   const [desktopNavExpanded, setDesktopNavExpanded] = useState(true);
   const [commandOpen, setCommandOpen] = useState(false);
   const mobileNavRef = useRef<HTMLElement | null>(null);
@@ -23,7 +28,12 @@ export function useAppShellController() {
     new Map<string, { left: number; top: number }>(),
   );
   const showFinancialStatus = true;
-  const status = useToolbarStatusController(copy, locale, showFinancialStatus);
+  const status = useToolbarStatusController(
+    copy,
+    locale,
+    showFinancialStatus,
+    desktop ? desktopNavExpanded : mobileNavOpen,
+  );
 
   useLayoutEffect(() => {
     const content = contentRef.current;
@@ -88,12 +98,14 @@ export function useAppShellController() {
   }, [mobileNavOpen]);
 
   useEffect(() => {
-    const desktop = window.matchMedia('(min-width: 1280px)');
-    const closeAtDesktop = () => {
-      if (desktop.matches) setMobileNavOpen(false);
+    const media = window.matchMedia(DESKTOP_NAVIGATION);
+    const syncNavigation = () => {
+      setDesktop(media.matches);
+      if (media.matches) setMobileNavOpen(false);
     };
-    desktop.addEventListener('change', closeAtDesktop);
-    return () => desktop.removeEventListener('change', closeAtDesktop);
+    syncNavigation();
+    media.addEventListener('change', syncNavigation);
+    return () => media.removeEventListener('change', syncNavigation);
   }, []);
 
   useEffect(() => {

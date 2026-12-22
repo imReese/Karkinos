@@ -1,25 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
-import { apiClient } from '../api/client';
-import { visiblePersistedProjectionRefetchInterval } from '../api/query-policy';
+import { useSystemReadinessQuery } from '../api/system-readiness';
 import { formatTimestamp, formatValuationTimestamp } from '../format';
 import { useCopy } from '../i18n/context';
-
-interface Readiness {
-  valuation_snapshot_id: string | null;
-  market_session?: {
-    status?: string;
-    is_open?: boolean;
-    latest_completed_trade_date?: string;
-  };
-  subsystems: {
-    valuation_read: {
-      status: string;
-      as_of: string | null;
-      latest_attempt: { status: string; updated_at?: string } | null;
-      blockers: string[];
-    };
-  };
-}
 
 export function PublicationStatus({
   snapshotId,
@@ -31,13 +12,7 @@ export function PublicationStatus({
   showAsOf?: boolean;
 }) {
   const { common: copy } = useCopy();
-  const query = useQuery({
-    queryKey: ['system-readiness'],
-    queryFn: () => apiClient<Readiness>('/api/health/readiness'),
-    enabled: Boolean(snapshotId),
-    staleTime: 10_000,
-    refetchInterval: visiblePersistedProjectionRefetchInterval,
-  });
+  const query = useSystemReadinessQuery(Boolean(snapshotId));
   if (!snapshotId) return null;
   const state = query.data?.subsystems?.valuation_read;
   const sameSnapshot = query.data?.valuation_snapshot_id === snapshotId;

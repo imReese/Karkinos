@@ -116,6 +116,77 @@ test('desktop shell defaults to labeled business groups and remains collapsible'
   }
 });
 
+test('session, compact rail and mobile drawer retain the same portfolio context', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const stamp = '2026-12-21T21:20:00+08:00';
+  await page.clock.setFixedTime(new Date(stamp));
+  await page.addInitScript(() =>
+    window.localStorage.setItem('karkinos.locale', 'zh'),
+  );
+  await page.route('**/api/health/readiness', (route) =>
+    route.fulfill({
+      json: {
+        as_of: stamp,
+        market_session: {
+          market_date: '2026-12-21',
+          status: 'after_close',
+          is_open: false,
+        },
+      },
+    }),
+  );
+  await page.goto('/portfolio');
+  const sidebar = page.locator('#app-shell-navigation');
+  await expect(sidebar.getByText('已收盘')).toBeVisible();
+  await expect(sidebar.getByText('晚间复盘')).toBeVisible();
+  const navigation = sidebar.getByRole('navigation');
+  await expect(navigation.getByRole('link')).toHaveCount(11);
+  expect(
+    await navigation.evaluate((n) => n.scrollHeight - n.clientHeight),
+  ).toBe(0);
+  const toggle = sidebar.getByRole('button', { name: '关闭导航' });
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(sidebar).toHaveAttribute('data-desktop-expanded', 'false');
+  await expect(sidebar.getByText('已收盘')).toBeHidden();
+  const active = sidebar.getByRole('link', { name: '组合', exact: true });
+  await expect(active).toHaveAttribute('aria-current', 'page');
+  await expect.poll(() => sidebar.evaluate((el) => el.offsetWidth)).toBe(56);
+  const offset = await page
+    .getByTestId('sidebar-nav-portfolio-icon')
+    .evaluate((icon) => {
+      const bounds = icon.getBoundingClientRect();
+      const rail = icon.closest('aside')!.getBoundingClientRect();
+      return Math.abs(
+        bounds.left + bounds.width / 2 - rail.left - rail.width / 2,
+      );
+    });
+  expect(offset).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
+  await expect(active).toBeFocused();
+  await expect(active.getByText('组合')).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByTestId('mobile-navigation-toggle').click();
+  await expect(active.getByText('组合')).toBeVisible();
+  await expect(sidebar.getByText('已收盘')).toBeVisible();
+  const rows = await navigation
+    .getByRole('link')
+    .evaluateAll((links) => links.map((link) => link.getBoundingClientRect()));
+  expect(
+    rows.every(
+      (row, i) =>
+        row.height >= 44 && (i === 0 || row.top >= rows[i - 1].bottom),
+    ),
+  ).toBe(true);
+  await sidebar.getByRole('link', { name: '风控' }).click();
+  await expect(page).toHaveURL(/\/risk$/);
+  await expect(sidebar).toBeHidden();
+  await expect(page.locator('.app-shell-main')).not.toHaveAttribute('inert');
+});
+
 test('laptop routes defer toolbar projections until the compact status entry opens', async ({
   page,
 }) => {

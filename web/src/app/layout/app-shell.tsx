@@ -27,6 +27,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <AppShellSidebar
           copy={shell.copy}
           desktopNavExpanded={shell.desktopNavExpanded}
+          session={shell.status.session}
           locale={shell.locale}
           mobileNavCloseRef={shell.mobileNavCloseRef}
           mobileNavOpen={shell.mobileNavOpen}
