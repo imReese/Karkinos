@@ -2496,6 +2496,8 @@ test('daily diagnostics loads on demand and separates service status from blocke
             missing_exchanges: ['BSE'],
             halted: 80,
             archived_halts: 71,
+            exchange_halts: 9,
+            no_transactions: 4,
             unverified: 110,
             missing_bars: 8,
             conflicts: 2,
@@ -2596,6 +2598,8 @@ test('daily diagnostics loads on demand and separates service status from blocke
     within(panel).getByText(/有交易记录但缺日线 8 · 状态待核实 110 · 冲突 2/),
   ).toBeVisible();
   expect(within(panel).getByText(/其中归档核实停牌 71/)).toBeVisible();
+  expect(within(panel).getByText(/其中交易所补证停牌 9/)).toBeVisible();
+  expect(within(panel).getByText(/北交所无成交 4 个证券交易日/)).toBeVisible();
   expect(
     within(panel).getByText(/主库日线 · fixture.*每日 158–166 条/),
   ).toBeVisible();

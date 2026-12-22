@@ -44,6 +44,8 @@ export type DailyDiagnostics = {
     exchanges?: Record<string, number>;
     halted?: number;
     archived_halts?: number | null;
+    exchange_halts?: number | null;
+    no_transactions?: number | null;
     conflicts?: number | null;
     missing_bars?: number | null;
     unverified?: number | null;

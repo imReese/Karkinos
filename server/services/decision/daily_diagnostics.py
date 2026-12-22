@@ -201,6 +201,8 @@ def _coverage(db, expected):
         "exchanges": stats.get("uncovered_symbol_sessions_by_exchange") or {},
         "halted": stats.get("verified_halt_session_count"),
         "archived_halts": stats.get("archived_halt_count"),
+        "exchange_halts": stats.get("exchange_halt_count"),
+        "no_transactions": stats.get("no_transaction_count"),
         "conflicts": stats.get("trading_status_conflict_count"),
         "missing_bars": stats.get("missing_bar_count"),
         "unverified": stats.get("unverified_session_count"),

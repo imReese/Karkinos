@@ -649,6 +649,17 @@ function marketDiagnostics(
                 : 'Of which verified from archives · ') +
               history.archived_halts.toLocaleString()
             : null,
+          history.exchange_halts
+            ? (zh
+                ? '其中交易所补证停牌 '
+                : 'Of which verified by historical exchange notices · ') +
+              history.exchange_halts.toLocaleString()
+            : null,
+          history.no_transactions
+            ? zh
+              ? `北交所无成交 ${history.no_transactions} 个证券交易日，单独统计`
+              : `BSE sessions with no transactions · ${history.no_transactions} (counted separately)`
+            : null,
           ...(receipt_inventory?.ranges ?? []).map((r) =>
             [
               zh ? '主库日线' : 'Daily batches',
