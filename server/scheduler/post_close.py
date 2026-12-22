@@ -21,7 +21,7 @@ from server.services.market.calendar import (
     resolve_latest_verified_closed_trading_date,
 )
 from server.services.market.fund_nav import (
-    is_confirmed_fund_nav_quote,
+    has_confirmed_fund_nav,
     refresh_fund_nav_quotes,
 )
 from server.services.market.hours import get_shanghai_now
@@ -650,12 +650,8 @@ class SchedulerPostCloseMixin:
         )
         try:
             completed = all(
-                is_confirmed_fund_nav_quote(
-                    self._db.get_latest_quote_sync(
-                        symbol,
-                        asset_type=InstrumentType.OPEN_END_FUND.value,
-                    ),
-                    target_date=confirmation_target_date,
+                has_confirmed_fund_nav(
+                    self._db, symbol, target_date=confirmation_target_date
                 )
                 for symbol in fund_symbols
             )
@@ -684,6 +680,6 @@ class SchedulerPostCloseMixin:
 
 __all__ = [
     "SchedulerPostCloseMixin",
-    "is_confirmed_fund_nav_quote",
+    "has_confirmed_fund_nav",
     "refresh_fund_nav_quotes",
 ]

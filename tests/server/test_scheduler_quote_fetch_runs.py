@@ -2170,6 +2170,46 @@ def test_scheduler_retries_fund_confirmation_until_all_targets_persisted(
     ]
 
 
+def test_previous_nav_confirmation_keeps_newer_estimate_without_refetch(
+    tmp_path, monkeypatch
+):
+    from server.scheduler import TradingScheduler
+    from server.services.market import fund_nav
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    symbol = Symbol("019998")
+    scheduler = TradingScheduler(_scheduler_config(), FakeBridge(), db=db)
+    scheduler._watchlist = [(symbol, AssetClass.FUND)]
+    scheduler._instruments = {symbol: make_open_end_fund(symbol, "示例基金")}
+    for day, source, status, price in (
+        ("2026-06-17", "eastmoney_fund_page", "confirmed", 2.5),
+        ("2026-06-18", "sina_fund_estimate", "estimated", 2.6),
+    ):
+        db.save_quote_snapshot_sync(
+            symbol=symbol,
+            asset_class="open_end_fund",
+            price=price,
+            volume=None,
+            timestamp=f"{day}T15:00:00+08:00",
+            quote_source=source,
+            provider_status="live",
+            quote_status=status,
+            nav_date="2026-06-17",
+        )
+    monkeypatch.setattr(
+        fund_nav, "_fund_nav_sources", lambda *_: pytest.fail("unnecessary fetch")
+    )
+    assert scheduler._sync_fund_nav_quotes(
+        confirmation_only=True,
+        captured_at=datetime(2026, 6, 18, 15, 15),
+        target_date="2026-06-17",
+    )
+    assert db.get_latest_quote_sync(symbol)["quote_status"] == "estimated"
+    assert scheduler._latest_quotes[symbol]["price"] == 2.6
+    assert not fund_nav.has_confirmed_fund_nav(db, symbol, target_date="2026-06-18")
+
+
 def test_scheduler_catches_up_previous_trade_date_fund_nav_after_midnight(
     monkeypatch,
     tmp_path,

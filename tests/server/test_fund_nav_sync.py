@@ -245,6 +245,29 @@ def test_confirmation_only_skips_same_day_confirmed_nav_even_after_ttl(
     assert result.failed == {}
 
 
+def test_conflicting_published_prices_cannot_complete_nav_confirmation():
+    from server.services.market.fund_nav import has_confirmed_fund_nav
+
+    day = "2026-06-12"
+    quote = dict(
+        nav_date=day,
+        price=2.5,
+        quote_source="tushare_fund_nav",
+        provider_status="live",
+        quote_status="confirmed",
+        timestamp=f"{day}T15:00:00+08:00",
+    )
+    db = SimpleNamespace(
+        list_fund_quote_precedence_facts_sync=lambda *args, **kwargs: {
+            "latest_quote": quote,
+            "published_nav_rows": [
+                dict(quote, price=2.6, quote_source="eastmoney_fund_page")
+            ],
+        }
+    )
+    assert not has_confirmed_fund_nav(db, "019999", target_date=day)
+
+
 def test_confirmation_only_refetches_target_date_nonconfirmed_nav_after_midnight(
     monkeypatch,
     tmp_path,

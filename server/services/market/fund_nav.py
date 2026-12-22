@@ -193,18 +193,9 @@ def _fund_quote_due(
     *,
     now: datetime,
     ttl_seconds: int,
-    confirmation_only: bool = False,
-    target_date: str | None = None,
 ) -> bool:
-    if ttl_seconds <= 0:
+    if ttl_seconds <= 0 or not quote:
         return True
-    if not quote:
-        return True
-    if confirmation_only:
-        return not is_confirmed_fund_nav_quote(
-            quote,
-            target_date=target_date or get_shanghai_now(now).date().isoformat(),
-        )
     timestamp = _parse_timestamp(
         quote.get("timestamp")
         or quote.get("quote_timestamp")
@@ -436,7 +427,7 @@ def _read_fund_precedence_facts(
     db: Any,
     symbol: str,
     *,
-    quote_timestamp: str,
+    quote_timestamp: str | None,
     nav_date: str,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
     if db is None:
@@ -463,6 +454,8 @@ def _read_fund_precedence_facts(
     if latest is None:
         return None, [], []
     published_rows = [latest] if _is_healthy_published_nav_fact(latest) else []
+    if quote_timestamp is None:
+        return latest, published_rows, []
     same_instant_rows = (
         [latest]
         if quote_instant_storage_key(
@@ -472,6 +465,32 @@ def _read_fund_precedence_facts(
         else []
     )
     return latest, published_rows, same_instant_rows
+
+
+def has_confirmed_fund_nav(db: Any, symbol: str, *, target_date: str) -> bool:
+    """A newer intraday estimate must not hide a published NAV for an earlier day."""
+    latest, published, _ = _read_fund_precedence_facts(
+        db, symbol, quote_timestamp=None, nav_date=target_date
+    )
+    if latest:
+        published.append(latest)
+    peers = [
+        row
+        for row in published
+        if _effective_fund_nav_date(row) == target_date
+        and _is_healthy_published_nav_fact(row)
+    ]
+    confirmed = next(
+        (
+            row
+            for row in peers
+            if is_confirmed_fund_nav_quote(row, target_date=target_date)
+        ),
+        None,
+    )
+    return confirmed is not None and all(
+        "price" not in quote_authority_conflict_fields(confirmed, row) for row in peers
+    )
 
 
 def _has_conflicting_published_navs(rows: list[dict[str, Any]]) -> bool:
@@ -717,24 +736,15 @@ def refresh_fund_nav_quotes(
 
     due_symbols = []
     for symbol in fund_symbols:
-        current_quote = latest_quotes.get(symbol)
         if confirmation_only:
-            persisted_reader = getattr(db, "get_latest_quote_sync", None)
-            try:
-                current_quote = (
-                    persisted_reader(symbol, asset_type="open_end_fund")
-                    if callable(persisted_reader)
-                    else None
-                )
-            except Exception:
-                current_quote = None
-        if _fund_quote_due(
-            current_quote,
-            now=current,
-            ttl_seconds=ttl_seconds,
-            confirmation_only=confirmation_only,
-            target_date=confirmation_target_date,
-        ):
+            due = ttl_seconds <= 0 or not has_confirmed_fund_nav(
+                db, symbol, target_date=confirmation_target_date
+            )
+        else:
+            due = _fund_quote_due(
+                latest_quotes.get(symbol), now=current, ttl_seconds=ttl_seconds
+            )
+        if due:
             due_symbols.append(symbol)
         else:
             result.skipped.append(symbol)
@@ -1021,6 +1031,7 @@ __all__ = [
     "FUND_NAV_SYNC_TTL_SECONDS",
     "FundNavSyncIdempotencyConflict",
     "FundNavSyncResult",
+    "has_confirmed_fund_nav",
     "is_confirmed_fund_nav_quote",
     "refresh_fund_nav_quotes",
 ]
