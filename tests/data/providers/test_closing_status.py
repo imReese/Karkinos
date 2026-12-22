@@ -44,19 +44,20 @@ def _quote(code, provider, changes=None):
     return f'{prefix}{code}="{sep.join(row)}";\n'.encode("gb18030")
 
 
-def _notice(symbol):
+def _notice(symbol, *, start=START):
     return {
         "SECURITY_CODE": symbol,
         "SECUCODE": symbol + (".SH" if symbol.startswith("6") else ".SZ"),
-        "SUSPEND_START_TIME": f"{START} 09:30:00",
-        "SUSPEND_START_DATE": f"{START} 00:00:00",
+        "SUSPEND_START_TIME": f"{start} 09:30:00",
+        "SUSPEND_START_DATE": f"{start} 00:00:00",
         "SUSPEND_EXPIRE": "连续停牌",
         "SUSPEND_END_TIME": None,
     }
 
 
 @pytest.fixture
-def evidence(tmp_path, monkeypatch):
+def evidence(tmp_path, monkeypatch, request):
+    start = getattr(request, "param", START)
     params = szse_memo_suspension.session_request(DAY, "300001")["params"]
 
     def conditions(body):
@@ -65,13 +66,13 @@ def evidence(tmp_path, monkeypatch):
                 field["defaultValue"] = params[field["name"]]
 
     objects, sz = szse.capture(
-        tmp_path, [szse.row(f"{START} 开市", zqdm="300001")], body_change=conditions
+        tmp_path, [szse.row(f"{start} 开市", zqdm="300001")], body_change=conditions
     )
     _, sh = sse._capture(
         tmp_path,
         rows=[
             sse._row(
-                startStopDate=START.strftime("%Y%m%d"), endStopDate="", endStopReason=""
+                startStopDate=start.strftime("%Y%m%d"), endStopDate="", endStopReason=""
             )
         ],
     )
@@ -84,7 +85,7 @@ def evidence(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr("requests.get", get)
-    notices = [_notice(code[2:]) for code in CODES]
+    notices = [_notice(code[2:], start=start) for code in CODES]
     monkeypatch.setattr(
         eastmoney_suspension,
         "_download",
@@ -118,6 +119,7 @@ def evidence(tmp_path, monkeypatch):
     return objects, collect, responses, notices
 
 
+@pytest.mark.parametrize("evidence", [START, DAY], indirect=True)
 def test_continuations_bind_both_exchange_pages_and_closing_observations(
     evidence, monkeypatch
 ):
@@ -172,6 +174,7 @@ def test_continuations_bind_both_exchange_pages_and_closing_observations(
         ("tencent", {5: "10.00"}),
     ],
 )
+@pytest.mark.parametrize("evidence", [START, DAY], indirect=True)
 def test_stale_traded_or_conflicting_closes_cannot_confirm_an_open_notice(
     evidence, provider, changes
 ):

@@ -1,4 +1,4 @@
-"""Dated closing observations for previously announced continuous suspensions.
+"""Dated closing observations for continuous suspensions effective by the open.
 
 Neither a missing bar nor a zero-volume quote proves a halt. Both closing
 feeds must explicitly flag suspension for the same instrument and session.

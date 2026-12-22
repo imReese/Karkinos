@@ -64,7 +64,7 @@ def _read(store, capture, day, keys) -> _ExchangePage:
         raise ValueError("stock_master_status_source_invalid")
     observations = statuses.get(day, {})
     # Keep the native replay's unknown marker intact. Only an unambiguous
-    # continuous notice starting before this session can use closing evidence.
+    # continuous notice effective by the open may use both closing feeds.
     candidates = {k.symbol for k, v in observations.items() if v == "unknown"}
     starts = {}
     page_status = observations
@@ -109,7 +109,7 @@ def _read(store, capture, day, keys) -> _ExchangePage:
                 starts[symbol] = date.fromisoformat(row["tpkssj"].removesuffix(" 开市"))
     return _ExchangePage(
         observations,
-        {s: d for s, d in starts.items() if d < day},
+        {s: d for s, d in starts.items() if d <= day},
         {k.symbol: v for k, v in page_status.items()},
     )
 

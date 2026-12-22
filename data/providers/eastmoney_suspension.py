@@ -94,7 +94,6 @@ def _observations(body, day, symbols, captured_at):
             observations[symbol] = "open"
             if (
                 row.get("SUSPEND_EXPIRE") == "连续停牌"
-                and start.date() < day
                 and start.time() == time(9, 30)
                 and row.get("SUSPEND_START_DATE") == f"{start.date()} 00:00:00"
                 and (end is None or end.date() > day)
