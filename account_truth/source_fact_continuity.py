@@ -16,8 +16,10 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime
+from itertools import pairwise
 from typing import Any, Sequence
 
+from account_truth.broker_evidence import BrokerEvidenceRepository
 from account_truth.broker_statement_roll_forward import (
     DAILY_SNAPSHOT_ROLL_FORWARD_EVENT_PREFIX,
 )
@@ -213,7 +215,7 @@ def assess_account_truth_source_fact_continuity(
 
 def assess_account_truth_source_fact_history_continuity(
     *,
-    repository: Any,
+    repository: BrokerEvidenceRepository,
     current_import: Any,
     reviewed_import: Any,
     limit: int = 1000,
@@ -239,22 +241,28 @@ def assess_account_truth_source_fact_history_continuity(
         return _blocked_history(blockers)
 
     chronological = list(reversed(imports[current_index : reviewed_index + 1]))
+    # Adjacent transitions share their middle import. Stream the history
+    # so only the two batches needed for the current comparison stay live.
+    batches = repository.iter_events_by_import(
+        _event_source_id(item) for item in chronological
+    )
+    history = zip(chronological, batches, strict=True)
     assessments: list[dict[str, object]] = []
-    for previous, current in zip(chronological, chronological[1:]):
+    for (previous, previous_events), (current, current_events) in pairwise(history):
         assessment = assess_account_truth_source_fact_continuity(
             current_import=current,
-            current_events=_events_for_import(repository, current),
+            current_events=current_events,
             reviewed_import=previous,
-            reviewed_events=_events_for_import(repository, previous),
+            reviewed_events=previous_events,
             require_current_derived_snapshot=True,
         )
         assessments.append(assessment)
         blockers.extend(str(item) for item in assessment.get("blockers") or [])
     direct = assess_account_truth_source_fact_continuity(
         current_import=current_import,
-        current_events=_events_for_import(repository, current_import),
+        current_events=repository.list_events(_event_source_id(current_import)),
         reviewed_import=reviewed_import,
-        reviewed_events=_events_for_import(repository, reviewed_import),
+        reviewed_events=repository.list_events(_event_source_id(reviewed_import)),
         require_current_derived_snapshot=(
             current_import.import_run_id != reviewed_import.import_run_id
         ),
@@ -392,12 +400,10 @@ def _derived_snapshot_date(lineage: dict[str, object]) -> str | None:
         return None
 
 
-def _events_for_import(repository: Any, import_run: Any) -> list[Any]:
-    return list(
-        repository.list_events(
-            getattr(import_run, "duplicate_of_import_run_id", None)
-            or import_run.import_run_id
-        )
+def _event_source_id(import_run: Any) -> str:
+    return (
+        getattr(import_run, "duplicate_of_import_run_id", None)
+        or import_run.import_run_id
     )
 
 

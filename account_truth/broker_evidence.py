@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Iterator
+from typing import Iterable, Iterator
 
 from account_truth.broker_statement import (
     BROKER_STATEMENT_EVENT_TYPES,
@@ -302,19 +302,30 @@ class BrokerEvidenceRepository:
         return existing
 
     def list_events(self, import_run_id: str) -> list[StoredBrokerEvidenceEvent]:
+        (events,) = self.iter_events_by_import((import_run_id,))
+        return events
+
+    def iter_events_by_import(
+        self, import_run_ids: Iterable[str]
+    ) -> Iterator[list[StoredBrokerEvidenceEvent]]:
+        """Read ordered event batches from one validated, read-only snapshot."""
         with self._read_connection() as conn:
-            if conn is None:
-                return []
-            rows = conn.execute(
-                """
-                SELECT *
-                FROM broker_evidence_events
-                WHERE import_run_id = ?
-                ORDER BY row_number ASC, id ASC
-                """,
-                (import_run_id,),
-            ).fetchall()
-        return [self._event_from_row(row) for row in rows]
+            if conn is not None:
+                conn.execute("BEGIN")
+            for import_run_id in import_run_ids:
+                if conn is None:
+                    yield []
+                    continue
+                rows = conn.execute(
+                    """
+                    SELECT *
+                    FROM broker_evidence_events
+                    WHERE import_run_id = ?
+                    ORDER BY row_number ASC, id ASC
+                    """,
+                    (import_run_id,),
+                )
+                yield [self._event_from_row(row) for row in rows]
 
     def list_import_runs(self, *, limit: int = 50) -> list[BrokerImportRun]:
         with self._read_connection() as conn:

@@ -272,6 +272,39 @@ def test_broker_evidence_repository_migrates_legacy_order_identity_columns(
     assert row == ("", "")
 
 
+def test_import_history_keeps_one_snapshot_and_rechecks_later_reads(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "account-truth.db"
+    repository = BrokerEvidenceRepository(db_path)
+    first = repository.save_preview(
+        parse_broker_statement_csv(ALL_EVENT_TYPES_STATEMENT)
+    )
+    last = repository.save_preview(
+        parse_broker_statement_csv(OPTIONAL_COMPONENT_STATEMENT)
+    )
+    first_events = repository.list_events(first.import_run_id)
+    last_events = repository.list_events(last.import_run_id)
+    assert first_events and last_events
+    with sqlite3.connect(db_path) as writer:
+        writer.execute("PRAGMA journal_mode = WAL")
+        batches = repository.iter_events_by_import(
+            [first.import_run_id, "missing", last.import_run_id]
+        )
+        assert next(batches) == first_events
+        writer.execute(
+            "UPDATE broker_evidence_events SET quantity = 'NaN' WHERE import_run_id = ?",
+            (last.import_run_id,),
+        )
+        writer.commit()
+        assert list(batches) == [[], last_events]
+
+    with pytest.raises(
+        BrokerEvidenceReadRejected, match="broker_evidence_record_invalid"
+    ):
+        repository.list_events(last.import_run_id)
+
+
 def test_broker_evidence_repository_rejects_malformed_persisted_records(
     tmp_path: Path,
 ) -> None:
