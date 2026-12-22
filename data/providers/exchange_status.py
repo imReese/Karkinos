@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from core.types import InstrumentKey, InstrumentType
 from data.market.capture import (
@@ -13,6 +13,7 @@ from data.market.capture import (
     read_provider_capture,
     read_provider_raw_payload,
 )
+from data.market.provider_requests import ProviderRequestDeferred, provider_call
 from data.providers import sse_suspension as sse
 from data.providers import szse_memo_suspension as szse
 from data.providers.akshare_sdk import provider_network_env
@@ -40,12 +41,46 @@ class _ExchangePage:
     all_markers: dict[str, str]
 
 
+def _adjacent_request(day):
+    request = sse.session_request(day)
+    request["params"]["startStopDate"] = (day - timedelta(days=1)).strftime("%Y%m%d")
+    return request
+
+
+def _adjacent_start(rows, day):
+    """An explicit full-day WH followed immediately by LXTP can form one interval."""
+    if len(rows) != 2:
+        return None
+    prior, current = sorted(rows, key=lambda r: r["startStopDate"])
+    yesterday = day - timedelta(days=1)
+    if (
+        prior["controlType"] == current["controlType"] == "TR"
+        and prior["type"] == "LSTP"
+        and prior["stopTime"] == "WH"
+        and prior["startStopDate"]
+        == prior["endStopDate"]
+        == yesterday.strftime("%Y%m%d")
+        and current["type"] == "LXTP"
+        and not current["stopTime"]
+        and current["startStopDate"] == day.strftime("%Y%m%d")
+        and not current["endStopDate"]
+        and not current["endStopReason"]
+        and prior["stopReason"]
+        and prior["stopReason"] == current["stopReason"]
+        and prior["productName"]
+        and prior["productName"] == current["productName"]
+    ):
+        return yesterday
+    return None
+
+
 def _read(store, capture, day, keys) -> _ExchangePage:
     request = json.loads(capture.request_json)
     scoped = "stock_master_symbols" in request
     if capture.provider == "sse_suspension":
         request.pop("stock_master_symbols", None)
-        if request != sse.session_request(day):
+        adjacent = scoped and request == _adjacent_request(day)
+        if not adjacent and request != sse.session_request(day):
             raise ValueError("stock_master_sse_status_request_invalid")
         _, _, statuses = sse.read_sse_structured_suspension_status(
             store, capture.capture_ref, selected_instruments=keys
@@ -80,8 +115,20 @@ def _read(store, capture, day, keys) -> _ExchangePage:
                 if row["productCode"].startswith("6")
             }
             page_status = sse.page_statuses(
-                body["result"], all_stocks, day, day, capture.started_at
+                body["result"],
+                all_stocks,
+                day - timedelta(days=1) if adjacent else day,
+                day,
+                capture.started_at,
             ).get(day, {})
+        if adjacent:
+            for symbol in json.loads(capture.request_json)["stock_master_symbols"]:
+                start = _adjacent_start(
+                    [row for row in body["result"] if row["productCode"] == symbol], day
+                )
+                if start is None or symbol not in candidates:
+                    raise ValueError("stock_master_sse_interval_not_continuous")
+                starts[symbol] = start
         counts = Counter(row["productCode"] for row in body["result"])
         for row in body["result"]:
             symbol = row["productCode"]
@@ -167,7 +214,16 @@ def _closing_proofs(store, day, pages, checks):
     return confirmed
 
 
-def merge_exchange_halts(store, captures, trade_date, metadata, activity, close_checks):
+def merge_exchange_halts(
+    store,
+    captures,
+    trade_date,
+    metadata,
+    activity,
+    close_checks,
+    *,
+    continuous_since=None,
+):
     """Only complete, uncontradicted session facts may exclude a stock."""
     if not trade_date:
         raise ValueError("stock_master_status_session_missing")
@@ -208,6 +264,56 @@ def merge_exchange_halts(store, captures, trade_date, metadata, activity, close_
                 status_capture_id=cid,
             )
 
+    if continuous_since is not None:
+        for symbol, cid in confirmed.items():
+            continuous_since[symbol] = pages[cid].continuing[symbol]
+
+
+def _download(request, referer):
+    import requests
+
+    with provider_network_env():
+        response = requests.get(
+            **request, headers={"Referer": referer}, timeout=8, allow_redirects=False
+        )
+        response.raise_for_status()
+        return response.content
+
+
+def capture_notice(store, provider, request, now, *, symbols=None):
+    """The same budget and immutable native bytes serve current and historical checks."""
+    if provider == "sse_suspension":
+        endpoint = "sse.suspension"
+        referer = "https://www.sse.com.cn/disclosure/dealinstruc/suspension/stock/"
+        adapter, fmt = (
+            sse.SSE_STRUCTURED_SUSPENSION_ADAPTER_VERSION,
+            sse.SSE_STRUCTURED_SUSPENSION_PAYLOAD_FORMAT,
+        )
+    elif provider == "szse_memo":
+        endpoint = "szse.memo"
+        referer = "https://www.szse.cn/disclosure/deal/memo/"
+        adapter, fmt = szse.SZSE_MEMO_ADAPTER_VERSION, szse.SZSE_MEMO_PAYLOAD_FORMAT
+    else:
+        raise ValueError("stock_master_status_source_invalid")
+    started = now()
+    raw = provider_call(endpoint, _download, request, referer)
+    if provider == "sse_suspension" and symbols is not None:
+        request = {
+            **request,
+            "stock_master_symbols": sorted(s for s in symbols if s.startswith("6")),
+        }
+    return capture_provider_payload(
+        store,
+        provider=provider,
+        operation="suspension_status_probe",
+        request=request,
+        raw_payload=raw,
+        adapter_version=adapter,
+        payload_format=fmt,
+        started_at=started,
+        completed_at=now(),
+    )
+
 
 def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
     """Return only captures with positive evidence. Absence never establishes status."""
@@ -218,59 +324,18 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
     keys = tuple(InstrumentKey(s, InstrumentType.STOCK) for s in sorted(symbols))
     requests_to_make = []
     if any(s.startswith("6") for s in symbols):
-        requests_to_make.append(
-            (
-                "sse_suspension",
-                sse.session_request(day),
-                "https://www.sse.com.cn/disclosure/dealinstruc/suspension/stock/",
-                sse.SSE_STRUCTURED_SUSPENSION_ADAPTER_VERSION,
-                sse.SSE_STRUCTURED_SUSPENSION_PAYLOAD_FORMAT,
-            )
-        )
+        requests_to_make.append(("sse_suspension", sse.session_request(day)))
     shenzhen = sorted(s for s in symbols if s.startswith(("00", "30")))
     for symbol in shenzhen[:_MAX_SHENZHEN_REQUESTS]:
-        requests_to_make.append(
-            (
-                "szse_memo",
-                szse.session_request(day, symbol),
-                "https://www.szse.cn/disclosure/deal/memo/",
-                szse.SZSE_MEMO_ADAPTER_VERSION,
-                szse.SZSE_MEMO_PAYLOAD_FORMAT,
-            )
-        )
+        requests_to_make.append(("szse_memo", szse.session_request(day, symbol)))
     pages = {}
     markers = {}
     failures = set()
-    for provider, request, referer, adapter, fmt in requests_to_make:
-        started = now()
+    for provider, request in requests_to_make:
         try:
-            with provider_network_env():
-                response = requests.get(
-                    **request, headers={"Referer": referer}, timeout=8
-                )
-                response.raise_for_status()
-        except requests.RequestException:
-            failures.add(provider)
-            continue
-        capture = capture_provider_payload(
-            store,
-            provider=provider,
-            operation="suspension_status_probe",
-            request={
-                **request,
-                "stock_master_symbols": sorted(s for s in symbols if s.startswith("6")),
-            }
-            if provider == "sse_suspension"
-            else request,
-            raw_payload=response.content,
-            adapter_version=adapter,
-            payload_format=fmt,
-            started_at=started,
-            completed_at=now(),
-        )
-        try:
+            capture = capture_notice(store, provider, request, now, symbols=symbols)
             page = _read(store, capture, day, keys)
-        except ValueError:
+        except (requests.RequestException, ProviderRequestDeferred, ValueError):
             failures.add(provider)
             continue
         pages[capture.capture_id] = page
@@ -299,6 +364,32 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
             store, store.resolve_ref(comparison["capture_id"])
         )
         eligible = _matching_notices(store, check, day, admitted)
+        if not eligible and not refs:
+            # Some feeds combine yesterday's full-day notice with a new
+            # continuous suspension. Require both records in one scoped page.
+            _, ongoing = read_suspensions(store, check, day, set(markers))
+            adjacent = {
+                s
+                for page in admitted.values()
+                for s, start in page.continuing.items()
+                if s.startswith("6")
+                and start == day
+                and ongoing.get(s) == day - timedelta(days=1)
+            }
+            if adjacent:
+                try:
+                    joined = capture_notice(
+                        store,
+                        "sse_suspension",
+                        _adjacent_request(day),
+                        now,
+                        symbols=adjacent,
+                    )
+                    admitted = {joined.capture_id: _read(store, joined, day, keys)}
+                    eligible = _matching_notices(store, check, day, admitted)
+                    comparison["exchange_capture_ids"].extend(admitted)
+                except (requests.RequestException, ProviderRequestDeferred, ValueError):
+                    failures.add("sse_suspension")
         # Keep one bounded request per feed. Later passes see only unresolved gaps.
         eligible = set(sorted(eligible)[:MAX_CLOSING_SYMBOLS])
         if eligible:

@@ -376,3 +376,56 @@ def test_legacy_unscoped_session_replays_without_modifying_the_capture(evidence)
         "300001",
         "600000",
     }
+
+
+@pytest.mark.parametrize("issue", [None, "break", "reason", "intraday", "no_close"])
+def test_full_previous_day_and_continuous_notice_need_exact_join(
+    tmp_path, monkeypatch, issue
+):
+    prior = DAY - timedelta(days=1)
+    stamp = prior.strftime("%Y%m%d")
+    previous = sse._row(
+        type="LSTP", stopTime="WH", startStopDate=stamp, endStopDate=stamp
+    )
+    current = sse._row(
+        startStopDate=DAY.strftime("%Y%m%d"), endStopDate="", endStopReason=""
+    )
+    if issue == "break":
+        previous["startStopDate"] = previous["endStopDate"] = START.strftime("%Y%m%d")
+    if issue == "reason":
+        previous["stopReason"] = "其他事项"
+    if issue == "intraday":
+        previous["stopTime"] = "AM"
+    notice = _notice("600000", start=prior)
+    objects = _shanghai_page(tmp_path, monkeypatch, [current], [notice])
+    _, first = sse._capture(tmp_path, rows=[current])
+    _, joined = sse._capture(tmp_path, rows=[current, previous])
+
+    def fetch(**kwargs):
+        cap = joined if kwargs["params"]["startStopDate"] == stamp else first
+        return SimpleNamespace(
+            content=read_provider_raw_payload(objects, cap),
+            raise_for_status=lambda: None,
+        )
+
+    monkeypatch.setattr("requests.get", fetch)
+
+    def closes(request):
+        provider = "sina" if "sinajs" in request["url"] else "tencent"
+        return _quote("sh600000", provider, {8: "10"} if issue == "no_close" else None)
+
+    monkeypatch.setattr(closing_status, "_download", closes)
+    refs, _, _ = capture_exchange_halts(
+        objects, trade_date=str(DAY), symbols={"600000"}, clock=lambda: master.NOW
+    )
+    if issue:
+        assert not refs
+        return
+    assert len(refs) == 4
+    _, roster, _, _ = master._capture(objects, roster_only=True)
+    starts = {}
+    rows, _, _ = read_official_stock_master_captures(
+        objects, [*roster, *refs], trade_date=DAY, continuous_since=starts
+    )
+    assert starts == {"600000": prior}
+    assert [r["symbol"] for r in rows if r.get("trade_status") == "0"] == ["600000"]

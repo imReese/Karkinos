@@ -107,7 +107,7 @@ class BseDailyBarProvider:
         self._fetch = fetch
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
-    def _request(self, session, params):
+    def request_official(self, session, params):
         if self._fetch is not None:
             return provider_call(_ENDPOINT, self._fetch, params)
         body = provider_call(_ENDPOINT, _read_http, session, params, initial=True)
@@ -137,7 +137,7 @@ class BseDailyBarProvider:
             if call is None:
                 params = request_for("bse_official", symbol)
                 try:
-                    body = self._request(session, params)
+                    body = self.request_official(session, params)
                 except (OSError, ProviderRequestDeferred) as exc:
                     raise DailyBarProviderUnavailableError(
                         "bse_daily_fetch_failed"

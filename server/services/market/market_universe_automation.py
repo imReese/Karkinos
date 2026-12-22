@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from time import sleep as default_sleep
 from typing import Any, Callable
 
@@ -28,6 +28,11 @@ from server.services.market.calendar import (
     validate_verified_market_calendar,
 )
 from server.services.market.history import history_session_symbols, market_history_start
+from server.services.market.history_status import (
+    collect_historical_status,
+    historical_observations,
+    reconcile_continuations,
+)
 from server.services.market.hours import get_shanghai_now
 from server.services.market.market_universe_coverage import (
     MARKET_UNIVERSE_COVERAGE_POLICY_ID,
@@ -422,6 +427,9 @@ class MarketUniverseAutomationService:
                     halts=verified_halts,
                     sessions=trading_dates,
                 )
+                provider_contacted = provider_contacted or bool(
+                    history_recovery.get("status_attempted")
+                )
                 remote_attempted += history_recovery.get("attempted", 0)
                 updated += history_recovery.get("updated", 0)
                 failed += history_recovery.get("failed", 0)
@@ -440,6 +448,7 @@ class MarketUniverseAutomationService:
                 if latest_master
                 and latest_master.get("snapshot_id") == snapshot.get("snapshot_id")
                 and not remote_attempted
+                and not history_recovery.get("status_run_id")
                 else None,
             )
             blockers = coverage["blockers"]
@@ -886,7 +895,7 @@ class MarketUniverseAutomationService:
                         except (ValueError, OSError):
                             scoped_symbols = set()
                     if verified_halts and market_date in verified_halts:
-                        halted_symbols.update(verified_halts[market_date].halted)
+                        halted_symbols.update(verified_halts[market_date].nontrading)
                         halted_symbols.update(verified_halts[market_date].conflicts)
                     covered = receipt_symbols | scoped_symbols | halted_symbols
                     missing_symbols = expected_symbols - covered
@@ -1038,6 +1047,7 @@ class MarketUniverseAutomationService:
     ) -> dict[str, Any]:
         """Rotate through verified historical gaps. A cursor is never proof of coverage."""
         previous = {}
+        last_status_attempt = None
         reader = getattr(self._db, "list_automation_runs_sync", None)
         if callable(reader):
             for row in reader(run_type="market_universe_sync", limit=48):
@@ -1046,21 +1056,16 @@ class MarketUniverseAutomationService:
                     if payload.get("daily_bar_provider") != provider:
                         continue
                     detail = payload.get("history_recovery")
-                    if isinstance(detail, dict) and isinstance(
-                        detail.get("last_day"), str
-                    ):
+                    if not isinstance(detail, dict):
+                        continue
+                    if last_status_attempt is None and detail.get("status_attempted"):
+                        last_status_attempt = detail
+                    if not previous and isinstance(detail.get("last_day"), str):
                         previous = detail
+                    if previous and last_status_attempt is not None:
                         break
                 except (ValueError, TypeError, AttributeError, KeyError):
                     continue
-        if previous.get("retry_at"):
-            try:
-                retry_at = datetime.fromisoformat(previous["retry_at"])
-                if retry_at.utcoffset() is not None and current < retry_at:
-                    return {"cooling_down": True, "retry_at": previous["retry_at"]}
-            except (ValueError, TypeError):
-                pass
-
         by_day = {
             r["trade_date"]: r for r in receipts if r.get("provider_name") == provider
         }
@@ -1075,18 +1080,24 @@ class MarketUniverseAutomationService:
         waiting = {}
         fingerprints = {}
         gaps = {}
+        unknown = {}
         for day in sessions:
             receipt = by_day.get(day)
-            if day >= trade_date or not receipt or "source_volumes" in receipt:
+            if day >= trade_date or not receipt:
                 continue
             status = halts.get(day, StockSessionStatus())
             additions = scopes.get(day, set())
             gap = session_gap(members, metadata, receipt, additions)
-            gap.difference_update(status.halted, status.conflicts)
+            gap.difference_update(status.nontrading, status.conflicts)
             if not gap:
                 continue
             known = set(receipt["symbols"]) | additions
-            if not (gap & status.active) and not missing_exchanges(gap, known):
+            absent = missing_exchanges(gap, known)
+            if not absent and (pending := gap - status.active - status.checked):
+                unknown[day] = pending
+            if "source_volumes" in receipt:
+                continue
+            if not (gap & status.active) and not absent:
                 signature = content_fingerprint(
                     {
                         "receipt": receipt.get("receipt_fingerprint"),
@@ -1101,10 +1112,41 @@ class MarketUniverseAutomationService:
                     continue
                 fingerprints[day] = signature
             gaps[day] = gap
+        # Price backoff must not starve newly available suspension evidence.
+        detail = {}
+        capture = getattr(
+            self._security_master_source, "capture_historical_status", None
+        )
+        if unknown and callable(capture):
+            detail = collect_historical_status(
+                self._db,
+                ContentAddressedObjectStore(
+                    self._data_store._root / "research" / "objects"
+                ),
+                capture,
+                unknown,
+                through=trade_date,
+                cursor=(last_status_attempt or {}).get("status_cursor"),
+            )
+            for day in detail.pop("checked_dates", ()):
+                # Replay the new facts before the next attempt to fetch these prices.
+                gaps.pop(day, None)
+        if previous.get("retry_at"):
+            try:
+                retry_at = datetime.fromisoformat(previous["retry_at"])
+                if retry_at.utcoffset() is not None and current < retry_at:
+                    return {
+                        **detail,
+                        "cooling_down": True,
+                        "retry_at": previous["retry_at"],
+                    }
+            except (ValueError, TypeError):
+                pass
         if not gaps:
             if not waiting:
-                return {}
+                return detail
             return {
+                **detail,
                 "last_day": previous["last_day"],
                 "attempted": 0,
                 "awaiting_status": waiting,
@@ -1148,6 +1190,7 @@ class MarketUniverseAutomationService:
             else min(4, 1 + (prior if type(prior) is int and prior > 0 else 0))
         )
         return {
+            **detail,
             "last_day": last,
             "awaiting_status": waiting,
             "attempted": attempted,
@@ -1193,6 +1236,9 @@ class MarketUniverseAutomationService:
         objects = ContentAddressedObjectStore(
             self._data_store._root / "research" / "objects"
         )
+        history = historical_observations(self._db, objects, sessions, as_of=as_of)
+        anchors = {}
+        candidates = {}
         for receipt in receipts:
             day = str(receipt["trade_date"])
             if day not in sessions:
@@ -1212,10 +1258,16 @@ class MarketUniverseAutomationService:
                     trade_date=day, as_of=as_of
                 )
                 if master and master.get("source_capture_ids"):
+                    starts = {}
                     require_stock_master_capture_evidence(
-                        objects, master, dated_activity=activity
+                        objects,
+                        master,
+                        dated_activity=activity,
+                        continuous_since=starts,
                     )
                     master_id = str(master["snapshot_id"])
+                    if starts:
+                        anchors[day] = master_id, starts
             except (ValueError, OSError, RuntimeError):
                 logger.warning("Unverified suspension evidence for %s", day)
                 continue
@@ -1228,8 +1280,39 @@ class MarketUniverseAutomationService:
                 key.symbol for key, value in states.items() if value == "1"
             } | past.active
             supplemental = (past.archive_halts & expected) - halted
-            conflicts = (halted | supplemental) & (observed | active | past.partial)
-            if halted or supplemental or (gap and (master_id or past.dataset_id)):
+            official, partial, checked, runs = set(), set(), set(), set()
+            open_notices = []
+            for symbol, observations in history.get(day, {}).items():
+                if symbol not in expected:
+                    continue
+                for run_id, through, flag in observations:
+                    runs.add(run_id)
+                    if through == latest:
+                        checked.add(symbol)
+                    if flag == "0":
+                        official.add(symbol)
+                    elif flag == "1":
+                        active.add(symbol)
+                    elif flag == "not_full_day":
+                        partial.add(symbol)
+                    elif isinstance(flag, date):
+                        open_notices.append((through, symbol, flag))
+            conflicts = (halted | supplemental | official) & (
+                observed | active | past.partial | partial
+            )
+            for end, symbol, start in open_notices:
+                if symbol in gap and symbol not in (
+                    active | partial | past.partial | conflicts
+                ):
+                    candidates.setdefault((end, symbol, start), set()).add(day)
+            extra = official - halted - supplemental - conflicts
+            inactive = {s for s in extra if s.startswith("920")}
+            if (
+                halted
+                or supplemental
+                or runs
+                or (gap and (master_id or past.dataset_id))
+            ):
                 result[day] = StockSessionStatus(
                     master_id=master_id,
                     master_halts=frozenset(halted - conflicts),
@@ -1237,7 +1320,12 @@ class MarketUniverseAutomationService:
                     archive_halts=frozenset(supplemental - conflicts),
                     active=frozenset((gap & active) - conflicts),
                     conflicts=frozenset(conflicts),
+                    exchange_halts=frozenset(extra - inactive),
+                    no_transactions=frozenset(inactive),
+                    exchange_runs=tuple(sorted(runs)),
+                    checked=frozenset(checked),
                 )
+        reconcile_continuations(result, sessions, anchors, candidates)
         return result
 
     def _history_coverage(

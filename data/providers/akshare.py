@@ -924,6 +924,12 @@ class AKShareSource(OpenEndFundMixin, DataSource):
             store, trade_date=trade_date
         )
 
+    @staticmethod
+    def capture_historical_status(store, sessions, *, through):
+        from data.providers.historical_status import capture_historical_status
+
+        return capture_historical_status(store, sessions, through=through)
+
     def capture_exchange_halts(self, store, *, trade_date, symbols):
         from data.providers.exchange_status import capture_exchange_halts
 

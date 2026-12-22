@@ -39,10 +39,19 @@ class StockSessionStatus:
     active: frozenset[str] = frozenset()
     partial: frozenset[str] = frozenset()
     conflicts: frozenset[str] = frozenset()
+    exchange_halts: frozenset[str] = frozenset()
+    no_transactions: frozenset[str] = frozenset()
+    exchange_runs: tuple[str, ...] = ()
+    checked: frozenset[str] = frozenset()
+    closing_snapshots: frozenset[str] = frozenset()
 
     @property
     def halted(self) -> frozenset[str]:
-        return self.master_halts | self.archive_halts
+        return self.master_halts | self.archive_halts | self.exchange_halts
+
+    @property
+    def nontrading(self) -> frozenset[str]:
+        return self.halted | self.no_transactions
 
 
 def archived_stock_status(
@@ -151,6 +160,7 @@ def automation_coverage_policy_dict(policy: MarketUniversePolicy) -> dict[str, A
         "panel_size": policy.panel_size,
         "historical_status_source": EXPLICIT_VERIFIED_SOURCE_UNION_POLICY_ID,
         "require_exchange_coverage": True,
+        "replay_exchange_history": True,
     }
 
 
@@ -210,7 +220,11 @@ def check_receipts_session_coverage(
             status = (verified_halts or {}).get(session, StockSessionStatus())
             if (
                 status.conflicts
-                or missing != status.halted
+                or missing != status.nontrading
+                or (
+                    (status.exchange_halts or status.no_transactions)
+                    and (not status.exchange_runs or session == max(trading_dates))
+                )
                 or (status.master_halts and not status.master_id)
                 or (
                     status.archive_halts
@@ -287,6 +301,8 @@ def compute_market_coverage_evidence_fingerprint(
             for day, status in sorted(verified_halts.items())
             if status.master_halts
         }
+        if exchange := _exchange_bindings(verified_halts):
+            payload["exchange_status_sources"] = exchange
         if archived := _archive_bindings(verified_halts):
             payload["archived_halts"] = archived
     if scoped_cores:
@@ -531,6 +547,19 @@ def is_qualified_market_universe_coverage_run(
     return True
 
 
+def _exchange_bindings(statuses):
+    return {
+        day: {
+            "runs": list(status.exchange_runs),
+            "closing_snapshots": sorted(status.closing_snapshots),
+            "halts": sorted(status.exchange_halts),
+            "no_transactions": sorted(status.no_transactions),
+        }
+        for day, status in sorted(statuses.items())
+        if status.exchange_runs
+    }
+
+
 def _archive_bindings(statuses):
     return {
         day: {"dataset_id": status.dataset_id, "symbols": sorted(status.archive_halts)}
@@ -588,7 +617,7 @@ def measure_history_coverage(
             members, member_metadata, receipt, scoped_by_date.get(session, set())
         )
         status = verified_halts.get(session, StockSessionStatus())
-        missing.difference_update(status.halted)
+        missing.difference_update(status.nontrading)
         missing_bars += len(missing & status.active)
         if status.conflicts:
             conflicts[session] = {
@@ -651,6 +680,13 @@ def measure_history_coverage(
         "uncovered_symbol_sessions_by_exchange": missing_by_exchange,
         "verified_halt_session_count": sum(
             len(s.halted) for s in verified_halts.values()
+        ),
+        "exchange_status_sources": _exchange_bindings(verified_halts),
+        "exchange_halt_count": sum(
+            len(s.exchange_halts) for s in verified_halts.values()
+        ),
+        "no_transaction_count": sum(
+            len(s.no_transactions) for s in verified_halts.values()
         ),
         "archived_halts": _archive_bindings(verified_halts),
         "archived_halt_count": sum(

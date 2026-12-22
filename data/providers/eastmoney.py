@@ -601,6 +601,7 @@ def read_official_stock_master_captures(
     *,
     trade_date=None,
     dated_activity: dict[date, dict[InstrumentKey, str]] | None = None,
+    continuous_since: dict[str, date] | None = None,
 ):
     """Replay the complete official rosters and any explicitly dated halt facts.
 
@@ -796,6 +797,7 @@ def read_official_stock_master_captures(
             metadata,
             verified_activity,
             close_checks,
+            continuous_since=continuous_since,
         )
     if dated_activity is not None:
         dated_activity.update(verified_activity)

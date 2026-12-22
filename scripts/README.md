@@ -92,6 +92,14 @@ verified union covering the most sessions in the window. Every applied archive
 halt binds the Dataset ID, date and stocks. A conflict with trading evidence
 blocks coverage. These observations cannot change a published decision.
 
+After the latest close, each pass can also check one group of older unresolved
+sessions. Shanghai uses complete calendar-month pages, Shenzhen uses a single
+stock's suspension and resumption notices, and Beijing uses its official activity
+history. Explicit no-transaction days are counted separately from suspensions.
+An open notice needs a matching continuous interval verified at a later close
+and evidence for every intervening session. Replay uses the immutable capture
+IDs and original dates. Missing or contradictory evidence leaves coverage blocked.
+
 A complete response that reproduces the known stocks but adds no rows puts an
 unchanged, unverified gap on hold. New receipt, scope or status evidence allows
 a new check. Known trading gaps, whole missing exchanges and failed requests

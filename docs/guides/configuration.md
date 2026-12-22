@@ -235,7 +235,7 @@ Token 写入 `.env`，不写入 `config.json`。
 
 首次启动日只计量，下一上海日执行本地限速。`observe` 持续计量，`enforce` 立即执行。切换模式需要重启，不会清空已用量或取消上游明确要求的冷却。日上限按上海零点重置，`minute` 和 `hour` 分别按滚动 60 秒和 3600 秒判断，跨零点保留未过期的请求。后台阈值包含在总上限中。冷却只影响对应接口，只有明确的账号级限频才暂停同一上游的其他接口。
 
-其余接口默认只计量和响应上游限制。可按实际授权分别配置正整数上限，例如在 `request_limits` 中加入 `"tushare.dividend": {"hour": 1}`。支持 TuShare 的 `daily`、`fund_daily`、`dividend`、`fund_nav`、`trade_cal`、`stock_basic`，以及 `baostock.login`、`baostock.query_history_k_data_plus`、`tencent.stock_zh_a_hist_tx`、`eastmoney.stock_zh_a_hist`、`eastmoney.fund_etf_hist_em`、`eastmoney.index_zh_a_hist` 和 `eastmoney.dividend`。BaoStock 登录返回 `10001011` 后，日线采集和停复牌核验共用 24 小时冷却期，其他来源仍可按原有规则核验。实时行情、其他平台登录、第三方工具和旧 TDX 直采不在此统计范围。
+其余接口默认只计量和响应上游限制。可按实际授权分别配置正整数上限，例如在 `request_limits` 中加入 `"tushare.dividend": {"hour": 1}`。支持 TuShare 的 `daily`、`fund_daily`、`dividend`、`fund_nav`、`trade_cal`、`stock_basic`，以及 `sse.suspension`、`szse.memo`、`baostock.login`、`baostock.query_history_k_data_plus`、`tencent.stock_zh_a_hist_tx`、`eastmoney.stock_zh_a_hist`、`eastmoney.fund_etf_hist_em`、`eastmoney.index_zh_a_hist` 和 `eastmoney.dividend`。上交所和深交所停复牌查询各自默认每分钟最多 15 次、每天最多 180 次，每页独立计量。BaoStock 登录返回 `10001011` 后，日线采集和停复牌核验共用 24 小时冷却期，其他来源仍可按原有规则核验。实时行情、其他平台登录、第三方工具和旧 TDX 直采不在此统计范围。
 
 受管历史区间任务可从同一任务的已保存请求继续。复用已完成来源前重新检查采集引用、修订、物化、成员、质量和 24 小时有效期。来源冲突仍会阻止发布。续跑不会把晚到的数据记为更早可用，暂停和撤销授权仍然生效。
 

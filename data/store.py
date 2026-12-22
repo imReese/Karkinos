@@ -84,7 +84,9 @@ def normalize_stock_master_metadata(
     return [result[symbol] for symbol in sorted(result)]
 
 
-def require_stock_master_capture_evidence(objects, snapshot, *, dated_activity=None):
+def require_stock_master_capture_evidence(
+    objects, snapshot, *, dated_activity=None, continuous_since=None
+):
     """Replay optional official raw sources with the writer's exact projection."""
     from data.providers.eastmoney import read_official_stock_master_captures
 
@@ -100,6 +102,7 @@ def require_stock_master_capture_evidence(objects, snapshot, *, dated_activity=N
         identities,
         trade_date=snapshot["trade_date"],
         dated_activity=dated_activity,
+        continuous_since=continuous_since,
     )
     members = snapshot["members"]
     if (
