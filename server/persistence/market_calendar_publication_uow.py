@@ -7,7 +7,10 @@ import sqlite3
 from datetime import timezone
 from typing import Any
 
-from server.contracts.market_calendar import MarketCalendarAutomationPublication
+from server.contracts.market_calendar import (
+    TERMINAL_CALENDAR_RUN_STATUSES,
+    MarketCalendarAutomationPublication,
+)
 from server.persistence.automation_runs import upsert_automation_run_in_transaction
 from server.persistence.connection import SQLiteRepository, connect_sqlite
 from server.persistence.jobs import require_job_lease
@@ -38,10 +41,10 @@ class MarketCalendarPublicationUnitOfWork(SQLiteRepository):
                 "SELECT * FROM automation_runs WHERE run_id = ? LIMIT 1",
                 (str(command.run["run_id"]),),
             ).fetchone()
-            if existing is not None and existing["status"] in {
-                "completed",
-                "needs_review",
-            }:
+            if (
+                existing is not None
+                and existing["status"] in TERMINAL_CALENDAR_RUN_STATUSES
+            ):
                 _require_exact_run_replay(dict(existing), command.run)
                 conn.commit()
                 return {"run": dict(existing), "snapshot": None, "replayed": True}

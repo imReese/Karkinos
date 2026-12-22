@@ -8,6 +8,9 @@ from typing import Any
 
 from server.contracts.jobs import JobLease
 
+TERMINAL_CALENDAR_RUN_STATUSES = frozenset(
+    {"completed", "needs_review", "awaiting_notice"}
+)
 _VERIFICATION_STATUSES = frozenset({"unverified", "needs_review", "verified"})
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -87,6 +90,7 @@ class MarketCalendarAutomationPublication:
 
 
 __all__ = [
+    "TERMINAL_CALENDAR_RUN_STATUSES",
     "MarketCalendarAutomationPublication",
     "MarketCalendarVerificationCommand",
 ]

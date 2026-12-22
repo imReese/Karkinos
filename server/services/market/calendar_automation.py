@@ -12,6 +12,7 @@ from data.market_calendar import (
     MarketCalendarSnapshot,
     OfficialMarketCalendarVerification,
     OfficialMarketHolidayNotice,
+    SseHolidayNoticePending,
     SseOfficialHolidayNoticeProvider,
     build_market_calendar_provider,
     verify_official_market_calendar,
@@ -20,6 +21,7 @@ from data.source_policy import MarketDataUseCase
 from data.source_routing import configured_legacy_provider_names
 from server.contracts.jobs import JobLease
 from server.contracts.market_calendar import (
+    TERMINAL_CALENDAR_RUN_STATUSES,
     MarketCalendarAutomationPublication,
     MarketCalendarVerificationCommand,
 )
@@ -29,7 +31,6 @@ logger = logging.getLogger(__name__)
 
 MARKET_CALENDAR_AUTOMATION_SCHEMA_VERSION = "karkinos.market_calendar_automation.v1"
 MARKET_CALENDAR_AUTOMATION_RUN_TYPE = "market_calendar_sync"
-_TERMINAL_STATUSES = frozenset({"completed", "needs_review"})
 
 
 def market_calendar_automation_years(now: datetime) -> tuple[int, ...]:
@@ -62,10 +63,15 @@ class MarketCalendarAutomationService:
 
     def run_due(self, *, now: datetime | None = None) -> list[dict[str, Any]]:
         current = get_shanghai_now(now)
-        return [
-            self._run_year(year=year, now=current)
-            for year in market_calendar_automation_years(current)
-        ]
+        # A December preview is recorded separately until SSE publishes the
+        # next notice. Only calendars due for verification belong in the job result.
+        results = []
+        for year in market_calendar_automation_years(current):
+            run = self._run_year(year=year, now=current)
+            if year > current.year and run["status"] == "awaiting_notice":
+                continue
+            results.append(run)
+        return results
 
     def sync_year(self, year: int, *, now: datetime | None = None) -> dict[str, Any]:
         """为明确的数据准备请求补齐指定年份，复用同一核验和发布流程。"""
@@ -78,7 +84,10 @@ class MarketCalendarAutomationService:
         run_date = now.date().isoformat()
         run_id = f"market_calendar_sync:SSE:{year}:{run_date}"
         existing_run = self._db.get_automation_run_sync(run_id)
-        if existing_run and str(existing_run.get("status")) in _TERMINAL_STATUSES:
+        if (
+            existing_run
+            and str(existing_run.get("status")) in TERMINAL_CALENDAR_RUN_STATUSES
+        ):
             return existing_run
 
         candidates = configured_legacy_provider_names(
@@ -113,6 +122,26 @@ class MarketCalendarAutomationService:
         try:
             notice = self._official_notice_provider.fetch_notice(year=year)
         except Exception as exc:
+            if (
+                isinstance(exc, SseHolidayNoticePending)
+                and year == now.year + 1
+                and exc.previous.year == now.year
+            ):
+                return self._record_run(
+                    run_id=run_id,
+                    run_date=run_date,
+                    now=now,
+                    status="awaiting_notice",
+                    source_ref=exc.previous.source_url,
+                    payload={
+                        **base_payload,
+                        "published_year": exc.previous.year,
+                        "official_source_fingerprint": exc.previous.source_fingerprint,
+                        "retry_after": _next_day(now).isoformat(),
+                        "retryable": False,
+                        "persisted": False,
+                    },
+                )
             failures["sse_official_notice"] = _source_failure(
                 "sse_official_notice",
                 exc,

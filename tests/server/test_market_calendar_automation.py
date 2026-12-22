@@ -10,6 +10,7 @@ import pytest
 
 from data.market_calendar import (
     OfficialMarketHolidayNotice,
+    SseOfficialHolidayNoticeProvider,
     build_static_market_calendar_snapshot,
 )
 from server.db import AppDatabase
@@ -262,6 +263,63 @@ def test_market_calendar_automation_starts_next_year_in_december() -> None:
     assert market_calendar_automation_years(
         datetime(2026, 12, 1, 0, tzinfo=_SHANGHAI)
     ) == (2026, 2027)
+
+
+@pytest.mark.asyncio
+async def test_december_worker_waits_for_next_notice_without_publishing_next_year(
+    tmp_path, monkeypatch
+):
+    from datetime import timezone
+
+    from server.persistence.jobs import SQLiteJobStore
+    from server.workers.data_worker import execute_calendar_job
+    from tests.data.test_market_calendar import _SSE_NOTICE_FIXTURE
+
+    db = AppDatabase(tmp_path / "calendar.db")
+    db.init_sync()
+    store = SQLiteJobStore(db.path)
+    now = datetime.now(timezone.utc)
+    scheduled = datetime(2026, 12, 22, tzinfo=_SHANGHAI)
+    queued = store.enqueue(
+        "market_calendar_sync", {"scheduled_at": scheduled.isoformat()}, now=now
+    )
+    job = store.claim("market_calendar_sync", "worker", now=now)
+    page = SimpleNamespace(
+        content=_SSE_NOTICE_FIXTURE.encode(), raise_for_status=lambda: None
+    )
+    monkeypatch.setattr("requests.get", lambda *a, **kw: page)
+    provider = _Provider(_snapshot())
+    service = MarketCalendarAutomationService(
+        db=db,
+        config=SimpleNamespace(data_source="akshare", tushare_token=""),
+        provider_factory=lambda *a, **kw: provider,
+        job_lease=job.lease,
+    )
+    await execute_calendar_job(store, job, service)
+    assert (
+        store.get(queued.job_id).result_ref
+        == "automation_runs:market_calendar_sync:SSE:2026:2026-12-22"
+    )
+    assert provider.calls == 1
+    pending = service.sync_year(2027, now=scheduled)
+    assert pending["status"] == "awaiting_notice"
+    assert (
+        json.loads(pending["payload_json"])["retry_after"]
+        == "2026-12-23T00:00:00+08:00"
+    )
+    assert db.get_market_calendar_snapshot_sync(exchange="SSE", year=2027) is None
+    assert (
+        db.get_market_calendar_snapshot_sync(exchange="SSE", year=2026)[
+            "official_verification_status"
+        ]
+        == "verified"
+    )
+    # Once the next heading appears, a broken table must surface as a failure.
+    page.content += "<strong>2027年休市安排</strong>".encode()
+    next_run = _service(db, provider, SseOfficialHolidayNoticeProvider()).sync_year(
+        2027, now=scheduled + timedelta(days=1)
+    )
+    assert next_run["status"] == "failed"
 
 
 def _routed_service(db, providers, notice_provider):

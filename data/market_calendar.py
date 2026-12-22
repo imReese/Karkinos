@@ -233,6 +233,14 @@ class OfficialMarketCalendarVerification:
         return self.status == "verified"
 
 
+class SseHolidayNoticePending(ValueError):
+    """The official page still carries only the preceding annual notice."""
+
+    def __init__(self, previous: OfficialMarketHolidayNotice):
+        self.previous = previous
+        super().__init__(f"official SSE holiday notice pending for {previous.year + 1}")
+
+
 class SseOfficialHolidayNoticeProvider:
     """Fetch and parse the fixed official SSE annual closure page."""
 
@@ -255,11 +263,18 @@ class SseOfficialHolidayNoticeProvider:
             document = response.content.decode("utf-8")
         except UnicodeDecodeError:
             document = response.text
+        fetched_at = datetime.now(_SHANGHAI_TZ).isoformat()
+        if f"{year}年" not in document and f"{year - 1}年休市安排" in document:
+            # An error page or a broken table is a source failure, never a deferral.
+            previous = parse_sse_official_holiday_notice(
+                document,
+                year=year - 1,
+                source_url=self.source_url,
+                fetched_at=fetched_at,
+            )
+            raise SseHolidayNoticePending(previous)
         return parse_sse_official_holiday_notice(
-            document,
-            year=year,
-            source_url=self.source_url,
-            fetched_at=datetime.now(_SHANGHAI_TZ).isoformat(),
+            document, year=year, source_url=self.source_url, fetched_at=fetched_at
         )
 
 
