@@ -634,11 +634,22 @@ def test_app_database_lists_recent_quote_fetch_runs(tmp_path):
         status="running",
     )
 
-    rows = db.list_quote_fetch_runs()
-    limited = db.list_quote_fetch_runs(limit=1)
+    db.create_quote_fetch_run(
+        run_id="quote-run-same-start",
+        started_at="2026-05-23T09:31:00+08:00",
+        trigger="scheduler",
+        status="running",
+    )
 
-    assert [row["run_id"] for row in rows] == ["quote-run-newer", "quote-run-older"]
-    assert [row["run_id"] for row in limited] == ["quote-run-newer"]
+    rows = db.list_quote_fetch_runs()
+    assert [row["run_id"] for row in rows] == [
+        "quote-run-same-start",
+        "quote-run-newer",
+        "quote-run-older",
+    ]
+    assert db.list_quote_fetch_runs(limit=1) == rows[:1]
+    assert db.list_quote_fetch_runs(limit=1, trigger="manual_refresh") == rows[1:2]
+    assert db.list_quote_fetch_runs(limit=0) == []
 
 
 def test_app_database_filters_quote_fetch_runs(tmp_path):

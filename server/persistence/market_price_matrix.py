@@ -482,18 +482,9 @@ def _matrix_sql(
             if "instrument_type" in quote_columns
             else "quotes.asset_class"
         )
-        prior_raw_type = (
-            "COALESCE(prior.instrument_type, prior.asset_class)"
-            if "instrument_type" in quote_columns
-            else "prior.asset_class"
-        )
         normalized_type = _normalized_type_sql(raw_type)
-        prior_normalized_type = _normalized_type_sql(prior_raw_type)
         effective_date = _quote_effective_date_sql(
             "quotes", quote_columns, normalized_type
-        )
-        prior_effective_date = _quote_effective_date_sql(
-            "prior", quote_columns, prior_normalized_type
         )
         provenance = (
             "COALESCE(quotes.identity_provenance, "
@@ -514,52 +505,45 @@ def _matrix_sql(
         )
         stale_col = "quotes.stale_reason" if "stale_reason" in quote_columns else "NULL"
         created_col = "quotes.created_at" if "created_at" in quote_columns else "NULL"
-        quote_as_of_prior = ""
-        quote_as_of_main = ""
+        quote_as_of = ""
         if as_of_utc_key is not None and "created_at" in quote_columns:
-            quote_as_of_prior = (
-                "\n              AND quote_timestamp_utc(prior.created_at) <= ?"
-            )
-            quote_as_of_main = (
-                "\n              AND quote_timestamp_utc(quotes.created_at) <= ?"
+            quote_as_of = (
+                "\n                  AND quote_timestamp_utc(quotes.created_at) <= ?"
             )
             cte_params.append(as_of_utc_key)
-            arm_params.append(as_of_utc_key)
         type_join = (
             ""
             if is_symbol_query
-            else f"\n             AND wanted.instrument_type = {normalized_type}"
+            else f"\n                 AND wanted.instrument_type = {normalized_type}"
         )
-        prior_type_join = (
-            ""
-            if is_symbol_query
-            else f"\n             AND wanted.instrument_type = {prior_normalized_type}"
-        )
+        # Share the same eligible rows and NAV dates between the opening
+        # balance and the requested window. Fetch payloads only for kept dates.
         ctes.append(f"""
-            prior_quote_cutoffs AS (
-                SELECT
-                    prior.symbol,
-                    {prior_normalized_type} AS instrument_type,
-                    MAX({prior_effective_date}) AS prior_date
+            quote_dates AS MATERIALIZED (
+                SELECT quotes.id, quotes.symbol,
+                       {normalized_type} AS instrument_type,
+                       {effective_date} AS trade_date
                 FROM requested AS wanted
-                CROSS JOIN bounds
-                JOIN quote_snapshots AS prior
-                  ON prior.symbol = wanted.symbol{prior_type_join}
-                WHERE {prior_effective_date} IS NOT NULL
-                  AND {prior_effective_date} < bounds.start_date
-                  AND prior.price > 0{quote_as_of_prior}
-                GROUP BY prior.symbol, {prior_normalized_type}
+                JOIN quote_snapshots AS quotes
+                  ON quotes.symbol = wanted.symbol{type_join}
+                WHERE quotes.price > 0{quote_as_of}
+            ),
+            prior_quote_cutoffs AS (
+                SELECT symbol, instrument_type, MAX(trade_date) AS prior_date
+                FROM quote_dates CROSS JOIN bounds
+                WHERE trade_date < bounds.start_date
+                GROUP BY symbol, instrument_type
             )""")
         observations.append(f"""
             SELECT
-                quotes.symbol,
-                {normalized_type} AS instrument_type,
-                {effective_date} AS trade_date,
+                candidate.symbol,
+                candidate.instrument_type,
+                candidate.trade_date,
                 quotes.timestamp,
                 quotes.price,
                 COALESCE(quotes.quote_source, 'quote_snapshots') AS source,
-                CASE WHEN {normalized_type} = 'open_end_fund'
-                     THEN 'fund' ELSE {normalized_type} END AS asset_class,
+                CASE WHEN candidate.instrument_type = 'open_end_fund'
+                     THEN 'fund' ELSE candidate.instrument_type END AS asset_class,
                 NULL AS generation_id,
                 {provenance} AS identity_provenance,
                 'quote' AS kind,
@@ -569,20 +553,14 @@ def _matrix_sql(
                 {stale_col} AS stale_reason,
                 {created_col} AS captured_at,
                 quotes.id AS row_id
-            FROM requested AS wanted
+            FROM quote_dates AS candidate
             CROSS JOIN bounds
-            JOIN quote_snapshots AS quotes
-              ON quotes.symbol = wanted.symbol{type_join}
             LEFT JOIN prior_quote_cutoffs AS prior_cut
-              ON prior_cut.symbol = quotes.symbol
-             AND prior_cut.instrument_type = {normalized_type}
-            WHERE {effective_date} IS NOT NULL
-              AND {effective_date} <= bounds.end_date
-              AND quotes.price > 0{quote_as_of_main}
-              AND (
-                  {effective_date} >= bounds.start_date
-                  OR {effective_date} = prior_cut.prior_date
-              )
+              ON prior_cut.symbol = candidate.symbol
+             AND prior_cut.instrument_type = candidate.instrument_type
+            JOIN quote_snapshots AS quotes ON quotes.id = candidate.id
+            WHERE candidate.trade_date BETWEEN bounds.start_date AND bounds.end_date
+               OR candidate.trade_date = prior_cut.prior_date
             """)
     requested_def = (
         f"requested(symbol) AS (\n            VALUES {_requested_values(identity_count, 1)}\n        )"

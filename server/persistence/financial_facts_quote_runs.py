@@ -359,7 +359,7 @@ class QuoteFetchRunRepositoryMixin:
         status: str | None = None,
         provider: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List quote fetch runs, newest first."""
+        """Limit the ordered IDs before fetching potentially large audit payloads."""
         conditions: list[str] = []
         params: list[Any] = []
         if trigger is not None:
@@ -380,9 +380,13 @@ class QuoteFetchRunRepositoryMixin:
                 f"""
                 SELECT *
                 FROM quote_fetch_runs
-                {where_clause}
+                WHERE id IN (
+                    SELECT id FROM quote_fetch_runs
+                    {where_clause}
+                    ORDER BY started_at DESC, id DESC
+                    LIMIT ?
+                )
                 ORDER BY started_at DESC, id DESC
-                LIMIT ?
                 """,
                 params,
             ).fetchall()

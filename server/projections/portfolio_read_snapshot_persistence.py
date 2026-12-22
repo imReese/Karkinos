@@ -400,11 +400,12 @@ def _read_persisted_market_revision(
                 for row in connection.execute("PRAGMA table_info(quote_snapshots)")
             }
             query_count += 1
+            # Separate scalar aggregates let SQLite use its count and max fast
+            # paths while both heads still refer to the same statement snapshot.
             quote_row = connection.execute("""
                 SELECT
-                    COUNT(*) AS row_count,
-                    COALESCE(MAX(id), 0) AS append_only_head
-                FROM quote_snapshots
+                    (SELECT COUNT(*) FROM quote_snapshots) AS row_count,
+                    COALESCE((SELECT MAX(id) FROM quote_snapshots), 0) AS append_only_head
                 """).fetchone()
             query_count += 1
             if "daily_close_snapshots_v2" in app_tables:
@@ -497,9 +498,8 @@ def _read_persisted_market_revision(
                 try:
                     write_head_row = connection.execute(f"""
                         SELECT
-                            COUNT(*) AS row_count,
-                            COALESCE(MAX(updated_at), '') AS write_head
-                        FROM {bar_table}
+                            (SELECT COUNT(*) FROM {bar_table}) AS row_count,
+                            COALESCE((SELECT MAX(updated_at) FROM {bar_table}), '') AS write_head
                         """).fetchone()
                 except sqlite3.OperationalError as exc:
                     if "no such table" not in str(exc).lower():
