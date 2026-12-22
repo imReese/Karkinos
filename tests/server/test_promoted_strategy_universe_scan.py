@@ -1239,19 +1239,40 @@ def test_account_review_reuses_only_the_calculation_and_revalidates_inputs(
     assert review_scan_inputs(state, scan, portfolio) == []
     assert review_scan_inputs(state, scan, portfolio) == []
     assert evaluate.call_count == 1 and receipts.call_count == 2
+
+    # The same publication can be reviewed against newer, verified receipts.
+    # No calculation from the mismatch may grant a later matching review.
+    prior = {**scan, "receipt_fingerprints": ["previous-receipt"]}
+    drift = "promoted_strategy_scan_market_receipts_changed"
+    first_drift = review_scan_inputs(state, prior, portfolio)
+    assert drift in first_drift
+    assert review_scan_inputs(state, prior, portfolio) == first_drift
+    assert evaluate.call_count == 2 and receipts.call_count == 4
+    assert review_scan_inputs(state, scan, portfolio) == []
+    assert evaluate.call_count == 3 and receipts.call_count == 5
+
     safety["kill_switch_enabled"] = True
     assert "promoted_strategy_scan_current_safety_gate_blocked" in review_scan_inputs(
         state, scan, portfolio
     )
     safety["kill_switch_enabled"] = False
     assert review_scan_inputs(state, scan, portfolio) == []
-    assert evaluate.call_count == 2
+    assert evaluate.call_count == 4
     changed_cash = {**portfolio, "cash": 0}
     assert "promoted_strategy_scan_current_portfolio_changed" in review_scan_inputs(
         state, scan, changed_cash
     )
     assert review_scan_inputs(state, scan, portfolio) == []
-    assert evaluate.call_count == 3
+    assert evaluate.call_count == 5
+
+    assert review_scan_inputs(state, prior, portfolio) == first_drift
+    safety["kill_switch_enabled"] = True
+    stopped = review_scan_inputs(state, prior, portfolio)
+    assert drift in stopped
+    assert "promoted_strategy_scan_current_safety_gate_blocked" in stopped
+    safety["kill_switch_enabled"] = False
+    assert review_scan_inputs(state, prior, portfolio) == first_drift
+    assert evaluate.call_count == 7
     with sqlite3.connect(source._data_store._meta_path) as conn:
         changed = conn.execute(
             "UPDATE market_bars SET close=close+1 WHERE symbol=? AND frequency='1d'",
@@ -1261,7 +1282,10 @@ def test_account_review_reuses_only_the_calculation_and_revalidates_inputs(
     assert "promoted_strategy_scan_current_market_replay_failed" in review_scan_inputs(
         state, scan, portfolio
     )
-    assert receipts.call_count == 7
+    assert "promoted_strategy_scan_current_market_replay_failed" in review_scan_inputs(
+        state, prior, portfolio
+    )
+    assert receipts.call_count == 14
 
 
 def test_persisted_scan_is_rejected_after_current_input_drift(tmp_path) -> None:

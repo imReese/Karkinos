@@ -117,7 +117,15 @@ def review_scan_inputs(
         )
         read_blockers = scanner.current_input_blockers
     blockers = read_blockers(scan=scan, portfolio_summary=portfolio)
-    if lock is not None and reusable and not blockers:
+    # A verified revision can explain the same blocked review repeatedly.
+    # Keep only its market calculation. A failed read, safety change or
+    # account blocker must still retire the scanner.
+    receipt_drift = "promoted_strategy_scan_market_receipts_changed"
+    only_revision_changed = receipt_drift in blockers and set(blockers) <= {
+        receipt_drift,
+        "promoted_strategy_scan_current_universe_truth_changed",
+    }
+    if lock is not None and reusable and (not blockers or only_revision_changed):
         with lock:
             state.review_scan_reader = (key, read_blockers)
     return blockers

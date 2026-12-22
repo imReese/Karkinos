@@ -477,7 +477,10 @@ def current_scan_input_blockers(
     if snapshot.get("snapshot_id") != scan.get("market_universe_snapshot_id"):
         blockers.append("promoted_strategy_scan_market_universe_changed")
     receipt_fingerprints = [item.get("receipt_fingerprint") for item in receipts]
-    if receipt_fingerprints != list(scan.get("receipt_fingerprints") or []):
+    receipts_changed = receipt_fingerprints != list(
+        scan.get("receipt_fingerprints") or []
+    )
+    if receipts_changed:
         blockers.append("promoted_strategy_scan_market_receipts_changed")
 
     held_symbols = list(portfolio["stock_symbols"])
@@ -552,6 +555,10 @@ def current_scan_input_blockers(
             promoted_strategies=promoted,
             formula_bindings=bindings,
         )
+        # A comparison against revised receipts may never satisfy a review
+        # of the published input, even when only receipt order has changed.
+        if receipts_changed:
+            cache_key = ("changed_receipts", tuple(receipt_fingerprints), cache_key)
         if evaluation_cache is not None and cache_key in evaluation_cache:
             cached_truths, cached_signals, cached_blockers, _ = evaluation_cache[
                 cache_key
@@ -591,6 +598,8 @@ def current_scan_input_blockers(
                 formula_frames=exact_frames,
             )
             if evaluation_cache is not None:
+                if receipts_changed:
+                    evaluation_cache.clear()
                 evaluation_cache[cache_key] = (
                     copy.deepcopy(truths),
                     copy.deepcopy(raw_signals),
