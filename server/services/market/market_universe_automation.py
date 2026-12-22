@@ -1042,26 +1042,34 @@ class MarketUniverseAutomationService:
         scopes = scoped_symbols_by_date(
             select_replayable_scoped_receipts(receipts, scoped)
         )
-        last = previous.get("last_day", "")
-        attempted = updated = failed = rows = 0
-        days = sorted(
-            (d for d in sessions if d < trade_date), key=lambda d: (d <= last, d)
-        )
-        for day in days:
+        gaps = {}
+        for day in sessions:
             receipt = by_day.get(day)
-            if not receipt or "source_volumes" in receipt:
+            if day >= trade_date or not receipt or "source_volumes" in receipt:
                 continue
             gap = session_gap(members, metadata, receipt, scopes.get(day, set()))
             if day in halts:
                 gap.difference_update(halts[day][1])
-            if not gap:
-                continue
+            if gap:
+                gaps[day] = gap
+        if not gaps:
+            return {}
+
+        # Each request covers one session. Start with the widest gaps and
+        # rotate after a stall so persistent suspensions cannot block other dates.
+        days = sorted(gaps, key=lambda day: (-len(gaps[day]), day))
+        last = previous.get("last_day", "")
+        if previous.get("stalls") and last in gaps:
+            start = days.index(last) + 1
+            days = days[start:] + days[:start]
+        attempted = updated = failed = rows = 0
+        for day in days[:3]:
             if self._throttle_seconds:
                 self._sleep(self._throttle_seconds)
             attempted += 1
             last = day
             try:
-                recovered = self._recover_missing_symbols(day, provider, gap)
+                recovered = self._recover_missing_symbols(day, provider, gaps[day])
             except Exception:
                 logger.warning(
                     "Historical daily recovery stopped for %s", day, exc_info=True
@@ -1071,10 +1079,6 @@ class MarketUniverseAutomationService:
             if recovered:
                 updated += 1
                 rows += recovered
-            if attempted >= 3:
-                break
-        if not attempted:
-            return {}
         prior = previous.get("stalls")
         stalls = (
             0

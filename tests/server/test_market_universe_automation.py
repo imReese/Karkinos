@@ -5338,7 +5338,7 @@ def test_hourly_market_universe_check_cannot_skip_the_post_close_preparation():
     assert _next_universe_check_delay(after, after, 3600) == 3600
 
 
-def test_historical_partial_recovery_rotates_and_only_freezes_missing_unhalted_members(
+def test_history_prioritizes_largest_gaps_after_listing_and_halt_exclusions(
     tmp_path,
 ):
     db = AppDatabase(tmp_path / "app.db")
@@ -5381,15 +5381,20 @@ def test_historical_partial_recovery_rotates_and_only_freezes_missing_unhalted_m
         )
 
     first = recover(now)
-    assert first["recovered_rows"] == 4 and first["attempted"] == 3
-    assert source.daily_calls == dates[:3]
-    assert [
-        x["symbols"]
-        for x in store.list_market_daily_scoped_receipts(provider_name="unit_fixture")
-    ] == [["600001"], ["600002"], ["600001", "600002"]]
-    assert recover(now + timedelta(hours=1))["last_day"] == dates[3]
+    assert first["recovered_rows"] == 5 and first["attempted"] == 3
+    assert source.daily_calls == [dates[2], dates[3], dates[0]]
+    assert recover(now + timedelta(hours=1))["last_day"] == dates[1]
     assert recover(now + timedelta(hours=2)) == {}
-    assert source.daily_calls == dates[:-1]
+    assert source.daily_calls == [dates[2], dates[3], dates[0], dates[1]]
+    assert {
+        x["trade_date"]: x["symbols"]
+        for x in store.list_market_daily_scoped_receipts(provider_name="unit_fixture")
+    } == {
+        dates[0]: ["600001"],
+        dates[1]: ["600002"],
+        dates[2]: ["600001", "600002"],
+        dates[3]: ["600001", "600002"],
+    }
     assert all(
         store.get_market_daily_ingestion_receipt(
             trade_date=d, provider_name="unit_fixture"
