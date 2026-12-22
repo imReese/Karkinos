@@ -225,6 +225,7 @@ def current_ticket_review(
                     "action_id": c["action_id"],
                     "reference_date": c["frozen_market_date"],
                     "reference_close": c["frozen_price"],
+                    "quantity": review["plan"]["quantity"],
                     "limit_price": review["plan"]["limit_price"],
                     "limit_quote_at": review["plan"].get("quote_timestamp"),
                     "last_observation": c.get("last_observation"),

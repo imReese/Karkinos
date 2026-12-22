@@ -899,6 +899,7 @@ def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
     review = current_ticket_review(db, "2026-09-24", scan, morning)
     assert review and review["authorizes_execution"] is False
     assert review["entries"][0]["reference_close"] == 22.03
+    assert review["entries"][0]["quantity"] == 400
     assert review["entries"][0]["limit_price"] == "22"
     assert review["entries"][0]["last_observation"] is None
     for change in (

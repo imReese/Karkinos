@@ -58,6 +58,8 @@ export type TicketReview = {
     action_id: number;
     reference_date: string | null;
     reference_close: number | null;
+    // Published shares only. Never infer them from a later allocation or fill.
+    quantity?: number;
     limit_price: string;
     limit_quote_at: string | null;
     last_observation: TicketMark | null;
