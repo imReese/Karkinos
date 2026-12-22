@@ -5,7 +5,7 @@ export const overviewCopyEn = {
     'Start with account facts, then review performance, holdings, risk, and research.',
   modeHelper:
     'Account view focuses on capital structure. Strategy view focuses on return quality.',
-  loading: 'Loading account facts and current holdings.',
+  loading: 'Loading balances and holdings…',
   error: 'Failed to load account overview or holdings.',
   curveLoading: 'Loading equity curve.',
   curveError: 'Failed to load equity curve.',
@@ -367,7 +367,7 @@ export const overviewCopyEn = {
     strategyEvidenceRequired: 'Strategy contribution needs linked evidence',
     strategyUnavailable: 'Strategy contribution is temporarily unavailable',
     viewData: 'View data status',
-    viewDecision: 'Review decision evidence',
+    viewDecision: 'View evidence',
     viewOperations: 'Review operations evidence',
     viewTrading: 'Review trading queue',
     viewStrategy: 'Review strategy evidence',

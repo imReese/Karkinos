@@ -35,22 +35,30 @@ function supportMetricTone(value: number | null | undefined) {
   return value > 0 ? ('pnl-positive' as const) : ('pnl-negative' as const);
 }
 
-export function OverviewSummary({ summary }: { summary: AccountOverview }) {
+export function OverviewSummary({ summary }: { summary?: AccountOverview }) {
   const copy = useCopy();
   const { locale } = usePreferences();
   const labels = overviewPresentation[locale];
   const showIndicativeTotal =
-    summary.total_equity == null && summary.indicative_total_equity != null;
+    summary &&
+    summary.total_equity == null &&
+    summary.indicative_total_equity != null;
 
+  const pendingAmount = (
+    <span
+      aria-hidden="true"
+      className="overview-loading-block h-[1lh] w-20 max-w-full"
+    />
+  );
   const headlineMetrics = [
     {
       key: 'latest',
       label: labels.latestPnl,
-      value: financialValue(summary.today_pnl, labels.pendingValuation),
-      isPending: summary.today_pnl == null,
+      value: financialValue(summary?.today_pnl, labels.pendingValuation),
+      isPending: summary && summary.today_pnl == null,
       returnValue: null,
       tone:
-        summary.today_pnl == null
+        summary?.today_pnl == null
           ? 'text-[var(--app-text)]'
           : pnlTone(summary.today_pnl),
       testId: 'overview-session-pnl',
@@ -58,14 +66,14 @@ export function OverviewSummary({ summary }: { summary: AccountOverview }) {
     {
       key: 'cumulative',
       label: copy.overview.cards.cumulativePnl,
-      value: financialValue(summary.cumulative_pnl, labels.pendingValuation),
+      value: financialValue(summary?.cumulative_pnl, labels.pendingValuation),
       isPending: false,
       returnValue:
-        summary.cumulative_return == null
+        summary?.cumulative_return == null
           ? null
           : formatPercent(summary.cumulative_return),
       tone:
-        summary.cumulative_pnl == null
+        summary?.cumulative_pnl == null
           ? 'text-[var(--app-text)]'
           : pnlTone(summary.cumulative_pnl),
       testId: 'overview-cumulative-pnl',
@@ -76,32 +84,33 @@ export function OverviewSummary({ summary }: { summary: AccountOverview }) {
     {
       key: 'cash',
       label: copy.overview.cards.availableCash,
-      value: financialValue(summary.available_cash, labels.pendingValuation),
+      value: financialValue(summary?.available_cash, labels.pendingValuation),
       tone: 'neutral' as const,
     },
     {
       key: 'deposits',
       label: copy.overview.cards.netDeposits,
-      value: financialValue(summary.total_deposits, labels.pendingValuation),
+      value: financialValue(summary?.total_deposits, labels.pendingValuation),
       tone: 'neutral' as const,
     },
     {
       key: 'realized',
       label: copy.overview.breakdown.realizedPnl,
-      value: financialValue(summary.realized_pnl, labels.pendingValuation),
-      tone: supportMetricTone(summary.realized_pnl),
+      value: financialValue(summary?.realized_pnl, labels.pendingValuation),
+      tone: supportMetricTone(summary?.realized_pnl),
     },
     {
       key: 'unrealized',
       label: copy.overview.cards.unrealizedPnl,
-      value: financialValue(summary.unrealized_pnl, labels.pendingValuation),
-      tone: supportMetricTone(summary.unrealized_pnl),
+      value: financialValue(summary?.unrealized_pnl, labels.pendingValuation),
+      tone: supportMetricTone(summary?.unrealized_pnl),
     },
   ];
 
   return (
     <section
-      data-testid="overview-summary"
+      data-testid={summary ? 'overview-summary' : 'overview-loading-workspace'}
+      aria-busy={!summary}
       aria-label={copy.overview.cards.totalAssets}
       className="overview-hero min-w-0"
     >
@@ -112,17 +121,29 @@ export function OverviewSummary({ summary }: { summary: AccountOverview }) {
               <span className="app-type-compact font-medium">
                 {copy.overview.cards.totalAssets}
               </span>
+              {!summary && (
+                <span className="app-type-micro text-[var(--app-text-tertiary)]">
+                  {copy.overview.loading}
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
               <span
-                data-testid="overview-total-value"
+                data-testid={summary ? 'overview-total-value' : undefined}
                 className="app-type-overview-hero min-w-0 [overflow-wrap:anywhere] tabular-nums text-[var(--app-text)] font-bold tracking-tight"
               >
-                {renderHeroFinancialValue(
-                  showIndicativeTotal
-                    ? summary.indicative_total_equity
-                    : summary.total_equity,
-                  labels.pendingValuation,
+                {summary ? (
+                  renderHeroFinancialValue(
+                    showIndicativeTotal
+                      ? summary.indicative_total_equity
+                      : summary.total_equity,
+                    labels.pendingValuation,
+                  )
+                ) : (
+                  <span
+                    className="overview-loading-block h-[1lh] w-56 max-w-full"
+                    aria-hidden="true"
+                  />
                 )}
               </span>
               {showIndicativeTotal ? (
@@ -141,7 +162,7 @@ export function OverviewSummary({ summary }: { summary: AccountOverview }) {
             {headlineMetrics.map((metric) => (
               <div
                 key={metric.key}
-                data-testid={metric.testId}
+                data-testid={summary ? metric.testId : undefined}
                 className="min-w-0 space-y-1"
               >
                 <dt className="app-type-compact text-[var(--app-text-secondary)]">
@@ -155,9 +176,15 @@ export function OverviewSummary({ summary }: { summary: AccountOverview }) {
                         : 'app-type-metric ' + metric.tone
                     }
                   >
-                    {metric.value}
+                    {summary ? metric.value : pendingAmount}
                   </span>
-                  {metric.key === 'latest' && summary.latest_session_date && (
+                  {metric.key === 'latest' && !summary && (
+                    <span
+                      aria-hidden="true"
+                      className="overview-loading-block app-type-compact h-[1lh] w-18 max-w-full scale-y-75"
+                    />
+                  )}
+                  {metric.key === 'latest' && summary?.latest_session_date && (
                     <time
                       className="app-type-compact text-[var(--app-text-tertiary)]"
                       dateTime={summary.latest_session_date}
@@ -182,7 +209,7 @@ export function OverviewSummary({ summary }: { summary: AccountOverview }) {
           items={supportMetrics.map((metric) => ({
             id: metric.key,
             label: metric.label,
-            value: metric.value,
+            value: summary ? metric.value : pendingAmount,
             tone: metric.tone,
           }))}
         />

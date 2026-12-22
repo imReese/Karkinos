@@ -1527,7 +1527,9 @@ test('overview loads one account projection before history without fabricated fi
   await page.goto('/overview');
   const loading = page.getByTestId('overview-loading-workspace');
   await expect(loading).toBeVisible();
-  await expect(loading).not.toContainText(/[¥$€£]|\d+[,\.]\d{2}/);
+  await expect(page.getByTestId('overview-financial-canvas')).not.toContainText(
+    /[¥$€£]|\d+[,\.]\d{2}/,
+  );
   await expect(page.getByTestId('overview-summary')).toHaveCount(0);
   for (const path of [
     '/api/portfolio/equity-curve/series',
@@ -1555,6 +1557,90 @@ test('overview loads one account projection before history without fabricated fi
     expect(requestedPaths).not.toContain(path);
   }
 });
+
+for (const width of [1440, 390]) {
+  test(`overview keeps the morning record in place during account loading at ${width}px`, async ({
+    page,
+  }) => {
+    const day = '2026-09-11';
+    const state = overviewFixture();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    await installOverviewFixture(page);
+    await page.route('**/api/portfolio/state', async (route) => {
+      await promise;
+      const session = {
+        ...state.overview.market_session,
+        market_date: day,
+        status: 'open',
+      };
+      await route.fulfill({
+        json: {
+          ...state,
+          overview: { ...state.overview, market_session: session },
+        },
+      });
+    });
+    const publication = { read_only: true, authorizes_execution: false };
+    await page.route('**/api/decision/ticket-review', (route) =>
+      route.fulfill({
+        json: {
+          ...publication,
+          decision_date: day,
+          generation: {
+            run_date: day,
+            status: 'completed_with_candidates',
+            scan_run_id: 'fixture-scan',
+          },
+          ticket_review: {
+            ...publication,
+            day,
+            scan_run_id: 'fixture-scan',
+            published_at: day + 'T09:37:24+08:00',
+            notification_status: 'unverified',
+            entries: [
+              {
+                symbol: '600001',
+                action_id: 11,
+                strategy_id: 'fixture',
+                side: 'sell',
+                reference_date: '2026-09-10',
+                reference_close: 20.1,
+                limit_price: '20.50',
+                limit_quote_at: day + 'T09:36:02+08:00',
+                actual: { status: 'no_linked_record' },
+              },
+            ],
+          },
+        },
+      }),
+    );
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto('/overview');
+    const panel = page.getByTestId('overview-performance-card');
+    const record = panel.getByTestId('morning-ticket-review');
+    await expect(page.getByTestId('overview-loading-workspace')).toBeVisible();
+    await expect(record).toBeInViewport();
+    await expect(record).toContainText('20.50');
+    await expect(panel.locator('a[href="/trading"]')).toHaveCount(0);
+    const evidence = panel.locator('a[href="/decision"]');
+    await evidence.focus();
+    const anchor = await page
+      .getByTestId('overview-published-tickets')
+      .boundingBox();
+    resolve();
+    await expect(page.getByTestId('overview-summary')).toBeVisible();
+    await expect(
+      panel.getByTestId('overview-recommendation-evidence'),
+    ).toBeAttached();
+    await expect(record).toBeInViewport();
+    await expect(evidence).toBeFocused();
+    const loaded = await panel
+      .getByTestId('overview-strategy-recommendation')
+      .boundingBox();
+    expect(Math.abs(loaded!.x - anchor!.x)).toBeLessThan(2);
+    expect(Math.abs(loaded!.y - anchor!.y)).toBeLessThan(24);
+  });
+}
 
 test('overview preserves usable account values when performance history fails', async ({
   page,

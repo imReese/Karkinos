@@ -3,7 +3,7 @@ export const overviewCopyZh = {
   title: '投资总览',
   subtitle: '从账户事实出发，先看资产与收益，再看持仓、风险与研究。',
   modeHelper: '账户视角看资本结构，策略视角看收益质量和执行结果。',
-  loading: '正在读取账户事实和当前持仓。',
+  loading: '正在读取资产与持仓…',
   error: '账户总览或当前持仓读取失败。',
   curveLoading: '正在加载净值曲线。',
   curveError: '净值曲线读取失败。',

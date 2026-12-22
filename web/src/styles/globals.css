@@ -1841,10 +1841,9 @@ select:is(.app-field, .app-input) option {
   border-radius: var(--app-radius-control);
   background: linear-gradient(
     100deg,
-    var(--app-surface-raised) 20%,
-    color-mix(in srgb, var(--app-surface-raised) 75%, var(--app-text-secondary))
-      50%,
-    var(--app-surface-raised) 80%
+    color-mix(in srgb, var(--app-text-secondary) 9%, transparent) 20%,
+    color-mix(in srgb, var(--app-text-secondary) 18%, transparent) 50%,
+    color-mix(in srgb, var(--app-text-secondary) 9%, transparent) 80%
   );
   background-size: 200% 100%;
   animation: app-overview-loading-sheen var(--app-motion-loading) linear

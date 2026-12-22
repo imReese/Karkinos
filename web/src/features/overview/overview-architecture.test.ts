@@ -205,8 +205,8 @@ test('overview keeps one thin route and one query workflow owner', () => {
     .map((path) => relative(OVERVIEW_ROOT, path));
 
   expect(routeSource).toContain("createLazyRoute('/overview')");
-  expect(routeSource).toContain('<OverviewLoadingWorkspace');
-  expect(routeSource).toContain('<OverviewResolvedWorkspace');
+  expect(routeSource).toContain('<OverviewWorkspace');
+  expect(routeSource).not.toMatch(/\b(?:earlyTicket|account\.isLoading)\b/);
   expect(routeSource).not.toMatch(/\buse[A-Z][A-Za-z]+Query\s*\(/);
   expect(queryOwners).toEqual(['model/use-overview-page-controller.ts']);
 });

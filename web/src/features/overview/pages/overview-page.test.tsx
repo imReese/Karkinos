@@ -904,6 +904,28 @@ function morningFixture(): NonNullable<
   };
 }
 
+function manualReviewPlanFixture() {
+  const plan = tradingPlanFixture();
+  plan.conclusion_status = 'manual_confirmation_ready';
+  plan.review_expires_at = new Date(Date.now() + 120_000).toISOString();
+  plan.manual_ready_count = 1;
+  plan.order_intent_count = 1;
+  plan.account_action_recommendation!.status = 'manual_review_required';
+  plan.account_action_recommendation!.actions = [
+    {
+      action_id: 'action-1',
+      symbol: 'fixture-fund',
+      display_name: '合成基金',
+      asset_class: 'fund',
+      side: 'buy',
+      target_weight: 0.12,
+      estimated_quantity: 25,
+      submission_status: 'manual_confirmation_required',
+    },
+  ];
+  return plan;
+}
+
 test('renders a read-only publication even when account state stalls and then fails', async () => {
   const fetch = installFetch();
   let finishAccount!: (response: Response) => void;
@@ -940,6 +962,22 @@ test('renders a read-only publication even when account state stalls and then fa
   });
   const { client } = renderPage('zh');
   const early = await screen.findByTestId('overview-published-tickets');
+  // A disabled plan query can still contain a previously reviewable plan.
+  await act(async () => {
+    client.setQueryData(
+      ['decision', 'trading-plan'],
+      manualReviewPlanFixture(),
+    );
+  });
+  expect(early).not.toHaveTextContent('合成基金');
+  const loading = screen.getByTestId('overview-loading-workspace');
+  expect(loading).toBeVisible();
+  expect(loading).not.toHaveTextContent(/[¥$€£]|\d+[,\.]\d{2}/);
+  expect(screen.getByTestId('overview-performance-card')).toContainElement(
+    early,
+  );
+  expect(screen.getByTestId('equity-curve-skeleton')).toBeVisible();
+  expect(screen.queryByRole('link', { name: '复核交易队列' })).toBeNull();
   expect(early).toHaveTextContent(/只读.*2026.09.14.*暂不可人工复核/);
   expect(early).toHaveTextContent('20.50');
   expect(early).toHaveTextContent(
@@ -954,6 +992,8 @@ test('renders a read-only publication even when account state stalls and then fa
     expect(client.getQueryState(['account-state'])?.status).toBe('error'),
   );
   expect(early).toBeVisible();
+  expect(screen.getByRole('button', { name: '重试' })).toBeVisible();
+  expect(loading).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: '复核交易队列' })).toBeNull();
   await act(async () => {
     client.setQueryData(['decision', 'ticket-review'], {
@@ -1163,24 +1203,7 @@ test('keeps the signal close, published limit and observation separate when revi
 });
 
 test('shows a manual-review strategy action without implying automatic execution', async () => {
-  const plan = tradingPlanFixture();
-  plan.conclusion_status = 'manual_confirmation_ready';
-  plan.review_expires_at = new Date(Date.now() + 120_000).toISOString();
-  plan.manual_ready_count = 1;
-  plan.order_intent_count = 1;
-  plan.account_action_recommendation!.status = 'manual_review_required';
-  plan.account_action_recommendation!.actions = [
-    {
-      action_id: 'action-1',
-      symbol: 'fixture-fund',
-      display_name: '合成基金',
-      asset_class: 'fund',
-      side: 'buy',
-      target_weight: 0.12,
-      estimated_quantity: 25,
-      submission_status: 'manual_confirmation_required',
-    },
-  ];
+  const plan = manualReviewPlanFixture();
   installFetch(accountFixture(), false, plan);
   renderPage('zh');
   const recommendation = await screen.findByTestId(

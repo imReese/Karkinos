@@ -496,8 +496,8 @@ test('lazy route pages do not import router or another feature page', () => {
 
 test('the overview route delegates workflow and presentation to same-feature modules', () => {
   const pageSource = readFileSync(OVERVIEW_PAGE_SOURCE, 'utf8');
-  expect(pageSource).toContain('<OverviewResolvedWorkspace');
-  expect(pageSource).toContain('<OverviewLoadingWorkspace');
+  expect(pageSource).toContain('useOverviewPageController()');
+  expect(pageSource).toContain('<OverviewWorkspace');
   expect(pageSource).not.toMatch(/\bfunction\s+DashboardTodayQueue\s*\(/);
 });
 

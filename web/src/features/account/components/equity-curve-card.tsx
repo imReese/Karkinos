@@ -40,13 +40,13 @@ export function EquityCurveSkeleton() {
   return (
     <section
       data-testid="equity-curve-skeleton"
-      className="w-full space-y-3 py-1"
+      className="flex w-full flex-1 flex-col gap-3 py-1 sm:min-h-79 xl:min-h-84"
     >
       <EvidenceState kind="loading" title={copy.overview.curveLoading} />
       <div
         aria-hidden="true"
         data-testid="equity-curve-loading-frame"
-        className="relative h-28 overflow-hidden border-y border-[var(--app-divider)] sm:h-36"
+        className="relative min-h-28 flex-1 overflow-hidden border-y border-[var(--app-divider)] sm:min-h-36"
       >
         <div className="absolute inset-0 grid grid-rows-3 divide-y divide-[color-mix(in_srgb,var(--app-divider)_72%,transparent)]">
           {Array.from({ length: 3 }).map((_, index) => (

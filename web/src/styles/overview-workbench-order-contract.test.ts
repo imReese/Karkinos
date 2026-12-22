@@ -7,10 +7,7 @@ import { expect, test } from 'vitest';
 
 const SRC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const source = readFileSync(
-  resolve(
-    SRC_ROOT,
-    'features/overview/components/overview-resolved-workspace.tsx',
-  ),
+  resolve(SRC_ROOT, 'features/overview/components/overview-workspace.tsx'),
   'utf8',
 );
 

@@ -381,11 +381,11 @@ function RecommendationList({
 function TicketReviewNotice({
   notices,
   plan,
-  loading,
+  planQuery,
 }: {
   notices: ReturnType<typeof reviewNotices>;
   plan?: DailyTradingPlanResponse;
-  loading: boolean;
+  planQuery?: QueryState<DailyTradingPlanResponse>;
 }) {
   const { locale } = usePreferences();
   const dashboard = useCopy().overview.dashboard;
@@ -394,13 +394,17 @@ function TicketReviewNotice({
     return (
       <p
         role="status"
-        className="text-xs leading-5 text-[var(--app-text-secondary)]"
+        className="min-h-7 pb-1 text-xs leading-5 text-[var(--app-text-secondary)]"
       >
-        {loading
+        {!planQuery
           ? zh
-            ? '早盘票据仅供查看，正在核验当前账户与行情。'
-            : 'Morning tickets are read only while account and quotes are checked.'
-          : dashboard.accountRecommendationUnavailable}
+            ? '当前账户与行情尚未核验，暂不可人工复核。'
+            : 'Account and quotes have not been verified. Manual review is unavailable.'
+          : planQuery.isLoading
+            ? zh
+              ? '早盘票据仅供查看，正在核验当前账户与行情。'
+              : 'Morning tickets are read only while account and quotes are checked.'
+            : dashboard.accountRecommendationUnavailable}
       </p>
     );
   }
@@ -440,7 +444,7 @@ export function OverviewStrategyRecommendation({
 }: {
   marketClosed: boolean;
   nextTradingDate?: string | null;
-  planQuery: QueryState<DailyTradingPlanResponse>;
+  planQuery?: QueryState<DailyTradingPlanResponse>;
   researchPreviewQuery: QueryState<ResearchSimulationPreview>;
   onResearchPreviewToggle: (open: boolean) => void;
   publicationQuery: QueryState<PublishedTicketSummary>;
@@ -454,8 +458,8 @@ export function OverviewStrategyRecommendation({
   const dashboard = copy.overview.dashboard;
 
   const { plan, ticket, conflict, currentGeneration, channel } = overviewReview(
-    marketClosed ? (planQuery.data?.plan_date ?? null) : marketDate,
-    planQuery.isError ? undefined : planQuery.data,
+    marketClosed ? (planQuery?.data?.plan_date ?? null) : marketDate,
+    planQuery?.isError ? undefined : planQuery?.data,
     marketClosed || publicationQuery.isError
       ? undefined
       : publicationQuery.data,
@@ -534,21 +538,25 @@ export function OverviewStrategyRecommendation({
 
   return (
     <section
-      data-testid="overview-strategy-recommendation"
-      className={('flex flex-col min-w-0 ' + (className ?? '')).trim()}
+      data-testid={
+        planQuery
+          ? 'overview-strategy-recommendation'
+          : 'overview-published-tickets'
+      }
+      className={`flex min-w-0 flex-col ${ticket && !marketClosed ? 'order-first xl:order-none' : ''} ${className ?? ''}`}
       aria-label={dashboard.strategyRecommendationTitle}
     >
       <div className="mb-2 flex min-h-9 shrink-0 items-center border-b border-[var(--app-divider)]">
         <SectionHeader
           title={dashboard.strategyRecommendationTitle}
           meta={
-            marketClosed
+            marketClosed || recommendationDate === '--'
               ? undefined
-              : recommendationDate === '--'
-                ? undefined
-                : recommendationDate
+              : planQuery
+                ? recommendationDate
+                : `${zh ? '只读' : 'Read only'} · ${recommendationDate}`
           }
-          className="overview-spotlight-heading w-full flex-row items-center justify-between sm:items-center"
+          className="overview-spotlight-heading w-full flex-row items-center justify-between [overflow-wrap:anywhere] sm:items-center"
           actions={
             <div className="flex items-center gap-3">
               <a
@@ -556,7 +564,7 @@ export function OverviewStrategyRecommendation({
                 onClick={(e) => handleClientNavigation(e, '/decision')}
                 className="app-type-compact font-semibold text-[var(--app-accent)] hover:underline"
               >
-                {showDetailedActions && !marketClosed
+                {(showDetailedActions || ticket) && !marketClosed
                   ? dashboard.viewDecision
                   : dashboard.strategyRecommendationViewAll}
               </a>
@@ -575,7 +583,7 @@ export function OverviewStrategyRecommendation({
         <TicketReviewNotice
           notices={notices}
           plan={plan}
-          loading={planQuery.isLoading}
+          planQuery={planQuery}
         />
       )}
       {!marketClosed && !ticket && warning && (
@@ -693,7 +701,7 @@ export function OverviewStrategyRecommendation({
             ) : null}
           </div>
         </div>
-      ) : ticket ? null : planQuery.isLoading && !plan ? (
+      ) : ticket ? null : planQuery?.isLoading && !plan ? (
         <div className="flex items-center gap-2.5 rounded-xl border border-[var(--app-divider)] bg-[var(--app-surface-raised)]/40 px-4 py-2.5 text-[var(--app-text-secondary)]">
           <span className="inline-block h-2 w-2 rounded-full bg-[var(--app-accent)] opacity-70" />
           <span className="app-type-compact font-medium">
