@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timedelta
 from typing import Any
+
+BAOSTOCK_DENIED_CODE = "10001011"
+BAOSTOCK_DENIAL_DELAY = timedelta(hours=24)
 
 ENDPOINTS = (
     "tushare.daily",
@@ -11,6 +16,7 @@ ENDPOINTS = (
     "tushare.fund_nav",
     "tushare.trade_cal",
     "tushare.stock_basic",
+    "baostock.login",
     "baostock.query_history_k_data_plus",
     "bse_official.dayKline",
     "eastmoney.stock_zh_a_hist",
@@ -44,6 +50,23 @@ _ENDPOINT_DEFAULTS = {
         "background_minute": BSE_HISTORY_REQUESTS_PER_MINUTE,
     },
 }
+
+
+def latest_baostock_status(db) -> tuple[dict[str, Any], datetime | None]:
+    """Read the last roster attempt across restarts and session changes."""
+    for row in db.list_automation_runs_sync(run_type="market_universe_sync", limit=48):
+        try:
+            previous = json.loads(row["payload_json"]).get("session_status")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if not isinstance(previous, dict) or not previous.get("primary"):
+            continue
+        try:
+            until = datetime.fromisoformat(previous["retry_at"])
+        except (KeyError, TypeError, ValueError):
+            return previous, None
+        return previous, until if until.utcoffset() is not None else None
+    return {}, None
 
 
 def request_limits(config: object) -> tuple[str, dict[str, dict[str, int]]]:

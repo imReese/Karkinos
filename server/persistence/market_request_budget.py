@@ -15,7 +15,14 @@ from zoneinfo import ZoneInfo
 
 from data.market.provider_requests import ProviderRequestDeferred
 from server.contracts.jobs import job_time
-from server.market_request_policy import ENDPOINTS, request_limits
+from server.market_request_policy import (
+    BAOSTOCK_DENIAL_DELAY,
+    BAOSTOCK_DENIED_CODE,
+    ENDPOINTS,
+    latest_baostock_status,
+    request_limits,
+)
+from server.persistence.automation_runs import AutomationRunRepository
 from server.persistence.connection import connect_sqlite, immediate_transaction
 
 _SH = ZoneInfo("Asia/Shanghai")
@@ -113,7 +120,14 @@ def _blocked(
     return max(reasons, default=None)
 
 
-def _provider_failure(exc: Exception, now: datetime) -> tuple[str, datetime | None]:
+def _provider_failure(
+    endpoint: str, exc: Exception, now: datetime
+) -> tuple[str, datetime | None]:
+    if (
+        endpoint == "baostock.login"
+        and getattr(exc, "provider_code", None) == BAOSTOCK_DENIED_CODE
+    ):
+        return "provider_permission_denied", now + BAOSTOCK_DENIAL_DELAY
     # Never persist SDK messages, URLs or authentication parameters.
     msg = str(exc).lower()
     if any(
@@ -184,9 +198,30 @@ class MarketRequestBudget:
             closing(connect_sqlite(self.path, timeout=2)) as conn,
             immediate_transaction(conn),
         ):
+            now = self.clock()
             if not _read(conn, _START):
-                now = self.clock()
                 _save(conn, _START, {"day": _day(now), "since": job_time(now)}, now)
+
+            # A roster denial recorded before login accounting must survive upgrade.
+            key = _PREFIX + "baostock.login"
+            if _read(conn, key):
+                return
+            status, until = latest_baostock_status(AutomationRunRepository(self.path))
+            if (
+                until
+                and until > now
+                and status.get("code") == BAOSTOCK_DENIED_CODE
+                and status.get("primary") == "access_denied"
+            ):
+                _save(
+                    conn,
+                    key,
+                    {
+                        "cooldown_until": job_time(until),
+                        "cooldown_reason": "provider_permission_denied",
+                    },
+                    now,
+                )
 
     def _admit(self, endpoint: str, *, reserve: bool) -> datetime:
         background, guard, capacity = _job.get()
@@ -266,7 +301,7 @@ class MarketRequestBudget:
                 state.pop("history_failures", None)
                 state.pop("history_retry_at", None)
             else:
-                reason, retry_at = _provider_failure(error, now)
+                reason, retry_at = _provider_failure(endpoint, error, now)
                 state.update(last_error=reason, last_error_at=job_time(now))
                 if retry_at is None and isinstance(error, OSError):
                     failures = min(
@@ -341,6 +376,7 @@ class MarketRequestBudget:
                 if (
                     not limits
                     and not state.get("last_request_at")
+                    and not state.get("cooldown_until")
                     and not state["deferred"]
                 ):
                     continue

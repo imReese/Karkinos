@@ -30,7 +30,11 @@ from data.market.contracts import (
     ProviderDailyBarBatch,
     ProviderDailyBarRow,
 )
-from data.market.provider_requests import BatchProgress, provider_call
+from data.market.provider_requests import (
+    BatchProgress,
+    ProviderRequestDeferred,
+    provider_call,
+)
 
 BAOSTOCK_DAILY_BAR_ADAPTER_VERSION = "karkinos.baostock.daily_bar.v2"
 BAOSTOCK_DAILY_BAR_PAYLOAD_FORMAT = "baostock.history_k_data_plus.rows.v2"
@@ -341,7 +345,13 @@ def baostock_session(client: _BaoStockClient) -> Iterator[None]:
     try:
         sdk = isinstance(client, ModuleType) and client.__name__ == "baostock"
         with _exclusive_sdk() if sdk else contextlib.nullcontext():
-            _login(client)
+            try:
+                provider_call("baostock.login", _login, client)
+            except ProviderRequestDeferred as exc:
+                # Preserve provider fallback and the precise retry deadline.
+                raise BaoStockDailyBarUnavailableError(
+                    "baostock_login_deferred"
+                ) from exc
             try:
                 yield
             except BaseException:

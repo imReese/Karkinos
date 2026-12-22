@@ -359,3 +359,89 @@ def test_exchange_api_has_its_own_background_and_total_budgets(db):
         sdk.check("eastmoney.stock_zh_a_hist")
     sdk.check(endpoint)
     assert sdk.status(NOW)["endpoints"][endpoint]["used"] == 20
+
+
+def test_baostock_login_denial_is_shared_by_roster_and_daily_requests(db):
+    from data.market.contracts import DailyBarRequest
+    from data.market.provider_requests import check_daily_requests
+    from data.providers.baostock import (
+        BAOSTOCK_DAILY_BAR_DESCRIPTOR,
+        BaoStockDailyBarUnavailableError,
+        baostock_session,
+    )
+    from data.providers.eastmoney import capture_baostock_stock_status
+    from server.services.market.stock_session_status import _primary_capture
+    from tests.server.test_verified_interval_dataset import STOCK
+
+    calls = []
+
+    def login():
+        calls.append(True)
+        return SimpleNamespace(error_code="10001011", error_msg="private")
+
+    client = SimpleNamespace(login=login)
+    source = SimpleNamespace(
+        refresh_symbol_status=lambda store, trade_date: capture_baostock_stock_status(
+            store, trade_date=trade_date, bao_client=client
+        )
+    )
+    details = {}
+    with bind_provider_requests(budget(db)):
+        assert _primary_capture(db, source, None, str(NOW.date()), NOW, details) is None
+    assert details["primary"] == "access_denied" and details["code"] == "10001011"
+    assert not details["cooling_down"]
+    retry = NOW + timedelta(days=1)
+    # A new worker in the next Shanghai day checks before spending a job attempt.
+    later = NOW + timedelta(minutes=1)
+    restarted = budget(db, later)
+    restarted.start()
+    with bind_provider_requests(restarted):
+        with pytest.raises(ProviderRequestDeferred) as blocked:
+            check_daily_requests(
+                BAOSTOCK_DAILY_BAR_DESCRIPTOR,
+                DailyBarRequest((STOCK,), NOW.date(), NOW.date()),
+            )
+        assert blocked.value.retry_at == retry
+        with pytest.raises(BaoStockDailyBarUnavailableError), baostock_session(client):
+            pytest.fail("login was not blocked")
+        details = {}
+        assert (
+            _primary_capture(db, source, None, str(NOW.date()), later, details) is None
+        )
+        assert (
+            details["cooling_down"]
+            and datetime.fromisoformat(details["retry_at"]) == retry
+        )
+        assert provider_call(DAILY, lambda: True)
+    assert len(calls) == 1
+    assert "private" not in json.dumps(restarted.status(later))
+    budget(db, retry).check("baostock.login")
+
+
+def test_workspace_start_preserves_roster_denial_without_extending_deadline(db):
+    until = NOW + timedelta(minutes=20)
+    db.upsert_automation_run_sync(
+        {
+            "run_id": "roster-denied",
+            "run_type": "market_universe_sync",
+            "run_date": str(NOW.date()),
+            "status": "failed",
+            "execution_mode": "market_data_ingestion",
+            "started_at": NOW.isoformat(),
+            "finished_at": NOW.isoformat(),
+            "payload": {
+                "session_status": {
+                    "primary": "access_denied",
+                    "code": "10001011",
+                    "retry_at": until.isoformat(),
+                }
+            },
+        }
+    )
+    for at in (NOW, NOW + timedelta(minutes=5)):
+        shared = budget(db, at)
+        shared.start()
+        with pytest.raises(ProviderRequestDeferred) as blocked:
+            shared.check("baostock.login")
+        assert blocked.value.retry_at == until
+    budget(db, until).check("baostock.login")

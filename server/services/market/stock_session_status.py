@@ -7,36 +7,26 @@ import logging
 from datetime import datetime, time, timedelta
 
 from data.market.capture import read_provider_capture
+from data.market.provider_requests import request_deferral
 from data.providers.baostock import BaoStockDailyBarUnavailableError
 from data.providers.eastmoney import read_official_stock_master_captures
 from data.research_market_data import select_replayable_scoped_receipts
 from data.storage.objects import ContentAddressedObjectStore
 from data.store import require_stock_master_capture_evidence
 from domain.instrument import observed_stock_session_exclusion
+from server.market_request_policy import (
+    BAOSTOCK_DENIAL_DELAY,
+    BAOSTOCK_DENIED_CODE,
+    latest_baostock_status,
+)
 from server.services.market.history import history_session_symbols
 
 logger = logging.getLogger(__name__)
 
 
-def _last_attempt(db):
-    """The status route has its own cooldown across restarts and session changes."""
-    for row in db.list_automation_runs_sync(run_type="market_universe_sync", limit=48):
-        try:
-            previous = json.loads(row["payload_json"]).get("session_status")
-            if isinstance(previous, dict) and previous.get("primary"):
-                return previous
-        except (KeyError, TypeError, ValueError, AttributeError):
-            continue
-    return {}
-
-
 def _primary_capture(db, source, objects, day, now, details):
-    previous = _last_attempt(db)
-    try:
-        retry_at = datetime.fromisoformat(previous["retry_at"])
-    except (KeyError, TypeError, ValueError):
-        retry_at = None
-    if retry_at and retry_at.utcoffset() is not None and now < retry_at:
+    previous, retry_at = latest_baostock_status(db)
+    if retry_at and now < retry_at:
         details.update(
             {
                 k: previous[k]
@@ -50,11 +40,26 @@ def _primary_capture(db, source, objects, day, now, details):
     try:
         status = source.refresh_symbol_status(objects, trade_date=day)
     except (BaoStockDailyBarUnavailableError, OSError) as exc:
+        deferred = request_deferral(exc)
+        if deferred:
+            denied = (
+                deferred.endpoint == "baostock.login"
+                and deferred.reason == "provider_permission_denied"
+            )
+            details.update(
+                primary="access_denied" if denied else "unavailable",
+                code=BAOSTOCK_DENIED_CODE if denied else None,
+                retry_at=deferred.retry_at.astimezone(now.tzinfo).isoformat(),
+                cooling_down=deferred.__cause__ is None,
+            )
+            return None
         code = getattr(exc, "provider_code", None)
-        denied = code == "10001011"
+        denied = code == BAOSTOCK_DENIED_CODE
         prior = previous.get("failures")
         failures = min(4, 1 + prior) if type(prior) is int and prior > 0 else 1
-        delay = timedelta(hours=24 if denied else 2 ** (failures - 1))
+        delay = (
+            BAOSTOCK_DENIAL_DELAY if denied else timedelta(hours=2 ** (failures - 1))
+        )
         details.update(
             primary="access_denied" if denied else "unavailable",
             code=code,

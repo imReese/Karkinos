@@ -90,6 +90,8 @@ def daily_request_endpoints(descriptor, request) -> set[str]:
 
 
 def check_daily_requests(descriptor, request) -> None:
+    if descriptor.upstream_group == "baostock":
+        check_provider_request("baostock.login")
     for endpoint in sorted(daily_request_endpoints(descriptor, request)):
         check_provider_request(endpoint)
 
