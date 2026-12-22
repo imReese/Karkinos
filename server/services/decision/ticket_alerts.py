@@ -33,6 +33,7 @@ def _return_to_limit(
     mark = row.get("last_observation") or {}
     if (
         row["actual"]["status"] != "no_linked_record"
+        or row.get("reported_status")
         or mark.get("within_limit") is not True
     ):
         return None

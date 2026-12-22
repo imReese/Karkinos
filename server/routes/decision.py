@@ -201,7 +201,13 @@ def create_router() -> APIRouter:
                 compare_priority=compare_priority,
             )
             observed_at = datetime.now(timezone.utc)
-            await asyncio.to_thread(add_ticket_observations, db, report, observed_at)
+            await asyncio.to_thread(
+                add_ticket_observations,
+                db,
+                report,
+                observed_at,
+                include_suggestions=True,
+            )
             await asyncio.to_thread(
                 add_ticket_analysis, db, report, outcomes, observed_at
             )

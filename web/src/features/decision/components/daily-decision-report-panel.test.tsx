@@ -550,6 +550,29 @@ test('scorecard separates missing evidence from losses and shows paired ranking 
       {
         strategy_id: 'example',
         tickets: 2,
+        sequences: {
+          symbols: 1,
+          starts: 1,
+          entries: [],
+          research_topics: [],
+          groups: {
+            continuation: {
+              tickets: 1,
+              horizons: { 'T+1': pending, 'T+5': pending, 'T+20': pending },
+            },
+          },
+          start_horizons: {
+            'T+1': {
+              ...pending,
+              pending: 0,
+              observed_count: 1,
+              directional_hit_count: 1,
+              directional_hit_rate: 1,
+            },
+            'T+5': pending,
+            'T+20': pending,
+          },
+        },
         horizons: {
           'T+1': {
             ...pending,
@@ -611,4 +634,8 @@ test('scorecard separates missing evidence from losses and shows paired ranking 
   expect(screen.getByText(/T\+20 · 0 个配对日 · 暂无到期配对/)).toBeVisible();
   expect(screen.getByText(/超预算 2 · 缺证据 1/)).toBeVisible();
   expect(screen.queryByText('0.00%')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: '每段首条 1' }));
+  expect(screen.getByText('1 / 1 · 100.0%')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '延续 1' }));
+  expect(screen.queryByText('1 / 1 · 100.0%')).not.toBeInTheDocument();
 });

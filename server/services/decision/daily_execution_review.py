@@ -25,9 +25,10 @@ from server.services.decision.daily_decision_evidence_values import (
     shanghai_date,
 )
 from server.services.decision.daily_trading_plan_support import ticket_amounts
-from server.services.decision.decision_outcome_review import (
+from server.services.decision.decision_review_target import (
     build_decision_outcome_review_target,
 )
+from server.services.market.hours import is_cn_trading_session
 
 
 def _matches_legacy_arithmetic(ticket: dict[str, Any]) -> bool:
@@ -148,7 +149,12 @@ def account_execution_review(
                     published=published,
                 )
     try:
-        actual = _account_facts(db, candidate)
+        return {
+            "plan": plan,
+            **_account_facts(
+                db, candidate, ticket["ticket_candidate_fingerprint"], published
+            ),
+        }
     except (
         LookupError,
         ValueError,
@@ -157,17 +163,21 @@ def account_execution_review(
         DecisionReviewDatabaseError,
     ):
         # Missing or conflicting account records never imply a missed trade.
-        actual = {"status": "unavailable"}
-    return {"plan": plan, "actual": actual}
+        return {"plan": plan, "actual": {"status": "unavailable"}}
 
 
-def _account_facts(db: Any, candidate: dict[str, Any]) -> dict[str, Any]:
+def _account_facts(
+    db: Any,
+    candidate: dict[str, Any],
+    ticket_fingerprint: str,
+    published: datetime | None,
+) -> dict[str, Any]:
     path = optional_database_path(db)
     if not path or not all(
         callable(getattr(db, name, None))
         for name in ("list_signal_journal_sync", "list_orders_sync", "list_fills_sync")
     ):
-        return {"status": "unavailable"}
+        return {"actual": {"status": "unavailable"}}
     signal_id = candidate["signal_id"]
     target = build_decision_outcome_review_target(db=db, signal_id=signal_id)
     action = target.action_task or {}
@@ -180,7 +190,7 @@ def _account_facts(db: Any, candidate: dict[str, Any]) -> dict[str, Any]:
             for key in ("symbol", "direction", "strategy_id")
         )
     ):
-        return {"status": "unavailable"}
+        return {"actual": {"status": "unavailable"}}
 
     evidence = target.execution_evidence
     orders, fills = evidence["orders"], evidence["fills"]
@@ -189,44 +199,89 @@ def _account_facts(db: Any, candidate: dict[str, Any]) -> dict[str, Any]:
         or row.get("side") != candidate["direction"]
         for row in (*orders, *fills)
     ):
-        return {"status": "unavailable"}
+        return {"actual": {"status": "unavailable"}}
     if fills:
-        ids = {f.get("fill_id") for f in fills}
-        if len(ids) != len(fills) or not all(ids):
-            return {"status": "unavailable"}
-        shares = amount = Decimal(0)
-        commission: Decimal | None = Decimal(0)
-        for fill in fills:
-            qty = decimal_from_mapping(fill, "quantity")
-            px = decimal_from_mapping(fill, "price")
-            if qty <= 0 or px <= 0:
-                return {"status": "unavailable"}
-            shares += qty
-            amount += qty * px
-            recorded = decimal_from_mapping(fill, "commission", allow_none=True)
-            if recorded is None or recorded < 0:
-                commission = None
-            elif commission is not None:
-                commission += recorded
-        return {
-            "status": "fills_linked",
-            "quantity": str(shares),
-            "average_price": str(amount / shares),
-            "gross_amount": str(amount),
-            "commission": str(commission) if commission is not None else None,
-            "fill_count": len(fills),
-        }
-    if orders:
-        return {"status": "order_recorded_no_fill"}
+        actual = _linked_fills(fills)
+        if actual["status"] == "fills_linked":
+            actual["same_session"] = all(
+                (stamp := aware_datetime(fill.get("timestamp"))) is not None
+                and published is not None
+                and published < stamp
+                and shanghai_date(stamp) == candidate["decision_date"]
+                and is_cn_trading_session(stamp)
+                for fill in fills
+            )
+        return {"actual": actual}
 
     store = DecisionOutcomeReviewStore(path)
     latest = store.list_latest_by_signal(signal_id=signal_id, limit=1)
-    if latest and latest[0].request.get("outcome") == "not_executed":
-        review = latest[0]
-        if (
-            review.target_fingerprint != target.fingerprint
-            or not store.verify_replay(review.review_id).valid
-        ):
-            return {"status": "review_changed"}
-        return {"status": "confirmed_not_executed"}
-    return {"status": "no_linked_record"}
+    result = {
+        "actual": {
+            "status": "order_recorded_no_fill" if orders else "no_linked_record"
+        },
+        "feedback_target": {
+            "ticket_fingerprint": ticket_fingerprint,
+            "target_fingerprint": target.fingerprint,
+            "previous_review_id": latest[0].review_id if latest else None,
+            "allow_skip": "not_executed" in target.allowed_outcomes,
+        },
+    }
+    if not latest:
+        return result
+    review = latest[0]
+    raw = review.request.get("ticket_feedback")
+    skipped = review.request.get("outcome") == "not_executed"
+    if (
+        review.target_fingerprint != target.fingerprint
+        or not store.verify_replay(review.review_id).valid
+        or (
+            raw is not None
+            and (
+                not isinstance(raw, dict)
+                or raw.get("ticket_fingerprint") != ticket_fingerprint
+                or raw.get("report_date") != candidate["decision_date"]
+            )
+        )
+    ):
+        if not orders:
+            result["actual"] = {"status": "review_changed"}
+        return result
+    if not raw and not skipped:
+        return result
+    if skipped:
+        result["actual"] = {"status": "confirmed_not_executed"}
+    result["feedback"] = {
+        **(raw or {"status": "not_executed"}),
+        "note": review.request["note"],
+        "reviewed_at": review.created_at,
+        "review_id": review.review_id,
+    }
+    return result
+
+
+def _linked_fills(fills: list[dict[str, Any]]) -> dict[str, Any]:
+    ids = {f.get("fill_id") for f in fills}
+    if len(ids) != len(fills) or not all(ids):
+        return {"status": "unavailable"}
+    shares = amount = Decimal(0)
+    commission: Decimal | None = Decimal(0)
+    for fill in fills:
+        qty = decimal_from_mapping(fill, "quantity")
+        px = decimal_from_mapping(fill, "price")
+        if qty <= 0 or px <= 0:
+            return {"status": "unavailable"}
+        shares += qty
+        amount += qty * px
+        recorded = decimal_from_mapping(fill, "commission", allow_none=True)
+        if recorded is None or recorded < 0:
+            commission = None
+        elif commission is not None:
+            commission += recorded
+    return {
+        "status": "fills_linked",
+        "quantity": str(shares),
+        "average_price": str(amount / shares),
+        "gross_amount": str(amount),
+        "commission": str(commission) if commission is not None else None,
+        "fill_count": len(fills),
+    }

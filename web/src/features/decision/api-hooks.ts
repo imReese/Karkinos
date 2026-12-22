@@ -15,6 +15,8 @@ import type {
   SignalJournalEntry,
 } from './api-contracts';
 
+import type { ReportedExecution } from './ticket-review-contract';
+
 const DECISION_REFETCH_MS = 15_000;
 
 function liveRefetchInterval() {
@@ -98,6 +100,11 @@ export function useCaptureDecisionQualityMutation() {
       idempotency_key: string;
       captured_by: string;
       expected_target_fingerprint: string;
+      ticket_feedback?: ReportedExecution & {
+        report_date: string;
+        ticket_fingerprint: string;
+        previous_review_id: string | null;
+      };
     }) =>
       postJson<DecisionQualityCaptureResult>('/api/decision/quality/capture', {
         ...payload,
@@ -211,6 +218,11 @@ export function useRecordDecisionOutcomeReviewMutation() {
         | 'inconclusive';
       note: string;
       expected_target_fingerprint: string;
+      ticket_feedback?: ReportedExecution & {
+        report_date: string;
+        ticket_fingerprint: string;
+        previous_review_id: string | null;
+      };
     }) =>
       postJson<DecisionOutcomeReviewResult>(
         `/api/signals/journal/${payload.signalId}/review`,
@@ -221,12 +233,23 @@ export function useRecordDecisionOutcomeReviewMutation() {
           outcome: payload.outcome,
           note: payload.note,
           expected_target_fingerprint: payload.expected_target_fingerprint,
+          ticket_feedback: payload.ticket_feedback,
           confirmation:
             'record_evidence_bound_decision_review_without_trade_or_capital_authority',
         },
       ),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['signal-journal'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['signal-journal'] }),
+        ...[
+          'daily-report',
+          'recommendation-scorecard',
+          'ticket-review',
+          'today',
+        ].map((key) =>
+          queryClient.invalidateQueries({ queryKey: ['decision', key] }),
+        ),
+      ]);
     },
   });
 }

@@ -4,6 +4,7 @@ import type {
   TicketTiming,
   PriceAttribution,
 } from '../ticket-review-contract';
+import { TicketFeedback } from './ticket-feedback';
 import { formatInstrumentDisplayLabel } from '../../../shared/instrument-display';
 import {
   CandidateOutcomeView,
@@ -79,6 +80,21 @@ export function DailyCandidateList({
               {candidate.frozen_price.toFixed(2)}
             </div>
           ) : null}
+          {candidate.report_authoritative &&
+            candidate.account_review?.feedback_target && (
+              <TicketFeedback
+                key={[
+                  candidate.account_review.feedback_target.previous_review_id,
+                  candidate.account_review.feedback_target.target_fingerprint,
+                  candidate.account_review.feedback_target.ticket_fingerprint,
+                ].join(':')}
+                signalId={candidate.signal_id}
+                day={candidate.decision_date}
+                review={candidate.account_review}
+                target={candidate.account_review.feedback_target}
+                locale={locale}
+              />
+            )}
           <details className="break-all">
             <summary className="cursor-pointer">{labels.source}</summary>
             <span className="font-mono">{candidate.source_ref}</span>

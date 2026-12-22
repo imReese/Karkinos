@@ -1,5 +1,12 @@
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
+import {
+  SequenceDetail,
+  type SequenceReview,
+  type Sample,
+  type Horizons,
+  groupLabels,
+} from './recommendation-sequences';
 import { ExecutionBreakdown, type TicketResults } from './ticket-analysis';
 import { apiClient } from '../../../shared/api/client';
 import { isShadowStrategy } from '../../../shared/strategy-display';
@@ -10,23 +17,6 @@ import {
 } from './daily-decision-outcomes';
 
 type Locale = 'zh' | 'en';
-type Sample = {
-  observed_count: number;
-  directional_hit_count: number;
-  directional_hit_rate: number | null;
-  pending: number;
-  unavailable: number;
-  buy_mean_excess_pp: number | null;
-  buy_excess_count: number;
-  buy_mean_net_pct: number | null;
-  buy_net_count: number;
-  buy_net_win_rate?: number | null;
-  sell_mean_avoided_move_pct?: number | null;
-  sell_observed_count?: number;
-  buy_payoff_ratio: number | null;
-  worst_buy_drawdown_pct: number | null;
-  buy_drawdown_count: number;
-};
 type Scorecard = {
   status: string;
   start_date: string | null;
@@ -41,7 +31,8 @@ type Scorecard = {
   strategies: {
     strategy_id: string;
     tickets: number;
-    horizons: Record<(typeof OUTCOME_HORIZONS)[number], Sample>;
+    horizons: Horizons;
+    sequences?: SequenceReview;
   }[];
   ranking: Record<
     string,
@@ -143,104 +134,13 @@ export function RecommendationScorecard({ locale }: { locale: Locale }) {
                   : 'No verified tickets to evaluate.'}
               </p>
             )}
-            {data.strategies.map(({ strategy_id: id, tickets, horizons }) => (
-              <table
-                key={id}
-                className="w-full table-fixed text-right [overflow-wrap:anywhere]"
-              >
-                <caption className="pb-1 text-left font-semibold" title={id}>
-                  {isShadowStrategy(id)
-                    ? (zh ? '影子策略 ' : 'Shadow strategy ') + id.slice(-8)
-                    : id}{' '}
-                  · {tickets} {zh ? '条可核验票据' : 'verified tickets'}
-                </caption>
-                <thead>
-                  <tr>
-                    <th className="w-1/3 text-left">
-                      {zh ? '观察期' : 'Horizon'}
-                    </th>
-                    {OUTCOME_HORIZONS.map((k) => (
-                      <th key={k}>{k}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {(
-                    [
-                      [
-                        zh ? '方向命中 / 已观察' : 'Hits / observed',
-                        (v: Sample) =>
-                          v.observed_count && v.directional_hit_rate != null
-                            ? v.directional_hit_count +
-                              ' / ' +
-                              v.observed_count +
-                              ' · ' +
-                              (v.directional_hit_rate * 100).toFixed(1) +
-                              '%'
-                            : '—',
-                      ],
-                      [
-                        zh ? '待到期 / 缺证据' : 'Pending / unavailable',
-                        (v: Sample) => v.pending + ' / ' + v.unavailable,
-                      ],
-                      [
-                        zh ? '买入平均超额' : 'Mean buy excess',
-                        (v: Sample) =>
-                          measured(
-                            v.buy_mean_excess_pp,
-                            v.buy_excess_count,
-                            pp,
-                          ),
-                      ],
-                      [
-                        zh ? '买入最深回撤' : 'Worst buy drawdown',
-                        (v: Sample) =>
-                          measured(
-                            v.worst_buy_drawdown_pct,
-                            v.buy_drawdown_count,
-                          ),
-                      ],
-                      [
-                        zh ? '假设买入平均净收益' : 'Mean modeled buy return',
-                        (v: Sample) =>
-                          measured(v.buy_mean_net_pct, v.buy_net_count),
-                      ],
-                      [
-                        zh ? '假设买入净胜率' : 'Modeled buy win rate',
-                        (v: Sample) =>
-                          measured(
-                            v.buy_net_win_rate == null
-                              ? null
-                              : v.buy_net_win_rate * 100,
-                            v.buy_net_count,
-                          ),
-                      ],
-                      [
-                        zh ? '卖出后平均避跌' : 'Mean decline after sell',
-                        (v: Sample) =>
-                          measured(
-                            v.sell_mean_avoided_move_pct ?? null,
-                            v.sell_observed_count ?? 0,
-                          ),
-                      ],
-                      [
-                        zh ? '假设买入盈亏比' : 'Modeled buy payoff ratio',
-                        (v: Sample) => v.buy_payoff_ratio?.toFixed(2) ?? '—',
-                      ],
-                    ] as const
-                  ).map(([label, value]) => (
-                    <tr
-                      key={label}
-                      className="border-t border-[var(--app-divider)]"
-                    >
-                      <th className="py-1 text-left font-normal">{label}</th>
-                      {OUTCOME_HORIZONS.map((k) => (
-                        <td key={k}>{value(horizons[k])}</td>
-                      ))}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            {data.strategies.map((strategy) => (
+              <StrategyTable
+                key={strategy.strategy_id}
+                strategy={strategy}
+                locale={locale}
+                asOf={data.as_of_date}
+              />
             ))}
             <p className="app-muted">
               {zh
@@ -279,6 +179,165 @@ export function RecommendationScorecard({ locale }: { locale: Locale }) {
             </div>
           </div>
         ))}
+    </div>
+  );
+}
+
+function StrategyTable({
+  strategy,
+  locale,
+  asOf,
+}: {
+  strategy: Scorecard['strategies'][number];
+  locale: Locale;
+  asOf: string;
+}) {
+  const { strategy_id: id, tickets, sequences } = strategy;
+  const zh = locale === 'zh';
+  const pp = zh ? ' 个百分点' : ' pp';
+  const [scope, setScope] = useState('all');
+  const groups = sequences?.groups ?? {};
+  const horizons =
+    (scope === 'starts'
+      ? sequences?.start_horizons
+      : groups[scope]?.horizons) ?? strategy.horizons;
+  const labels = groupLabels(zh);
+  return (
+    <div className="space-y-2 border-t border-[var(--app-divider)] pt-2">
+      <p className="font-semibold [overflow-wrap:anywhere]" title={id}>
+        {isShadowStrategy(id)
+          ? (zh ? '影子策略 ' : 'Shadow strategy ') + id.slice(-8)
+          : id}
+        {' · '}
+        {tickets} {zh ? '条可核验票据' : 'verified tickets'}
+        {sequences && (
+          <>
+            {' '}
+            · {sequences.symbols} {zh ? '只标的' : 'symbols'} ·{' '}
+            {sequences.starts} {zh ? '段建议' : 'sequences'}
+          </>
+        )}
+      </p>
+      {sequences && (
+        <>
+          <div
+            className="flex flex-wrap gap-1"
+            role="group"
+            aria-label={zh ? '样本范围' : 'Sample'}
+          >
+            {Object.entries({
+              all: tickets,
+              starts: sequences.starts,
+              ...Object.fromEntries(
+                Object.entries(groups).map(([k, v]) => [k, v.tickets]),
+              ),
+            }).map(([key, n]) => (
+              <button
+                type="button"
+                key={key}
+                onClick={() => setScope(key)}
+                aria-pressed={scope === key}
+                className={
+                  (scope === key
+                    ? 'app-button-primary'
+                    : 'app-button-secondary') + ' px-2 min-h-8'
+                }
+              >
+                {labels[key]} {n}
+              </button>
+            ))}
+          </div>
+          <p className="app-muted">
+            {zh
+              ? '同策略、标的、方向和目标权重连续出现，第 2 次记为延续，第 3 次起为提醒。中断、目标改变或已关联足额成交后另起一段。首条按窗口内计算，不代表独立交易。'
+              : 'Same strategy, symbol, side and weight on consecutive sessions. The second is a continuation, later ones reminders. Gaps, target changes and linked full fills restart a sequence. Window starts are not independent trades.'}
+          </p>
+        </>
+      )}
+      <table className="w-full table-fixed text-right [overflow-wrap:anywhere]">
+        <caption className="sr-only" title={id}>
+          {isShadowStrategy(id)
+            ? (zh ? '影子策略 ' : 'Shadow strategy ') + id.slice(-8)
+            : id}{' '}
+          · {tickets} {zh ? '条可核验票据' : 'verified tickets'}
+        </caption>
+        <thead>
+          <tr>
+            <th className="w-1/3 text-left">{zh ? '观察期' : 'Horizon'}</th>
+            {OUTCOME_HORIZONS.map((k) => (
+              <th key={k}>{k}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {(
+            [
+              [
+                zh ? '方向命中 / 已观察' : 'Hits / observed',
+                (v: Sample) =>
+                  v.observed_count && v.directional_hit_rate != null
+                    ? v.directional_hit_count +
+                      ' / ' +
+                      v.observed_count +
+                      ' · ' +
+                      (v.directional_hit_rate * 100).toFixed(1) +
+                      '%'
+                    : '—',
+              ],
+              [
+                zh ? '待到期 / 缺证据' : 'Pending / unavailable',
+                (v: Sample) => v.pending + ' / ' + v.unavailable,
+              ],
+              [
+                zh ? '买入平均超额' : 'Mean buy excess',
+                (v: Sample) =>
+                  measured(v.buy_mean_excess_pp, v.buy_excess_count, pp),
+              ],
+              [
+                zh ? '买入最深回撤' : 'Worst buy drawdown',
+                (v: Sample) =>
+                  measured(v.worst_buy_drawdown_pct, v.buy_drawdown_count),
+              ],
+              [
+                zh ? '假设买入平均净收益' : 'Mean modeled buy return',
+                (v: Sample) => measured(v.buy_mean_net_pct, v.buy_net_count),
+              ],
+              [
+                zh ? '假设买入净胜率' : 'Modeled buy win rate',
+                (v: Sample) =>
+                  measured(
+                    v.buy_net_win_rate == null
+                      ? null
+                      : v.buy_net_win_rate * 100,
+                    v.buy_net_count,
+                  ),
+              ],
+              [
+                zh ? '卖出后平均避跌' : 'Mean decline after sell',
+                (v: Sample) =>
+                  measured(
+                    v.sell_mean_avoided_move_pct ?? null,
+                    v.sell_observed_count ?? 0,
+                  ),
+              ],
+              [
+                zh ? '假设买入盈亏比' : 'Modeled buy payoff ratio',
+                (v: Sample) => v.buy_payoff_ratio?.toFixed(2) ?? '—',
+              ],
+            ] as const
+          ).map(([label, value]) => (
+            <tr key={label} className="border-t border-[var(--app-divider)]">
+              <th className="py-1 text-left font-normal">{label}</th>
+              {OUTCOME_HORIZONS.map((k) => (
+                <td key={k}>{value(horizons[k])}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {sequences && (
+        <SequenceDetail data={sequences} asOf={asOf} strategy={id} zh={zh} />
+      )}
     </div>
   );
 }

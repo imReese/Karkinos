@@ -14,6 +14,7 @@ from server.contracts.decision_outcome_review import (
     DecisionOutcomeReviewReplay,
     DecisionOutcomeReviewRequest,
     DecisionOutcomeReviewTarget,
+    DecisionOutcomeReviewTargetDrift,
     StoredDecisionOutcomeReview,
 )
 from server.contracts.idempotency import IdempotencyConflict
@@ -130,6 +131,19 @@ class DecisionOutcomeReviewStore:
                     )
                 conn.commit()
                 return stored, True
+
+            if feedback := request.ticket_feedback:
+                # Two open tabs can preview identical financial evidence. Only
+                # append a correction to the revision the reviewer actually saw.
+                latest = conn.execute(
+                    "SELECT review_id FROM decision_outcome_reviews WHERE signal_id = ? "
+                    "ORDER BY created_at DESC, review_id DESC LIMIT 1",
+                    (signal_id,),
+                ).fetchone()
+                if (
+                    latest["review_id"] if latest else None
+                ) != feedback.previous_review_id:
+                    raise DecisionOutcomeReviewTargetDrift("ticket feedback changed")
 
             conn.execute(
                 """

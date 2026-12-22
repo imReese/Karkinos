@@ -274,6 +274,17 @@ hour saves one review when all ticket closing marks can be verified that day.
 The hypothetical difference at the original limits includes estimated ticket
 fees. Daily details show current fill links. Missing links leave execution unknown.
 
+Use **Report action** on a published ticket to record a full or partial fill
+or explain why you skipped it. Enter cumulative shares, average price and total
+fees for that day. Leave unknown fees blank. A matching trade in the latest 20
+staged imports can prefill quantity and price after manual selection. Check
+the account and trade before confirming. These suggestions require a passing
+import and a timestamp after publication in the same trading session.
+Corrections append a review bound to the ticket and current evidence. A
+self-report never creates a fill or changes the ledger. A linked fill takes
+precedence. The comparison at the verified close includes the effect of
+unfilled shares and shows a net difference only with complete costs.
+
 Expand a formal ticket to see the first quote visible after publication, the
 last fresh observation known five minutes later, and the first price within
 the original limit. The quote feed must match the verified decision freeze
@@ -290,6 +301,17 @@ windows cannot be compounded into portfolio returns. Only paired quotes enter
 timing rates. Linked fill price improvement uses actual filled quantities and
 excludes fees. The separate modeled limit-to-close difference uses planned
 quantities and estimated fees.
+
+Select **Sequence starts** to count the first ticket in each run of consecutive
+sessions with the same strategy, symbol, side and target weight. A linked full
+fill also starts a new run on the next recommendation. The second observation
+is a continuation and later observations are reminders. Missing target weights
+stay unclassified. These groups describe the visible window only.
+**Research questions** uses observed starts for matched-market selection,
+frozen-quote versus next-open timing, price rises after the sell-day close and
+gross gains lost to modeled costs. Open a draft to inspect the sample, cutoff
+and proposed prospective test. Creating a task requires human confirmation.
+The review never changes the active strategy.
 
 **Compare rankings** compares liquidity with 20-session risk-adjusted momentum
 under identical book constraints. This measures hypothetical new entries against

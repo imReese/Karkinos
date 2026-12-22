@@ -10,7 +10,13 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from account_truth.broker_evidence import (
+    BrokerEvidenceReadRejected,
+    BrokerEvidenceRepository,
+)
 from server.contracts.financial_values import decimal_from_mapping
+from server.persistence.database_identity import optional_database_path
+from server.persistence.decision_outcome_reviews import DecisionReviewDatabaseError
 from server.projections.quote_status import (
     parse_quote_timestamp,
     quote_valuation_status,
@@ -21,6 +27,10 @@ from server.services.decision.daily_decision_evidence_contracts import (
     SHANGHAI_TZ,
 )
 from server.services.decision.daily_decision_evidence_identity import fingerprint_json
+from server.services.decision.daily_decision_evidence_values import (
+    aware_datetime,
+    shanghai_date,
+)
 from server.services.market.calendar import POST_CLOSE_INGESTION_TIME
 from server.services.market.hours import cn_session_close, is_cn_trading_session
 from server.services.strategy_scan.outcomes import evaluate_daily_candidate_outcomes
@@ -35,6 +45,9 @@ def execution_state(candidate: dict[str, Any]) -> str:
         return "unavailable"
     actual = review["actual"]
     if actual["status"] != "fills_linked":
+        reported = (review.get("feedback") or {}).get("status")
+        if reported in {"filled", "partial"}:
+            return "reported_" + reported
         return actual["status"]
     quantity = Decimal(actual["quantity"])
     planned = review["plan"]["quantity"]
@@ -98,13 +111,80 @@ def ticket_mark(
     }
 
 
-def add_ticket_observations(db: Any, report: dict[str, Any], now: datetime) -> None:
+def _suggest_broker_rows(
+    db: Any, report: dict[str, Any], published: datetime, now: datetime
+) -> None:
+    """Offer staged rows as typing aids only. Even one match needs human review."""
+    path = optional_database_path(db)
+    targets = {
+        (c["symbol"], "trade_" + c["direction"]): c["account_review"]
+        for c in report["candidates"]
+        if c.get("report_authoritative")
+        and (c.get("account_review") or {}).get("feedback_target")
+    }
+    if not path or not targets:
+        return
+    repository = BrokerEvidenceRepository(path)
+    matches: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    try:
+        runs = [
+            r.import_run_id
+            for r in repository.list_import_runs(limit=20)
+            if r.validation_status == "pass" and not r.duplicate_of_import_run_id
+        ]
+        for batch in repository.iter_events_by_import(runs):
+            for event in batch:
+                key = (event.symbol, event.event_type)
+                review = targets.get(key)
+                if (
+                    not review
+                    or event.asset_class != "stock"
+                    or event.currency != "CNY"
+                    or event.is_row_duplicate
+                ):
+                    continue
+                at = aware_datetime(event.occurred_at)
+                qty, price = Decimal(event.quantity), Decimal(event.price)
+                if (
+                    not at
+                    or not published < at <= now
+                    or not is_cn_trading_session(at)
+                    or shanghai_date(at) != report["report_date"]
+                    or not 0 < qty <= review["plan"]["quantity"]
+                    or qty != int(qty)
+                    or price <= 0
+                    or qty * price != Decimal(event.gross_amount)
+                ):
+                    continue
+                matches.setdefault(key, {})[event.row_fingerprint] = {
+                    "occurred_at": at.astimezone(SHANGHAI_TZ).isoformat(),
+                    "quantity": int(qty),
+                    "price": str(price),
+                    "row_fingerprint": event.row_fingerprint,
+                }
+    except (
+        BrokerEvidenceReadRejected,
+        DecisionReviewDatabaseError,
+        OSError,
+        ValueError,
+    ):
+        logger.warning("Broker suggestions unavailable")
+        return
+    for key, rows in matches.items():
+        targets[key]["broker_suggestions"] = list(rows.values())
+
+
+def add_ticket_observations(
+    db: Any, report: dict[str, Any], now: datetime, *, include_suggestions: bool = False
+) -> None:
     """Only show a same-day observation later than publication, never a new limit."""
     if report.get("status") != "formal_candidate" or now.utcoffset() is None:
         return
     now = now.astimezone(SHANGHAI_TZ)
     day = report["report_date"]
     published = daily_decision_report.ticket_publication(report)
+    if include_suggestions and published and published <= now:
+        _suggest_broker_rows(db, report, published, now)
     if published and day == now.date().isoformat():
         report["tracking_active"] = is_cn_trading_session(now)
         for candidate in report["candidates"]:
@@ -230,6 +310,7 @@ def current_ticket_review(
                     "limit_quote_at": review["plan"].get("quote_timestamp"),
                     "last_observation": c.get("last_observation"),
                     "actual": review["actual"],
+                    "reported_status": (review.get("feedback") or {}).get("status"),
                 }
             )
         return {

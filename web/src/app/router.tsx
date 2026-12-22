@@ -245,6 +245,9 @@ export const router = createRouter({
 });
 
 declare module '@tanstack/react-router' {
+  interface HistoryState {
+    ticketResearchDraft?: { title: string; question: string };
+  }
   interface Register {
     router: typeof router;
   }

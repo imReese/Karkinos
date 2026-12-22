@@ -240,3 +240,108 @@ def test_second_sample_is_not_counted_when_a_quote_arrives_after_five_minutes():
         result["buy"]["unavailable"],
     ) == (1, 1, 1)
     assert result["sell"]["pending"] == 1 and result["sell"]["paired"] == 0
+
+
+@pytest.mark.parametrize(
+    "side,net,gross_delta,net_delta",
+    [
+        ("buy", "394.80", "-290", "-289.80"),
+        ("sell", "-405.20", "290", "290.20"),
+    ],
+)
+def test_close_comparison_accounts_for_unfilled_quantity_and_unknown_fees(
+    side, net, gross_delta, net_delta
+):
+    candidate = {
+        "direction": side,
+        "account_review": {
+            "plan": {"limit_price": "22", "quantity": 400, "estimated_fee": "5.20"},
+            "actual": {"status": "no_linked_record"},
+        },
+    }
+    outcome = {"limit_close_difference": net, "decision_quote": {"close": "23"}}
+    assert "execution_gross_vs_plan" not in price_attribution(candidate, outcome)
+    review = candidate["account_review"]
+    review["feedback"] = {
+        "status": "partial",
+        "quantity": 100,
+        "average_price": "21.90",
+        "total_fee": None,
+    }
+    comparison = price_attribution(candidate, outcome)
+    assert Decimal(comparison["execution_gross_vs_plan"]) == Decimal(gross_delta)
+    assert "execution_net_vs_plan" not in comparison
+    assert "fill_vs_limit" not in comparison
+    review["feedback"]["total_fee"] = "5"
+    assert Decimal(
+        price_attribution(candidate, outcome)["execution_net_vs_plan"]
+    ) == Decimal(net_delta)
+    review["feedback"] = {"status": "not_executed"}
+    assert Decimal(
+        price_attribution(candidate, outcome)["execution_net_vs_plan"]
+    ) == -Decimal(net)
+
+
+def test_sequence_starts_use_consecutive_sessions_and_only_observed_evidence():
+    from server.services.decision.recommendation_scorecard import _sequence_review
+
+    def row(session, *, side="buy", execution="no_linked_record", weight=0.25, move=-1):
+        return {
+            "session": session,
+            "decision_date": f"session-{session}",
+            "symbol": "600869",
+            "kind": "formal_signal",
+            "report_authoritative": True,
+            "direction": side,
+            "execution": execution,
+            "target_weight": weight,
+            "source_ref": f"ref-{session}",
+            "attribution": {},
+            "horizons": {
+                "T+1": {
+                    "status": "observed",
+                    "price_move_pct": move,
+                    "from_quote_pct": 0.1,
+                    "from_decision_close_pct": 1.2,
+                    "excess_pct_points": -2,
+                    "quote_cost_scenario": {"net_move_pct": -0.1},
+                },
+                "T+5": {"status": "pending"},
+                "T+20": {"status": "unavailable"},
+            },
+        }
+
+    result = _sequence_review(
+        [
+            row(0, weight=None),
+            row(1, side="sell", weight=0),
+            row(2, weight=0.15),
+            row(3),
+            row(4, execution="filled"),
+            row(6, move=1),
+            row(7, execution="reported_filled", move=1),
+            row(8, move=1),
+        ]
+    )
+    assert [r["sequence"] for r in reversed(result["entries"])] == [
+        "first",
+        "continuation",
+        "reminder",
+        "restart",
+        "restart",
+        "restart",
+        "restart",
+        "unclassified",
+    ]
+    assert result["symbols"] == 1 and result["starts"] == 5
+    assert result["start_horizons"]["T+1"]["directional_hit_count"] == 2
+    assert result["start_horizons"]["T+5"]["pending"] == 5
+    assert result["groups"]["reminder"]["horizons"]["T+1"]["observed_count"] == 1
+    topics = result["research_topics"]
+    assert all(t["horizon"] == "T+1" and t["sample_fingerprint"] for t in topics)
+    assert {t["metric"]: (t["adverse"], t["observed"]) for t in topics} == {
+        "selection": (4, 4),
+        "entry": (1, 4),
+        "early_exit": (1, 1),
+        "cost": (4, 4),
+    }

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import asdict, dataclass
+from decimal import Decimal
 from typing import Any
 
 from server.contracts.content_identity import content_fingerprint
@@ -37,6 +39,40 @@ class DecisionOutcomeReviewTargetDrift(DecisionOutcomeReviewRejected):
 
 
 @dataclass(frozen=True)
+class TicketFeedback:
+    """Human report for one frozen ticket. Never an order, fill or ledger entry."""
+
+    report_date: str
+    ticket_fingerprint: str
+    previous_review_id: str | None
+    status: str
+    quantity: int | None = None
+    average_price: str | None = None
+    total_fee: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status == "not_executed":
+            if any(
+                v is not None
+                for v in (self.quantity, self.average_price, self.total_fee)
+            ):
+                raise ValueError("a skipped ticket cannot contain a fill")
+            return
+        if self.status not in {"filled", "partial"}:
+            raise ValueError("unsupported ticket feedback")
+        if type(self.quantity) is not int or self.quantity <= 0:
+            raise ValueError("positive whole shares required")
+        for value in (self.average_price, self.total_fee):
+            if value is not None and (
+                not isinstance(value, str)
+                or not re.fullmatch(r"[0-9]{1,10}(?:[.][0-9]{1,8})?", value)
+            ):
+                raise ValueError("invalid ticket amount")
+        if not self.average_price or Decimal(self.average_price) <= 0:
+            raise ValueError("positive average price required")
+
+
+@dataclass(frozen=True)
 class DecisionOutcomeReviewRequest:
     idempotency_key: str
     reviewed_by: str
@@ -46,6 +82,7 @@ class DecisionOutcomeReviewRequest:
     expected_target_fingerprint: str
     confirmation: str
     schema_version: str = DECISION_OUTCOME_REVIEW_REQUEST_VERSION
+    ticket_feedback: TicketFeedback | None = None
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -80,6 +117,11 @@ class DecisionOutcomeReviewRequest:
             "note": self.note,
             "expected_target_fingerprint": self.expected_target_fingerprint,
             "confirmation": self.confirmation,
+            **(
+                {"ticket_feedback": asdict(self.ticket_feedback)}
+                if self.ticket_feedback
+                else {}
+            ),
         }
 
 
@@ -148,6 +190,11 @@ class StoredDecisionOutcomeReview:
             "user_decision": self.request.get("user_decision"),
             "outcome": self.request.get("outcome"),
             "note": self.request.get("note"),
+            **(
+                {"ticket_feedback": self.request["ticket_feedback"]}
+                if "ticket_feedback" in self.request
+                else {}
+            ),
             "request_fingerprint": self.request_fingerprint,
             "stored_target_fingerprint": self.target_fingerprint,
             "stored_target": self.target,
@@ -218,4 +265,5 @@ __all__ = [
     "DecisionOutcomeReviewTarget",
     "DecisionOutcomeReviewTargetDrift",
     "StoredDecisionOutcomeReview",
+    "TicketFeedback",
 ]

@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from server.ai_runtime.store import IdempotencyConflict
+from server.contracts.decision_outcome_review import TicketFeedback
 from server.models import (
     ActionCard,
     ActionTaskStatusUpdate,
@@ -29,6 +30,18 @@ from server.services.decision.decision_outcome_review import (
 logger = logging.getLogger(__name__)
 
 
+class TicketFeedbackInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    report_date: str = Field(min_length=10, max_length=10)
+    ticket_fingerprint: str = Field(min_length=64, max_length=64)
+    previous_review_id: str | None
+    status: Literal["filled", "partial", "not_executed"]
+    quantity: int | None = None
+    average_price: str | None = None
+    total_fee: str | None = None
+
+
 class SignalJournalReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -43,6 +56,7 @@ class SignalJournalReviewRequest(BaseModel):
         "inconclusive",
     ]
     note: str = Field(min_length=1, max_length=4_000)
+    ticket_feedback: TicketFeedbackInput | None = None
     expected_target_fingerprint: str = Field(min_length=64, max_length=64)
     confirmation: Literal[
         "record_evidence_bound_decision_review_without_trade_or_capital_authority"
@@ -154,6 +168,9 @@ def create_router() -> APIRouter:
                     note=body.note,
                     expected_target_fingerprint=body.expected_target_fingerprint,
                     confirmation=body.confirmation,
+                    ticket_feedback=TicketFeedback(**body.ticket_feedback.model_dump())
+                    if body.ticket_feedback
+                    else None,
                 ),
             )
             return result.to_dict()

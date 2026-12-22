@@ -9,6 +9,7 @@ from decimal import Decimal
 from statistics import fmean
 from typing import Any
 
+from server.contracts.content_identity import content_fingerprint
 from server.persistence.daily_candidate_outcome_store import (
     read_candidate_outcome_receipts,
 )
@@ -136,6 +137,107 @@ def _ticket_results(rows):
     return result
 
 
+def _sequence_review(items: list[dict[str, Any]]) -> dict[str, Any]:
+    """Describe consecutive recommendations within one strategy, never inferred positions."""
+    previous: dict[str, dict[str, Any]] = {}
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    entries = []
+    for item in reversed(items):  # sessions arrive newest first
+        symbol = item["symbol"]
+        prior = previous.get(symbol)
+        weight = item["target_weight"]
+        if type(weight) not in (int, float) or not 0 <= weight <= 1:
+            kind = "unclassified"
+        elif not prior:
+            kind = "first"
+        elif (
+            prior["session"] != item["session"] + 1
+            or prior["direction"] != item["direction"]
+            or prior["execution"] in {"filled", "over_plan"}
+        ):
+            kind = "restart"
+        elif prior["sequence"] == "unclassified":
+            kind = "unclassified"
+        elif weight != prior["target_weight"]:
+            kind = "restart"
+        elif prior["sequence"] in {"first", "restart"}:
+            kind = "continuation"
+        else:
+            kind = "reminder"
+        previous[symbol] = {**item, "sequence": kind}
+        groups[kind].append(item)
+        entries.append(
+            {
+                "sequence": kind,
+                "symbol": symbol,
+                "direction": item["direction"],
+                "date": item["decision_date"],
+                "source_ref": item["source_ref"],
+                "execution": item["execution"],
+                "attribution": item["attribution"],
+            }
+        )
+
+    starts = groups.get("first", []) + groups.get("restart", [])
+    return {
+        "symbols": len(previous),
+        "starts": len(starts),
+        "start_horizons": _strategy_results(starts),
+        "groups": {
+            k: {"tickets": len(rows), "horizons": _strategy_results(rows)}
+            for k, rows in groups.items()
+        },
+        "entries": list(reversed(entries)),
+        "research_topics": _research_topics(starts),
+    }
+
+
+def _research_topics(starts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Diagnostics from observed, non-repeated tickets. The research queue is human-owned."""
+    topics = []
+    for horizon in ("T+1", "T+5", "T+20"):
+        measures: dict[str, list[tuple[dict[str, Any], float]]] = defaultdict(list)
+        for item in starts:
+            h = item["horizons"][horizon]
+            if h["status"] != "observed":
+                continue
+            if item["direction"] == "sell":
+                if "from_decision_close_pct" in h:
+                    measures["early_exit"].append((item, -h["from_decision_close_pct"]))
+                continue
+            if "excess_pct_points" in h:
+                measures["selection"].append((item, h["excess_pct_points"]))
+            if "from_quote_pct" in h:
+                measures["entry"].append(
+                    (item, h["from_quote_pct"] - h["price_move_pct"])
+                )
+                if h.get("quote_cost_scenario") and h["from_quote_pct"] > 0:
+                    measures["cost"].append(
+                        (item, h["quote_cost_scenario"]["net_move_pct"])
+                    )
+        for metric, rows in measures.items():
+            adverse = [(r, v) for r, v in rows if v < 0]
+            if not adverse:
+                continue
+            worst, value = min(adverse, key=lambda pair: pair[1])
+            topics.append(
+                {
+                    "metric": metric,
+                    "horizon": horizon,
+                    "observed": len(rows),
+                    "adverse": len(adverse),
+                    "worst_value": value,
+                    "date": worst["decision_date"],
+                    "symbol": worst["symbol"],
+                    "source_ref": worst["source_ref"],
+                    "sample_fingerprint": content_fingerprint(
+                        [[r["source_ref"], r["horizons"][horizon]] for r, _ in rows]
+                    ),
+                }
+            )
+    return topics
+
+
 def recommendation_scorecard(
     db: Any, config: Any, *, as_of: date | None = None
 ) -> dict[str, Any]:
@@ -198,9 +300,21 @@ def recommendation_scorecard(
                         row["reason"] for row in scan["account_blocked_buys"]
                     )
             for candidate, item in zip(candidates, outcomes["items"], strict=True):
-                executions[execution_state(candidate)] += 1
+                if candidate["source_ref"] != item["source_ref"]:
+                    raise LookupError("daily_ticket_review_inputs_changed_or_ambiguous")
+                state = execution_state(candidate)
+                executions[state] += 1
                 if candidate.get("account_review") and candidate.get("strategy_id"):
-                    strategies[candidate["strategy_id"]].append(item)
+                    strategies[candidate["strategy_id"]].append(
+                        {
+                            **item,
+                            "session": later_sessions,
+                            "decision_date": day["report_date"],
+                            "target_weight": candidate.get("target_weight"),
+                            "execution": state,
+                            "attribution": candidate.get("attribution", {}),
+                        }
+                    )
             comparison = outcomes.get("ranking_review")
             if comparison and comparison["permitted"] == comparison["comparable"]:
                 comparisons.append(comparison)
@@ -220,6 +334,7 @@ def recommendation_scorecard(
                 "strategy_id": strategy,
                 "tickets": len(items),
                 "horizons": _strategy_results(items),
+                "sequences": _sequence_review(items),
             }
             for strategy, items in strategies.items()
         ],

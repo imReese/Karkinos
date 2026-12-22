@@ -20,11 +20,13 @@ import { RESEARCH_TASK_COPY } from './research-task-copy';
 import { BASE_EVIDENCE, newAuditKey } from './research-task-values';
 
 export function ResearchTaskPanel({
+  draft,
   backtestResultId,
   defaultOpen = false,
   routePrimary = false,
   strategyId,
 }: {
+  draft?: { title: string; question: string };
   backtestResultId: number | null;
   defaultOpen?: boolean;
   routePrimary?: boolean;
@@ -34,7 +36,7 @@ export function ResearchTaskPanel({
   const copy = RESEARCH_TASK_COPY[locale];
   const sharedCopy = useCopy();
   const [open, setOpen] = useState(defaultOpen);
-  const [composerOpen, setComposerOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(Boolean(draft));
   const tasks = useResearchTasksQuery(open);
   const analyses = useResearchTaskFixtureAnalysesQuery(open);
   const createTask = useCreateHumanResearchTaskMutation();
@@ -42,8 +44,10 @@ export function ResearchTaskPanel({
   const startFixture = useStartFixtureAnalysisMutation();
   const [operator, setOperator] = useState('human:owner');
   const [accountAlias, setAccountAlias] = useState('primary');
-  const [title, setTitle] = useState('Review frozen investment evidence');
-  const [question, setQuestion] = useState('');
+  const [title, setTitle] = useState(
+    draft?.title ?? 'Review frozen investment evidence',
+  );
+  const [question, setQuestion] = useState(draft?.question ?? '');
   const [includeBacktest, setIncludeBacktest] = useState(false);
   const [includeContribution, setIncludeContribution] = useState(false);
   const [reviewNote, setReviewNote] = useState('');

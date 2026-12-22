@@ -125,6 +125,9 @@ def test_return_to_limit_emits_one_local_alert_and_requires_explicit_opt_in(
         row["actual"]["status"] = status
         asyncio.run(ticket_alerts.check_ticket_alerts(state, NOW, lambda: NOW))
     row["actual"]["status"] = "no_linked_record"
+    row["reported_status"] = "partial"
+    asyncio.run(ticket_alerts.check_ticket_alerts(state, NOW, lambda: NOW))
+    del row["reported_status"]
     stale = NOW + timedelta(minutes=5)
     asyncio.run(ticket_alerts.check_ticket_alerts(state, stale, lambda: stale))
     assert not db.list_automation_alerts_sync() and not deliveries

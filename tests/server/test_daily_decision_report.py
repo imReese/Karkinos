@@ -810,19 +810,11 @@ def test_blocked_scan_with_non_list_action_tasks_fails_integrity(
     assert "promoted_scan_integrity_invalid" in daily["reason_codes"]
 
 
-def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
-    tmp_path,
-    monkeypatch,
-):
+@pytest.fixture
+def published_ticket(tmp_path, monkeypatch):
     from server.db import AppDatabase
     from server.services.decision.daily_decision_evidence_identity import (
         manual_ticket_candidate_fingerprint,
-    )
-    from server.services.decision.decision_outcome_review import (
-        DECISION_OUTCOME_REVIEW_CONFIRMATION,
-        DecisionOutcomeReviewRequest,
-        DecisionOutcomeReviewService,
-        DecisionOutcomeReviewStore,
     )
 
     db = AppDatabase(tmp_path / "app.db")
@@ -880,6 +872,22 @@ def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
     )
     monkeypatch.setattr(db, "list_automation_runs_sync", runs.list_automation_runs_sync)
     monkeypatch.setattr(report, "_research_by_date", lambda *_: {})
+
+    return db, signal, signal_id, runs, ticket, seal
+
+
+def test_formal_ticket_review_separates_unconfirmed_human_and_linked_fills(
+    published_ticket,
+    monkeypatch,
+):
+    from server.services.decision.decision_outcome_review import (
+        DECISION_OUTCOME_REVIEW_CONFIRMATION,
+        DecisionOutcomeReviewRequest,
+        DecisionOutcomeReviewService,
+        DecisionOutcomeReviewStore,
+    )
+
+    db, signal, signal_id, runs, ticket, seal = published_ticket
 
     def comparison():
         daily = report.get_daily_decision_report(db, "2026-09-24")
@@ -1225,3 +1233,131 @@ def test_current_calendar_gap_preserves_verified_history_without_guessing_sessio
         "2026-12-30",
         "2026-12-29",
     ]
+
+
+def test_ticket_feedback_is_append_only_and_bound_to_plan_and_previous_review(
+    published_ticket, monkeypatch
+):
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from server.routes.signals import TicketFeedbackInput
+    from tests.server.test_signal_journal_routes import _endpoint, _review_request
+
+    db, _, signal_id, _, ticket, seal = published_ticket
+    monkeypatch.setattr(
+        "server.dependencies.get_app_state", lambda: SimpleNamespace(db=db)
+    )
+    record = _endpoint("/api/signals/journal/{signal_id}/review", method="POST")
+
+    def current():
+        return report.get_daily_decision_report(db, "2026-09-24")["candidates"][0][
+            "account_review"
+        ]
+
+    def submit(key, target, **kwargs):
+        body = _review_request(target["target_fingerprint"], key=key)
+        body.ticket_feedback = TicketFeedbackInput(
+            report_date="2026-09-24",
+            ticket_fingerprint=target["ticket_fingerprint"],
+            previous_review_id=target["previous_review_id"],
+            **kwargs,
+        )
+        if kwargs["status"] != "not_executed":
+            body.user_decision, body.outcome, body.note = (
+                "acted",
+                "inconclusive",
+                "Manual report",
+            )
+        return asyncio.run(record(signal_id, body))
+
+    target = current()["feedback_target"]
+    fill = dict(status="partial", quantity=100, average_price="21.95", total_fee="5.00")
+    for invalid in (
+        dict(status="filled"),
+        dict(quantity=401),
+        dict(quantity=400),
+        dict(status="not_executed"),
+        dict(average_price="NaN"),
+        dict(total_fee="-1"),
+    ):
+        with pytest.raises(HTTPException) as invalid_request:
+            submit("invalid", target, **{**fill, **invalid})
+        assert invalid_request.value.status_code == 422
+    result = submit("partial", target, **fill)
+    assert result["target_binding_valid"] and result["audit_replay"]["valid"]
+    assert submit("partial", target, **fill)["reused"]
+    assert current()["actual"] == {"status": "no_linked_record"}
+    assert current()["feedback"]["quantity"] == 100
+    assert current()["feedback"]["total_fee"] == "5.00"
+    with pytest.raises(HTTPException) as stale:
+        submit("old-tab", target, status="not_executed")
+    assert stale.value.status_code == 409
+    submit(
+        "filled",
+        current()["feedback_target"],
+        status="filled",
+        quantity=400,
+        average_price="21.955",
+    )
+    assert current()["feedback"]["status"] == "filled"
+    submit("correction", current()["feedback_target"], status="not_executed")
+    assert current()["actual"]["status"] == "confirmed_not_executed"
+    assert current()["feedback"]["note"].startswith("No order")
+    assert not db.list_orders_sync() and not db.list_fills_sync()
+    old = current()["feedback_target"]
+    ticket.update(
+        quantity=200, estimated_gross_amount=4400, estimated_net_cash_impact=-4405.2
+    )
+    from server.services.decision.daily_decision_evidence_identity import (
+        manual_ticket_candidate_fingerprint,
+    )
+
+    ticket["ticket_candidate_fingerprint"] = manual_ticket_candidate_fingerprint(ticket)
+    seal()
+    assert current()["actual"]["status"] == "review_changed"
+    with pytest.raises(HTTPException) as drift:
+        submit("changed", old, **fill)
+    assert drift.value.status_code == 409
+
+
+def test_staged_trades_are_only_manual_suggestions_after_publication(published_ticket):
+    from account_truth.broker_evidence import BrokerEvidenceRepository
+    from account_truth.broker_statement import parse_broker_statement_csv
+    from server.services.decision.daily_ticket_review import add_ticket_observations
+    from tests.account_truth.test_broker_evidence_repository import (
+        ALL_EVENT_TYPES_STATEMENT,
+    )
+
+    db, *_ = published_ticket
+    header, buy, *_ = ALL_EVENT_TYPES_STATEMENT.splitlines()
+    buy = (
+        buy.replace("SYN001", "600869")
+        .replace("2026-01-05", "2026-09-24")
+        .replace("2026-01-06", "2026-09-25")
+    )
+    rows = [
+        buy.replace("09:35", stamp).replace("buy-001", f"buy-{i}")
+        for i, stamp in enumerate(("09:35", "09:39", "10:00", "11:00"))
+    ]
+    repo = BrokerEvidenceRepository(db.path)
+    repo.save_preview(
+        parse_broker_statement_csv("\n".join([header, *rows])),
+        source_name="fixture.csv",
+    )
+    detail = report.get_daily_decision_report(db, "2026-09-24")
+    add_ticket_observations(
+        db,
+        detail,
+        datetime.fromisoformat("2026-09-24T10:30:00+08:00"),
+        include_suggestions=True,
+    )
+    review = detail["candidates"][0]["account_review"]
+    assert [m["occurred_at"][11:16] for m in review["broker_suggestions"]] == [
+        "09:39",
+        "10:00",
+    ]
+    assert review["actual"]["status"] == "no_linked_record"
+    assert "feedback" not in review and not db.list_fills_sync()

@@ -85,6 +85,20 @@ export function TicketAnalysis({
           {zh ? '仅计已成交数量，未扣费' : 'Filled quantity only, before fees'}
         </p>
       )}
+      {attribution?.execution_gross_vs_plan != null && (
+        <p className="text-xs">
+          {zh ? '收盘时较原计划' : 'At close vs. plan'} ·{' '}
+          {attribution.execution_net_vs_plan != null
+            ? (zh ? '扣费后 ' : 'After fees ') +
+              amount(attribution.execution_net_vs_plan)
+            : (zh ? '费用不全，扣费前 ' : 'Incomplete fees, gross ') +
+              amount(attribution.execution_gross_vs_plan)}
+          {' · '}
+          {zh
+            ? '含数量差异，仅供比较'
+            : 'Includes size differences, for comparison only'}
+        </p>
+      )}
       {timing && (
         <details className="my-2 min-w-0 text-xs tabular-nums [overflow-wrap:anywhere]">
           <summary className="cursor-pointer py-2 font-medium text-[var(--app-text)]">

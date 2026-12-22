@@ -260,7 +260,8 @@ export function MorningTicketReview({
   const actions =
     plan?.account_action_recommendation?.presentation?.actions ?? [];
   const noLinks = ticket.entries.every(
-    (item) => item.actual.status === 'no_linked_record',
+    (item) =>
+      item.actual.status === 'no_linked_record' && !item.reported_status,
   );
   return (
     <div
@@ -412,13 +413,21 @@ export function MorningTicketReview({
                           formatCurrency(Number(item.actual.average_price), {
                             maximumFractionDigits: 4,
                           })
-                        : item.actual.status === 'confirmed_not_executed'
+                        : item.reported_status === 'filled'
                           ? zh
-                            ? '已确认未操作'
-                            : 'Confirmed no action'
-                          : zh
-                            ? '暂无可核验成交'
-                            : 'No verified fills'}
+                            ? '自报全部执行'
+                            : 'Reported full'
+                          : item.reported_status === 'partial'
+                            ? zh
+                              ? '自报部分执行'
+                              : 'Reported partial'
+                            : item.actual.status === 'confirmed_not_executed'
+                              ? zh
+                                ? '已确认未操作'
+                                : 'Confirmed no action'
+                              : zh
+                                ? '暂无可核验成交'
+                                : 'No verified fills'}
                     </span>
                   )}
                 </td>

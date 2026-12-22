@@ -58,6 +58,8 @@ export type CandidateOutcome = {
 
 const executionLabels: Record<string, [string, string]> = {
   filled: ['全部成交', 'Filled'],
+  reported_filled: ['自报全部执行', 'Reported full'],
+  reported_partial: ['自报部分执行', 'Reported partial'],
   partial: ['部分成交', 'Partial'],
   over_plan: ['超计划成交', 'Over plan'],
   order_recorded_no_fill: ['有订单未关联成交', 'Orders without linked fills'],
@@ -67,19 +69,18 @@ const executionLabels: Record<string, [string, string]> = {
   unavailable: ['待核验', 'Unverified'],
 };
 
+export function executionLabel(status: string, locale: 'zh' | 'en') {
+  return (executionLabels[status] ?? executionLabels.unavailable)[
+    locale === 'zh' ? 0 : 1
+  ];
+}
+
 export function executionSummary(
   counts: Record<string, number>,
   locale: 'zh' | 'en',
 ) {
   return Object.entries(counts)
-    .map(
-      ([key, n]) =>
-        (executionLabels[key] ?? executionLabels.unavailable)[
-          locale === 'zh' ? 0 : 1
-        ] +
-        ' ' +
-        n,
-    )
+    .map(([key, n]) => executionLabel(key, locale) + ' ' + n)
     .join(' · ');
 }
 

@@ -9,7 +9,9 @@ import {
 } from '../ai-research-feature-boundary';
 import { ShadowResearchPanel } from './shadow-research-panel';
 
-export function AiResearchPage() {
+export function AiResearchPage({
+  draft,
+}: { draft?: { title: string; question: string } } = {}) {
   const { locale } = usePreferences();
   const copy = useCopy();
   const labels = copy.aiResearchPage;
@@ -58,6 +60,7 @@ export function AiResearchPage() {
             </div>
           </div>
           <ResearchTaskPanel
+            draft={draft}
             backtestResultId={latestBacktest?.id ?? null}
             defaultOpen
             routePrimary

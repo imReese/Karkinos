@@ -187,6 +187,32 @@ def price_attribution(
         result["modeled_gross"] = str(net + fee)
         result["modeled_fee"] = str(fee)
         result["modeled_net"] = str(net)
+        # Compare both decisions against unchanged holdings at the same close.
+        # A commission alone is not a complete fee. Never impute a missing fee.
+        feedback = review.get("feedback")
+        close = (outcome.get("decision_quote") or {}).get("close")
+        if close is not None and (
+            feedback or (actual.get("same_session") and "fill_vs_limit" in result)
+        ):
+            if actual["status"] == "fills_linked":
+                gross = sign * (
+                    Decimal(close) * Decimal(actual["quantity"])
+                    - Decimal(actual["gross_amount"])
+                )
+                cost = None
+            elif feedback["status"] == "not_executed":
+                gross = Decimal(0)
+                cost = "0"
+            else:
+                gross = (
+                    sign
+                    * (Decimal(close) - Decimal(feedback["average_price"]))
+                    * feedback["quantity"]
+                )
+                cost = feedback["total_fee"]
+            result["execution_gross_vs_plan"] = str(gross - (net + fee))
+            if cost is not None:
+                result["execution_net_vs_plan"] = str(gross - Decimal(cost) - net)
     return result
 
 

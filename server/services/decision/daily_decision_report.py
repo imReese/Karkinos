@@ -748,6 +748,7 @@ def _scan_summary(
                     ),
                     "frozen_price": signal.get("frozen_close"),
                     "allocation_quantity": signal.get("allocation_quantity"),
+                    "target_weight": signal.get("target_weight"),
                 }
             )
         if (
@@ -783,6 +784,7 @@ def _scan_summary(
                     "source_ref": f"{row.get('run_id')}:signal:{signal_id}",
                     "frozen_price": signal.get("frozen_close"),
                     "allocation_quantity": signal.get("allocation_quantity"),
+                    "target_weight": signal.get("target_weight"),
                 }
             )
         if (

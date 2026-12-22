@@ -7,7 +7,32 @@ export type BuyScreening = {
   gaps: { strategy_id: string; unresolved: number | null }[];
 };
 
+export type ReportedExecution = {
+  status: 'not_executed' | 'filled' | 'partial';
+  quantity?: number | null;
+  average_price?: string | null;
+  total_fee?: string | null;
+};
+
 export type AccountReview = {
+  feedback_target?: {
+    ticket_fingerprint: string;
+    target_fingerprint: string;
+    previous_review_id: string | null;
+    allow_skip: boolean;
+  };
+  feedback?: ReportedExecution & {
+    note: string;
+    reviewed_at: string;
+    review_id: string;
+  };
+  broker_suggestions?: {
+    occurred_at: string;
+    price: string;
+    quantity: number;
+    row_fingerprint: string;
+  }[];
+
   plan: {
     quantity: number;
     limit_price: string;
@@ -64,6 +89,7 @@ export type TicketReview = {
     limit_quote_at: string | null;
     last_observation: TicketMark | null;
     actual: AccountReview['actual'];
+    reported_status?: ReportedExecution['status'] | null;
   }>;
 };
 
@@ -95,4 +121,6 @@ export type PriceAttribution = {
   modeled_gross?: string;
   modeled_fee?: string;
   modeled_net?: string;
+  execution_gross_vs_plan?: string;
+  execution_net_vs_plan?: string;
 };
