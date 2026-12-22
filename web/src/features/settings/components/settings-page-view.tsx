@@ -28,9 +28,9 @@ export function SettingsPageView({
   } = controller;
   return (
     <section
-      className="app-workbench-route space-y-4 pb-8 sm:space-y-5"
+      className="app-workbench-route"
       data-workbench-route="settings"
-      data-workbench-width="wide"
+      data-workbench-width="standard"
     >
       <WorkspaceHeader
         eyebrow={copy.settings.kicker}
@@ -316,18 +316,19 @@ function SettingsCategoryBar({
 
   return (
     <nav
-      aria-label="Settings Categories"
-      className="flex flex-wrap items-center gap-2 py-1"
+      aria-label={locale === 'zh' ? '配置分类' : 'Settings Categories'}
+      className="grid min-w-0 grid-cols-2 gap-1 border-y border-[var(--app-divider)] py-1 sm:grid-cols-3 lg:grid-cols-5"
     >
       {categories.map((cat) => (
         <button
           key={cat.id}
           type="button"
+          aria-controls={cat.id}
           onClick={() => jumpTo(cat.id)}
-          className="app-interactive-surface inline-flex items-center gap-2 rounded-[var(--app-radius-control)] border border-[color-mix(in_srgb,var(--app-border)_28%,transparent)] bg-[color-mix(in_srgb,var(--app-surface-0)_12%,transparent)] px-3 py-1.5 text-xs font-semibold text-[var(--app-soft)] hover:border-[var(--app-accent-border)] hover:text-[var(--app-accent-text)] transition-colors"
+          className="flex min-w-0 flex-col items-start justify-center gap-1 rounded-[var(--app-radius-control)] px-3 py-2 text-left text-sm font-semibold text-[var(--app-text)] transition-colors hover:bg-[var(--app-accent-bg)] hover:text-[var(--app-accent-text)] max-sm:last:col-span-2 max-sm:last:flex-row max-sm:last:items-center max-sm:last:justify-between"
         >
           <span>{cat.label}</span>
-          <span className="app-type-micro font-mono text-[var(--app-muted)]">
+          <span className="app-type-micro max-w-full font-normal tabular-nums text-[var(--app-text-tertiary)] [overflow-wrap:anywhere]">
             {cat.meta}
           </span>
         </button>

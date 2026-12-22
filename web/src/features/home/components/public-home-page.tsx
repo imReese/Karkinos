@@ -6,7 +6,12 @@ import {
   ShieldCheck,
   Sun,
 } from 'lucide-react';
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import { Link } from '@tanstack/react-router';
 
 import { KarkinosMark } from '../../../shared/ui/brand/karkinos-mark';
@@ -51,21 +56,19 @@ export function PublicHomePage() {
   };
 
   useEffect(() => {
-    const syncPanelWithHash = () => {
-      const panel = initialPublicHomePanel();
-      setActivePanel(panel);
-      if (panel !== 'home') {
-        window.requestAnimationFrame(() => {
-          document.getElementById(panel)?.focus();
-        });
-      }
-    };
+    const syncPanelWithHash = () => setActivePanel(initialPublicHomePanel());
     window.addEventListener('hashchange', syncPanelWithHash);
     if (window.location.hash) {
       syncPanelWithHash();
     }
     return () => window.removeEventListener('hashchange', syncPanelWithHash);
   }, []);
+
+  // Focus the panel when it becomes visible. A later frame could steal focus
+  // from someone who has already tabbed to the next navigation link.
+  useLayoutEffect(() => {
+    if (activePanel !== 'home') document.getElementById(activePanel)?.focus();
+  }, [activePanel]);
 
   return (
     <div className="app-public-home" data-active-panel={activePanel}>

@@ -99,9 +99,29 @@ test.each(['en', 'zh'] as const)(
       ),
     ).not.toBeNull();
     expect(screen.getByRole('status').textContent).toContain('09/04, 15:00');
+    expect(
+      screen.getByTestId('market-closed-valuation-badge').textContent,
+    ).toContain(sharedCopy[language].explainability.marketClosedShort);
     // In closed session, alarming attempt failure timestamp is not displayed
     expect(screen.getByRole('status').textContent).not.toContain(
       sharedCopy[language].common.publicationAttempt,
+    );
+  },
+);
+
+test.each([
+  { status: 'unknown', is_open: false },
+  { status: 'after_close', is_open: true },
+])(
+  'a session of $status with is_open=$is_open cannot hide a publication failure',
+  async (session) => {
+    show({ ...evidence(), market_session: session });
+    expect(
+      await screen.findByText(sharedCopy.en.common.publicationFailed),
+    ).not.toBeNull();
+    expect(screen.queryByTestId('market-closed-valuation-badge')).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain(
+      sharedCopy.en.common.publicationAttempt,
     );
   },
 );

@@ -33,7 +33,7 @@ export function RiskThresholdEvidence({
       </div>
       <div className="max-w-full overflow-x-auto border-y border-[var(--app-divider)]">
         <table
-          className="w-full min-w-[620px] border-collapse text-left text-xs"
+          className="app-risk-threshold-table w-full border-collapse text-left text-xs"
           data-testid="risk-threshold-table"
         >
           <caption className="sr-only">{copy.riskPage.metrics}</caption>
@@ -78,6 +78,9 @@ export function RiskThresholdEvidence({
                   </StatusBadge>
                 </td>
                 <td className="px-3 py-2.5 text-[var(--app-text-secondary)]">
+                  <span className="md:hidden">
+                    {locale === 'zh' ? '依据 · ' : 'Evidence · '}
+                  </span>
                   {metric.level === 'not_applicable'
                     ? locale === 'zh'
                       ? '当前净资产不为正，该比例不适用。'

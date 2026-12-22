@@ -23,7 +23,7 @@ export function BacktestDraftContext() {
       <h2 className="app-kicker mb-2">{labels.nextRunConfiguration}</h2>
       <MetricStrip
         ariaLabel={labels.nextRunConfiguration}
-        className="app-backtest-context-strip app-backtest-evidence-strip app-horizontal-scroll-cue"
+        className="app-backtest-context-strip app-backtest-evidence-strip"
         items={[
           {
             id: 'strategy',

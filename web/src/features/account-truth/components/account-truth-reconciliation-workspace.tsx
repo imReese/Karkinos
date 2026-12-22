@@ -54,7 +54,7 @@ export function AccountTruthReconciliationWorkspace({
   return (
     <div className="flex min-w-0 flex-col gap-5 sm:gap-6">
       <section
-        className="app-workbench-section order-1 min-w-0 px-1 py-4 sm:order-2 sm:px-4"
+        className="app-workbench-section order-1 min-w-0 py-4 sm:order-2"
         data-testid="account-truth-review-workspace"
         id="account-truth-review-workspace"
       >
@@ -77,7 +77,7 @@ export function AccountTruthReconciliationWorkspace({
 
         <div
           aria-label={text.reportListLabel}
-          className="app-account-truth-filter-rail app-horizontal-scroll-cue mt-4 flex max-w-full gap-1.5 overflow-x-auto overscroll-x-contain border-y border-[var(--app-divider)] py-2 sm:gap-2"
+          className="app-account-truth-filter-rail mt-4 flex max-w-full flex-wrap gap-1.5 border-y border-[var(--app-divider)] py-2 sm:gap-2"
         >
           {reportFilters.map((option) => (
             <button

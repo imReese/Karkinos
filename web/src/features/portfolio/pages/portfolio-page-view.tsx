@@ -37,7 +37,7 @@ export function PortfolioPageView({
   }
   return (
     <section
-      className="app-workbench-route space-y-3 pb-8 sm:space-y-4"
+      className="app-workbench-route"
       data-workbench-route="portfolio"
       data-workbench-width="wide"
     >
@@ -93,10 +93,10 @@ export function PortfolioPageView({
       <div data-testid="portfolio-summary-strip">
         {snapshot.data ? (
           <div
-            className="min-w-0 border-b border-[var(--app-divider)] pb-4"
+            className="min-w-0 border-y border-[var(--app-divider)] py-3"
             aria-label={copy.portfolio.summary.ariaLabel}
           >
-            <dl className="grid min-w-0 grid-cols-2 gap-4 py-2 md:grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(0,1fr))] md:items-end md:gap-6">
+            <dl className="app-portfolio-balance grid min-w-0 grid-cols-2 gap-4 py-1 md:grid-cols-[minmax(0,1.3fr)_repeat(3,minmax(0,1fr))] md:gap-6">
               <div className="min-w-0">
                 <dt className="text-xs text-[var(--app-text-secondary)]">
                   {copy.portfolio.summary.totalEquity}
@@ -158,7 +158,7 @@ export function PortfolioPageView({
                 </div>
               ))}
             </dl>
-            <dl className="mt-4 flex flex-wrap gap-x-6 gap-y-2 border-t border-[var(--app-divider)] pt-3 text-xs">
+            <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-xs text-[var(--app-text-secondary)]">
               <div className="flex flex-wrap items-baseline gap-2">
                 <dt className="text-[var(--app-text-secondary)]">
                   {copy.portfolio.summary.marketValue}

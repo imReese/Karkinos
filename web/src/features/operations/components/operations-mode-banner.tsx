@@ -8,7 +8,7 @@ export function OperationsModeBanner({
 }) {
   return (
     <div
-      className="app-operations-mode-banner rounded-[var(--app-radius-surface)] border border-[var(--app-divider)] bg-[var(--app-surface-raised)] p-3.5 sm:p-4"
+      className="app-operations-mode-banner flex flex-wrap items-center justify-between gap-x-6 gap-y-1 border-y border-[var(--app-divider)] py-2"
       data-testid="operations-mode-banner"
     >
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
@@ -20,8 +20,8 @@ export function OperationsModeBanner({
           <StatusBadge tone="success">{labels.safetyLockActive}</StatusBadge>
         </div>
       </div>
-      <details className="mt-2">
-        <summary className="flex min-h-11 cursor-pointer items-center text-xs text-[var(--app-text-secondary)]">
+      <details className="min-w-0 open:w-full">
+        <summary className="min-h-11 cursor-pointer py-3 text-xs leading-5 text-[var(--app-text-secondary)]">
           {labels.safetyPillCapital} · {labels.safetyPillResearch}
         </summary>
         <div className="mt-3 space-y-2">

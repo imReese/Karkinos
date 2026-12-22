@@ -11,18 +11,23 @@ export function PublicationStatus({
   asOf?: string | null;
   showAsOf?: boolean;
 }) {
-  const { common: copy } = useCopy();
+  const { common: copy, explainability } = useCopy();
   const query = useSystemReadinessQuery(Boolean(snapshotId));
   if (!snapshotId) return null;
   const state = query.data?.subsystems?.valuation_read;
   const sameSnapshot = query.data?.valuation_snapshot_id === snapshotId;
   if (sameSnapshot && state?.status === 'ready' && !query.isError) return null;
 
+  // An unknown calendar also returns is_open=false. It cannot explain away a failed publication.
+  const session = query.data?.market_session;
   const isClosedSession =
-    query.data?.market_session?.is_open === false ||
-    query.data?.market_session?.status === 'non_trading_day' ||
-    query.data?.market_session?.status === 'closed' ||
-    query.data?.market_session?.status === 'holiday';
+    sameSnapshot &&
+    !query.isError &&
+    session?.is_open !== true &&
+    (session?.status === 'non_trading_day' ||
+      session?.status === 'after_close' ||
+      session?.status === 'closed' ||
+      session?.status === 'holiday');
 
   const description = query.isError
     ? copy.publicationUnavailable
@@ -52,7 +57,7 @@ export function PublicationStatus({
           className="inline-flex items-center gap-1 rounded-[var(--app-radius-control)] border border-[var(--app-divider)] bg-[var(--app-surface)] px-1.5 py-0.5 text-[length:var(--app-font-size-micro)] font-medium text-[var(--app-text-tertiary)]"
         >
           <span className="inline-block size-1.5 rounded-full bg-[var(--app-text-tertiary)] opacity-60" />
-          {copy.staleReasons?.marketClosedCacheOnly ? '休市' : 'Closed'}
+          {explainability.marketClosedShort}
         </span>
       ) : null}
       <p className="text-[var(--app-text-secondary)]">{description}</p>

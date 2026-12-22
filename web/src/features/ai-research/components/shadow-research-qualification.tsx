@@ -199,9 +199,8 @@ export function ShadowResearchQualificationReview({
         </span>
       </div>
 
-      <div className="mt-3 rounded-[var(--app-radius-control)] border border-[var(--app-accent-border,var(--app-border))] bg-[var(--app-surface-raised)] p-2.5 text-xs text-[var(--app-text-secondary)]">
-        <div className="flex items-center gap-1.5 font-semibold text-[var(--app-accent)]">
-          <span className="size-1.5 rounded-full bg-[var(--app-accent)] shadow-[0_0_6px_var(--app-accent)]" />
+      <div className="mt-4 border-l-2 border-[var(--app-accent-border)] bg-[var(--app-surface)] px-4 py-3 text-xs leading-5 text-[var(--app-text-secondary)]">
+        <div className="flex items-center gap-1.5 font-semibold text-[var(--app-accent-text)]">
           <span>
             {locale === 'zh'
               ? '实盘资金发布准入门禁 (生产安全隔离)'
@@ -215,8 +214,8 @@ export function ShadowResearchQualificationReview({
         </p>
       </div>
 
-      <dl className="mt-4 grid gap-3 text-xs sm:grid-cols-2">
-        <div className="min-w-0 rounded-[var(--app-radius-control)] border border-[var(--app-border)] bg-[var(--app-surface-raised)] p-3.5 shadow-sm">
+      <dl className="mt-4 grid gap-4 divide-y divide-[var(--app-divider)] text-xs sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+        <div className="min-w-0 py-2 sm:pr-4 sm:even:pl-2">
           <dt className="app-type-overline text-[var(--app-text-tertiary)]">
             {view.run
               ? copy.qualificationRun
@@ -235,7 +234,7 @@ export function ShadowResearchQualificationReview({
                 : copy.qualificationNotEvaluated}
           </dd>
         </div>
-        <div className="min-w-0 rounded-[var(--app-radius-control)] border border-[var(--app-border)] bg-[var(--app-surface-raised)] p-3.5 shadow-sm">
+        <div className="min-w-0 py-2 sm:pr-4 sm:even:pl-2">
           <dt className="app-type-overline text-[var(--app-text-tertiary)]">
             {copy.qualificationWinnerBinding}
           </dt>

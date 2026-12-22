@@ -200,6 +200,31 @@ test('public home remains localized, themeable, and overflow safe on mobile', as
     .toBe(0);
 });
 
+test('panel navigation respects focus that has already moved to the next link', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: 'Public navigation' });
+  const workflow = nav.getByRole('link', { name: 'Workflow', exact: true });
+  await workflow.evaluate((element) => {
+    window.addEventListener('hashchange', () => element.focus(), {
+      once: true,
+    });
+  });
+  await nav.getByRole('link', { name: 'Trust', exact: true }).press('Enter');
+  await expect(page).toHaveURL(/#principles$/);
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect(workflow).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#workflow')).toBeFocused();
+});
+
 test('public home preserves its composition across the seven visual acceptance viewports', async ({
   page,
 }) => {

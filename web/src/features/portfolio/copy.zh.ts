@@ -124,7 +124,6 @@ export const portfolioZhCopy = {
     error: '持仓详情加载失败。',
     summary: '摘要',
     tabListLabel: '持仓详情视图',
-    tabScrollHint: '横向滑动查看更多 →',
     tabPosition: '持仓',
     tabPnlCosts: '盈亏与成本',
     tabTransactions: '流水',

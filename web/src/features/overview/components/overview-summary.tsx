@@ -103,18 +103,20 @@ export function OverviewSummary({ summary }: { summary: AccountOverview }) {
     <section
       data-testid="overview-summary"
       aria-label={copy.overview.cards.totalAssets}
-      className="overview-hero min-w-0 border-b border-[var(--app-divider)] pb-6"
+      className="overview-hero min-w-0"
     >
-      <div className="flex flex-col gap-5 py-2">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-baseline sm:justify-between">
-          <div className="space-y-1">
-            <div className="app-type-compact font-medium text-[var(--app-text-secondary)]">
-              {copy.overview.cards.totalAssets}
+      <div className="flex flex-col gap-4">
+        <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] md:items-center md:gap-8">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[var(--app-text-secondary)]">
+              <span className="app-type-compact font-medium">
+                {copy.overview.cards.totalAssets}
+              </span>
             </div>
-            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-2">
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
               <span
                 data-testid="overview-total-value"
-                className="app-type-overview-hero whitespace-nowrap tabular-nums text-[var(--app-text)] font-bold tracking-tight"
+                className="app-type-overview-hero min-w-0 [overflow-wrap:anywhere] tabular-nums text-[var(--app-text)] font-bold tracking-tight"
               >
                 {renderHeroFinancialValue(
                   showIndicativeTotal
@@ -133,55 +135,50 @@ export function OverviewSummary({ summary }: { summary: AccountOverview }) {
                     : `${labels.indicativeValue} · ${labels.referenceQuotePending}`}
                 </span>
               ) : null}
-              <div className="flex flex-wrap items-center gap-2">
-                {headlineMetrics.map((metric) => (
-                  <div
-                    key={metric.key}
-                    data-testid={metric.testId}
+            </div>
+          </div>
+          <dl className="grid min-w-0 grid-cols-2 gap-4 md:gap-6">
+            {headlineMetrics.map((metric) => (
+              <div
+                key={metric.key}
+                data-testid={metric.testId}
+                className="min-w-0 space-y-1"
+              >
+                <dt className="app-type-compact text-[var(--app-text-secondary)]">
+                  {metric.label}
+                </dt>
+                <dd className="flex min-w-0 flex-wrap items-baseline gap-x-2 tabular-nums [overflow-wrap:anywhere]">
+                  <span
                     className={
-                      'inline-flex min-w-0 items-center gap-1.5 tabular-nums ' +
-                      metric.tone
+                      metric.isPending
+                        ? 'app-type-compact font-semibold text-[var(--app-warning-text)]'
+                        : 'app-type-metric ' + metric.tone
                     }
                   >
-                    {metric.isPending ? (
-                      <span className="app-type-compact inline-flex items-center gap-1.5 rounded-full border border-[var(--app-warning-border)] bg-[var(--app-warning-bg)] px-2.5 py-1 font-semibold text-[var(--app-warning-text)]">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--app-warning-indicator)]" />
-                        {metric.value}
-                      </span>
-                    ) : (
-                      <span className="app-type-compact inline-flex items-center gap-1.5 rounded-full border border-[var(--app-divider)] bg-[var(--app-surface-raised)]/70 px-2.5 py-1 text-[var(--app-text)]">
-                        <span className="app-type-label font-normal text-[var(--app-text-secondary)]">
-                          {metric.label}
-                        </span>
-                        <span
-                          className={
-                            'app-type-compact font-semibold ' + metric.tone
-                          }
-                        >
-                          {metric.value}
-                        </span>
-                        {metric.returnValue ? (
-                          <span className="app-type-label font-normal text-[var(--app-text-tertiary)]">
-                            {metric.returnValue}
-                          </span>
-                        ) : null}
-                      </span>
-                    )}
-                  </div>
-                ))}
+                    {metric.value}
+                  </span>
+                  {metric.key === 'latest' && summary.latest_session_date && (
+                    <time
+                      className="app-type-compact text-[var(--app-text-tertiary)]"
+                      dateTime={summary.latest_session_date}
+                    >
+                      {summary.latest_session_date}
+                    </time>
+                  )}
+                  {metric.returnValue && (
+                    <span className="app-type-compact text-[var(--app-text-tertiary)]">
+                      {metric.returnValue}
+                    </span>
+                  )}
+                </dd>
               </div>
-            </div>
-            {summary.latest_session_date ? (
-              <p className="text-xs tabular-nums text-[var(--app-text-tertiary)] pt-0.5">
-                {summary.latest_session_date}
-              </p>
-            ) : null}
-          </div>
+            ))}
+          </dl>
         </div>
 
         <MetricStrip
           ariaLabel={copy.overview.cards.supportingMetrics}
-          className="overview-hero-support rounded-xl border border-[var(--app-divider)] bg-[var(--app-surface-raised)]/40 divide-x divide-[var(--app-divider)] overflow-hidden"
+          className="overview-hero-support"
           items={supportMetrics.map((metric) => ({
             id: metric.key,
             label: metric.label,

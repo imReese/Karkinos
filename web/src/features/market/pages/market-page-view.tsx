@@ -37,7 +37,7 @@ export function MarketPageView({
     <>
       <ToastStack toasts={toasts} />
       <section
-        className="app-workbench-route min-w-0 max-w-full space-y-4 pb-8 sm:space-y-5"
+        className="app-workbench-route"
         data-workbench-route="market"
         data-workbench-width="wide"
       >

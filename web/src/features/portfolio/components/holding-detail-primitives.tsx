@@ -36,7 +36,7 @@ export function HoldingDetailStateView({
   const copy = useCopy();
   const labels = copy.portfolio.detail;
   return (
-    <section className="space-y-5 sm:space-y-6">
+    <section className="app-workbench-route" data-workbench-width="wide">
       <div data-testid="holding-detail-header">
         <WorkbenchWorkspaceHeader
           eyebrow={labels.kicker}
@@ -99,18 +99,10 @@ export function HoldingDetailTabs({
   return (
     <div className="min-w-0">
       <div
-        className="app-type-micro mb-1.5 text-right font-medium text-[var(--app-text-tertiary)] sm:hidden"
-        data-testid="holding-tabs-scroll-hint"
-        id="holding-tabs-scroll-hint"
-      >
-        {copy.tabScrollHint}
-      </div>
-      <div
         role="tablist"
         aria-label={copy.tabListLabel}
-        aria-describedby="holding-tabs-scroll-hint"
         data-testid="holding-detail-tabs"
-        className="app-horizontal-scroll-cue flex min-w-0 gap-1 overflow-x-auto border-b border-[var(--app-divider)] pb-px"
+        className="flex min-w-0 gap-1 border-b border-[var(--app-divider)] pb-px"
       >
         {HOLDING_DETAIL_TABS.map((tab) => {
           const selected = activeTab === tab;
@@ -123,7 +115,7 @@ export function HoldingDetailTabs({
               aria-selected={selected}
               aria-controls={`holding-panel-${tab}`}
               tabIndex={selected ? 0 : -1}
-              className={`min-h-10 shrink-0 border-b-2 px-3 py-2 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus-ring)] ${
+              className={`min-h-10 min-w-0 flex-1 border-b-2 px-1 py-2 text-xs font-semibold transition-colors [overflow-wrap:anywhere] sm:flex-none sm:px-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--app-focus-ring)] ${
                 selected
                   ? 'border-[var(--app-accent)] text-[var(--app-text)]'
                   : 'border-transparent text-[var(--app-text-secondary)] hover:text-[var(--app-text)]'

@@ -34,7 +34,7 @@ export function TradingWorkspace() {
 
   return (
     <section
-      className="app-workbench-route space-y-4 pb-8 sm:space-y-5"
+      className="app-workbench-route"
       data-workbench-route="trading"
       data-workbench-width="wide"
     >
@@ -73,7 +73,7 @@ export function TradingWorkspace() {
         </div>
       </section>
 
-      <div className="app-trading-command-grid grid min-w-0 gap-5 sm:gap-6">
+      <div className="app-trading-command-grid grid min-w-0 gap-[var(--app-section-gap)]">
         <TradingReviewQueue controller={controller} />
         <TradingSafetyRail controller={controller} locale={locale} />
       </div>

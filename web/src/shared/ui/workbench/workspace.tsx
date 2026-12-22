@@ -46,7 +46,7 @@ export function WorkspaceHeader({
     <header
       data-workbench-primitive="workspace-header"
       className={cn(
-        'app-workspace-header flex min-w-0 flex-col gap-3 border-b border-[var(--app-divider)] sm:flex-row sm:items-center sm:justify-between sm:gap-6',
+        'app-workspace-header flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6',
         className,
       )}
     >
@@ -56,21 +56,17 @@ export function WorkspaceHeader({
         ) : null}
         <h1 className="app-workspace-title">{title}</h1>
         {description ? (
-          <p className="app-workspace-description mt-1 max-w-3xl">
+          <p className="app-workspace-description mt-1.5 max-w-3xl">
             {description}
           </p>
         ) : null}
         {context ? (
-          <div className="app-workspace-context mt-1.5 max-w-full overflow-hidden text-ellipsis [overflow-wrap:anywhere]">
+          <div className="app-workspace-context mt-1.5 max-w-full [overflow-wrap:anywhere]">
             {context}
           </div>
         ) : null}
       </div>
-      {actions ? (
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {actions}
-        </div>
-      ) : null}
+      {actions ? <div className="app-header-actions">{actions}</div> : null}
     </header>
   );
 }

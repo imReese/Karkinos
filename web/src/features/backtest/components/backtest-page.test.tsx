@@ -1787,7 +1787,8 @@ test('navigates results, setup and observation with keyboard-operable workspace 
   expect(setup).toBeTruthy();
   expect(contextMetrics?.className).toContain('app-backtest-evidence-strip');
   expect(contextMetrics?.className).toContain('app-backtest-context-strip');
-  expect(contextMetrics?.className).toContain('app-horizontal-scroll-cue');
+  expect(contextMetrics?.querySelectorAll('dt')).toHaveLength(4);
+  expect(contextMetrics?.querySelectorAll('dd')).toHaveLength(4);
   expect(primary.contains(setup)).toBe(true);
   expect(primary.contains(results)).toBe(true);
   expect(setup.hidden).toBe(false);

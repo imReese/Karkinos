@@ -403,7 +403,7 @@ export function ActivityPage() {
     <>
       <ToastStack toasts={toasts} />
       <section
-        className="app-workbench-route min-w-0 space-y-4 pb-8 sm:space-y-5"
+        className="app-workbench-route"
         data-workbench-route="activity"
         data-workbench-width="wide"
       >
@@ -417,7 +417,7 @@ export function ActivityPage() {
           actions={
             <button
               type="button"
-              className="app-button-secondary inline-flex items-center gap-1.5 rounded-[var(--app-radius-control)] px-3 py-1.5 text-xs font-semibold shadow-xs"
+              className="app-button-secondary inline-flex items-center gap-1.5 rounded-[var(--app-radius-control)] px-3 py-1.5 text-xs font-semibold"
               onClick={() => setEntryDrawerOpen(true)}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -427,7 +427,7 @@ export function ActivityPage() {
         />
 
         <div
-          className="grid min-w-0 gap-x-4 gap-y-1 border-y border-[var(--app-divider)] px-1 py-2.5 sm:grid-cols-[10rem_9rem_minmax(0,1fr)] sm:items-baseline"
+          className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 border-y border-[var(--app-divider)] py-3 sm:grid-cols-[9rem_9rem_minmax(0,1fr)]"
           data-testid="ledger-scope-register"
         >
           <span className="app-type-overline text-[var(--app-text-tertiary)]">
@@ -436,7 +436,7 @@ export function ActivityPage() {
           <span className="font-mono text-sm font-semibold tabular-nums text-[var(--app-text)]">
             {copy.activity.summary.netCashImpactUnavailable}
           </span>
-          <span className="text-xs leading-5 text-[var(--app-text-secondary)]">
+          <span className="col-span-full text-xs leading-5 text-[var(--app-text-secondary)] sm:col-auto">
             {copy.activity.summary.netCashImpactDetail}
           </span>
         </div>

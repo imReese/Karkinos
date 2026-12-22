@@ -1,3 +1,4 @@
+import { ClipboardList, Pencil } from 'lucide-react';
 import type { SettingsPageController } from './settings-page-controller';
 import {
   getErrorMessage,
@@ -180,6 +181,7 @@ function SettingsOperationsRegister({
             onClick={() => scrollTo('settings-configuration-editor')}
             className="app-button-secondary inline-flex min-h-8 items-center gap-1.5 rounded-[var(--app-radius-control)] px-3 py-1.5 text-xs font-semibold"
           >
+            <Pencil aria-hidden="true" className="size-3.5 shrink-0" />
             <span>{copy.settings.quickEditCosts}</span>
           </button>
           <button
@@ -187,6 +189,7 @@ function SettingsOperationsRegister({
             onClick={() => scrollTo('settings-metadata-disclosure')}
             className="app-button-secondary inline-flex min-h-8 items-center gap-1.5 rounded-[var(--app-radius-control)] px-3 py-1.5 text-xs font-semibold"
           >
+            <ClipboardList aria-hidden="true" className="size-3.5 shrink-0" />
             <span>{copy.settings.quickMetadata}</span>
           </button>
         </div>

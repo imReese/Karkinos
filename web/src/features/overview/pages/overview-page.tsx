@@ -15,7 +15,7 @@ export function OverviewPage() {
   const { copy, account, earlyTicket, publication } = controller;
   return (
     <section
-      className="app-workbench-route overview-terminal-route min-w-0 pb-8"
+      className="app-workbench-route overview-terminal-route"
       data-testid="overview-page"
       data-workbench-route="overview"
       data-workbench-width="wide"

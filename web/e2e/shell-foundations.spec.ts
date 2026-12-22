@@ -116,6 +116,69 @@ test('desktop shell defaults to labeled business groups and remains collapsible'
   }
 });
 
+test('tall desktops keep the trading date and observed time beside the market session', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1728, height: 1328 });
+  const stamp = '2026-12-22T02:48:00Z';
+  await page.clock.setFixedTime(new Date(stamp));
+  await page.addInitScript(() =>
+    window.localStorage.setItem('karkinos.locale', 'zh'),
+  );
+  await page.route('**/api/health/readiness', (route) =>
+    route.fulfill({
+      json: {
+        as_of: stamp,
+        market_session: {
+          market_date: '2026-12-22',
+          status: 'open',
+          is_open: true,
+        },
+      },
+    }),
+  );
+  await page.goto('/overview');
+  const sidebar = page.locator('#app-shell-navigation');
+  const session = sidebar.getByRole('region', { name: '市场状态' });
+  await expect(session.getByText('交易中')).toBeVisible();
+  await expect(session.getByText('10:48')).toBeVisible();
+  await expect(session.getByText('2026-12-22')).toBeVisible();
+  const brand = sidebar.getByRole('link', { name: '公开首页' });
+  const toolbar = page.locator('.app-toolbar-shell');
+  const brandCenter = await brand.evaluate(
+    (el) => el.getBoundingClientRect().top + el.clientHeight / 2,
+  );
+  const toolbarCenter = await toolbar.evaluate(
+    (el) => el.getBoundingClientRect().top + el.clientHeight / 2,
+  );
+  expect(Math.abs(brandCenter - toolbarCenter)).toBeLessThanOrEqual(1);
+  const context = session.getByText('盘中跟踪');
+  const overview = sidebar.getByRole('link', { name: '总览' });
+  await expect(context).toBeVisible();
+  const contextBottom = await context.evaluate(
+    (el) => el.getBoundingClientRect().bottom,
+  );
+  expect(contextBottom).toBeLessThan(
+    await overview.evaluate((el) => el.getBoundingClientRect().top),
+  );
+
+  const navigation = sidebar.getByRole('navigation');
+  const firstGroup = navigation.getByRole('group', { name: '投资工作台' });
+  const nextGroup = navigation.getByRole('group', { name: '研究与验证' });
+  const [first, second] = await firstGroup
+    .getByRole('link')
+    .evaluateAll((links) => links.map((link) => link.getBoundingClientRect()));
+  const rowGap = second.top - first.bottom;
+  const sectionGap =
+    (await nextGroup.evaluate((el) => el.getBoundingClientRect().top)) -
+    (await firstGroup.evaluate((el) => el.getBoundingClientRect().bottom));
+  expect(rowGap).toBeGreaterThan(0);
+  expect(sectionGap).toBeGreaterThan(rowGap);
+  expect(
+    await navigation.evaluate((el) => el.scrollHeight - el.clientHeight),
+  ).toBe(0);
+});
+
 test('session, compact rail and mobile drawer retain the same portfolio context', async ({
   page,
 }) => {

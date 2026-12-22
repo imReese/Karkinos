@@ -864,12 +864,8 @@ test('keeps three keyboard-operable primary views with a persistent evidence ins
   const tabList = screen.getByRole('tablist', {
     name: 'Holding detail views',
   });
-  expect(tabList.getAttribute('aria-describedby')).toBe(
-    'holding-tabs-scroll-hint',
-  );
-  expect(screen.getByTestId('holding-tabs-scroll-hint').textContent).toBe(
-    'Scroll for more views →',
-  );
+  expect(tabList.querySelectorAll('[role="tab"]')).toHaveLength(3);
+  expect(tabList.getAttribute('aria-describedby')).toBeNull();
   expect(tabs.map((tab) => tab.textContent)).toEqual([
     'Position',
     'P&L & Costs',

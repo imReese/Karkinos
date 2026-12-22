@@ -20,45 +20,50 @@ export function RiskCommandWorkspace({
   if (!state.data) return null;
 
   return (
-    <section data-testid="risk-blocking-register" className="min-w-0 space-y-2">
+    <section
+      data-testid="risk-blocking-register"
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3"
+    >
       <div>
         <h2 className="app-type-section-title text-[var(--app-text)]">
           {copy.riskPage.blockingRegister}
         </h2>
         <p className="sr-only">{copy.riskPage.blockingRegisterDetail}</p>
       </div>
-      <ExceptionList
-        ariaLabel={copy.riskPage.blockingRegister}
-        emptyState={copy.riskPage.noBlockingItems}
-        density="compact"
-        labels={riskExceptionLabels(locale)}
-        items={controller.activeRiskItems}
-        className="[&>li>dl]:grid-cols-2 2xl:[&>li>dl]:grid-cols-4"
-      />
-      {controller.activeRiskItems.length > 0 ? (
-        <dl
-          data-testid="risk-resolution-guidance"
-          className="grid grid-cols-2 gap-3 border-b border-[var(--app-divider)] px-3 py-2.5 text-xs"
-        >
-          <div className="min-w-0">
-            <dt className="app-type-overline text-[var(--app-text-tertiary)]">
-              {locale === 'zh' ? '统一解除条件' : 'Shared unblock condition'}
-            </dt>
-            <dd className="app-type-compact mt-0.5 text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
-              {copy.riskPage.clearsWithNewProjection}
-            </dd>
-          </div>
-          <div className="min-w-0">
-            <dt className="app-type-overline text-[var(--app-text-tertiary)]">
-              {locale === 'zh' ? '安全下一步' : 'Safe next step'}
-            </dt>
-            <dd className="app-type-compact mt-0.5 text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
-              {formatRiskNextStep(state.data.next_step, locale)}
-            </dd>
-          </div>
-        </dl>
-      ) : null}
-      <div className="flex justify-end border-b border-[var(--app-divider)] pb-2.5">
+      <div className="col-span-full min-w-0">
+        <ExceptionList
+          ariaLabel={copy.riskPage.blockingRegister}
+          emptyState={copy.riskPage.noBlockingItems}
+          density="compact"
+          labels={riskExceptionLabels(locale)}
+          items={controller.activeRiskItems}
+          className="[&>li>dl]:grid-cols-2 2xl:[&>li>dl]:grid-cols-4"
+        />
+        {controller.activeRiskItems.length > 0 ? (
+          <dl
+            data-testid="risk-resolution-guidance"
+            className="grid grid-cols-2 gap-3 border-b border-[var(--app-divider)] px-3 py-2.5 text-xs"
+          >
+            <div className="min-w-0">
+              <dt className="app-type-overline text-[var(--app-text-tertiary)]">
+                {locale === 'zh' ? '统一解除条件' : 'Shared unblock condition'}
+              </dt>
+              <dd className="app-type-compact mt-0.5 text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
+                {copy.riskPage.clearsWithNewProjection}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="app-type-overline text-[var(--app-text-tertiary)]">
+                {locale === 'zh' ? '安全下一步' : 'Safe next step'}
+              </dt>
+              <dd className="app-type-compact mt-0.5 text-[var(--app-text-secondary)] [overflow-wrap:anywhere]">
+                {formatRiskNextStep(state.data.next_step, locale)}
+              </dd>
+            </div>
+          </dl>
+        ) : null}
+      </div>
+      <div className="col-start-2 row-start-1 justify-self-end">
         <EvidenceIdentityDisclosure
           triggerLabel={copy.common.viewEvidenceIdentity}
           title={copy.common.evidenceIdentityTitle}

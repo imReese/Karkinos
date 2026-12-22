@@ -16,8 +16,8 @@ export const settingsCopy = {
     configGuideEnvTitle: '3. Environment .env',
     configGuideEnvDetail:
       'API tokens for TuShare, AI models, and notification webhooks. Stored locally, never sent over browser.',
-    quickEditCosts: '✏️ Edit Costs & Sources',
-    quickMetadata: '📋 Complete Asset Metadata',
+    quickEditCosts: 'Edit Costs & Sources',
+    quickMetadata: 'Complete Asset Metadata',
     dataStatus: 'Data status',
     dataStatusDetail:
       'Portfolio valuations follow the recorded quote state and refresh policy.',
@@ -227,8 +227,8 @@ export const settingsCopy = {
     configGuideEnvTitle: '3. 本地敏感凭据 (.env)',
     configGuideEnvDetail:
       'TuShare Token、AI 投研大模型 API Key、通知机器人密钥等。存放于根目录 .env 文件，基于量化安全不进入页面展示与数据库。',
-    quickEditCosts: '✏️ 修改行情源与费率',
-    quickMetadata: '📋 补全标的元数据',
+    quickEditCosts: '修改行情源与费率',
+    quickMetadata: '补全标的元数据',
     dataStatus: '数据状态',
     dataStatusDetail: '组合估值以已记录的行情状态和刷新策略为准。',
     operationalControls: '服务运行与接口状态',

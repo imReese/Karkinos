@@ -290,6 +290,51 @@ test('activity defers its drawer-only position projection until entry tools open
   releasePositionRequest();
 });
 
+test('narrow screens keep risk reasons, draft evidence and holding tabs in view', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/risk');
+  const table = page.getByTestId('risk-threshold-table');
+  await expect(table).toBeVisible();
+  const row = table.locator('tbody tr').first();
+  const reason = row.locator('td').last();
+  await expect(reason).toBeVisible();
+  const metricBounds = await row.locator('th').boundingBox();
+  const reasonBounds = await reason.boundingBox();
+  expect(reasonBounds!.y).toBeGreaterThanOrEqual(
+    metricBounds!.y + metricBounds!.height,
+  );
+  expect(reasonBounds!.x + reasonBounds!.width).toBeLessThanOrEqual(320);
+
+  await page.goto('/backtest');
+  await page.locator('#backtest-tab-setup').click();
+  const strip = page.locator('.app-backtest-context-strip');
+  await expect(strip.locator('dd')).toHaveCount(4);
+  expect(await strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  const values = await strip
+    .locator('dd')
+    .evaluateAll((items) => items.map((el) => el.getBoundingClientRect()));
+  expect(
+    values.every(
+      (rect) => rect.width > 0 && rect.left >= 0 && rect.right <= 320,
+    ),
+  ).toBe(true);
+
+  await page.route('**/api/portfolio', (route) =>
+    route.fulfill({ json: overviewFixture().snapshot }),
+  );
+  await page.goto('/portfolio/fixture-stock');
+  const tabs = page.getByTestId('holding-detail-tabs');
+  await expect(tabs.getByRole('tab')).toHaveCount(3);
+  expect(await tabs.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await tabs.getByRole('tab').last().click();
+  await expect(tabs.getByRole('tab').last()).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+});
+
 test('all workbench routes keep mobile interaction targets at least 44px', async ({
   page,
 }) => {

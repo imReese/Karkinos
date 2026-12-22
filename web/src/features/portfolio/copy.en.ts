@@ -132,7 +132,6 @@ export const portfolioEnCopy = {
     error: 'Failed to load holding detail.',
     summary: 'Summary',
     tabListLabel: 'Holding detail views',
-    tabScrollHint: 'Scroll for more views →',
     tabPosition: 'Position',
     tabPnlCosts: 'P&L & Costs',
     tabTransactions: 'Transactions',

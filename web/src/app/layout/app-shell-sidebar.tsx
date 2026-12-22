@@ -48,9 +48,14 @@ function SessionHours({
       className="app-sidebar-session"
       aria-label={copy.shell.marketSession}
     >
-      <div className="flex items-baseline justify-between gap-2">
+      <div className="app-session-heading">
         <strong className="font-semibold">{labels.market}</strong>
         <span aria-live="polite">{labels[phase].label}</span>
+        {session?.phase === 'open' && (
+          <time className="app-session-clock" title={copy.shell.lastSync}>
+            {session.time}
+          </time>
+        )}
       </div>
       <div className="app-session-hours" title={labels.hours}>
         <span className="sr-only">{labels.hours}</span>
@@ -78,6 +83,10 @@ function SessionHours({
             </div>
           </div>
         ))}
+      </div>
+      <div className="app-sidebar-context">
+        {session && <time dateTime={session.date}>{session.date}</time>}
+        <span>{labels[phase].context}</span>
       </div>
     </section>
   );
@@ -189,11 +198,6 @@ export function AppShellSidebar({
           </div>
         ))}
       </nav>
-      <div className="app-sidebar-context">
-        {session && <time dateTime={session.date}>{session.date}</time>}
-        {session && <span aria-hidden="true">·</span>}
-        <span>{copy.shell.session[session?.phase ?? 'unknown'].context}</span>
-      </div>
     </aside>
   );
 }

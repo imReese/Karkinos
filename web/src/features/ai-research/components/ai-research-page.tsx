@@ -22,7 +22,7 @@ export function AiResearchPage() {
 
   return (
     <section
-      className="app-workbench-route min-w-0 space-y-4 pb-8"
+      className="app-workbench-route"
       data-workbench-route="ai-research"
       data-workbench-width="wide"
     >

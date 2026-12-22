@@ -7,7 +7,7 @@ export function PortfolioPageLoadingView({
   copy: ReturnType<typeof useCopy>;
 }) {
   return (
-    <section className="space-y-4 sm:space-y-5">
+    <section className="app-workbench-route" data-workbench-width="wide">
       <WorkspaceHeader
         eyebrow={copy.portfolio.kicker}
         title={copy.portfolio.title}

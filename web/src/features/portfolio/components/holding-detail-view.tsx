@@ -47,7 +47,7 @@ export function HoldingDetailView({
   const { displayName, quoteNeedsReview, quoteTimestamp } = model.market;
   return (
     <section
-      className="app-workbench-route space-y-4 pb-8 sm:space-y-5"
+      className="app-workbench-route"
       data-workbench-route="holding-detail"
       data-workbench-width="wide"
     >
@@ -111,7 +111,7 @@ export function HoldingDetailView({
 
       <div
         data-testid="holding-detail-overview"
-        className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.55fr)_minmax(280px,0.75fr)] xl:items-stretch"
+        className="grid min-w-0 gap-[var(--app-section-gap)] xl:grid-cols-[minmax(0,1.55fr)_minmax(280px,0.75fr)] xl:items-stretch"
       >
         <WorkbenchEvidenceState
           kind={evidenceStateKind}
@@ -167,7 +167,7 @@ export function HoldingDetailView({
       </div>
 
       <div
-        className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(300px,360px)] xl:items-start"
+        className="grid min-w-0 gap-[var(--app-section-gap)] xl:grid-cols-[minmax(0,1fr)_minmax(300px,360px)] xl:items-start"
         data-testid="holding-detail-workspace"
       >
         <div className="min-w-0 space-y-4">

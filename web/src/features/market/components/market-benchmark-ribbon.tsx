@@ -163,10 +163,10 @@ export function MarketBenchmarkRibbon({
     <div
       data-testid="market-benchmark-ribbon"
       aria-label={copy.market.marketBenchmarkRibbon}
-      className="flex min-w-0 flex-col gap-3 rounded-[var(--app-radius-control)] border border-[color-mix(in_srgb,var(--app-border)_28%,transparent)] bg-[color-mix(in_srgb,var(--app-surface-raised)_65%,transparent)] p-3 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between"
+      className="flex min-w-0 flex-col gap-3 border-y border-[var(--app-divider)] py-3 lg:flex-row lg:flex-wrap lg:items-center lg:justify-between"
     >
       {/* Benchmark Indices */}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 sm:gap-x-5">
         {health && !health.market_open ? (
           <span
             data-testid="market-closed-badge"
@@ -248,7 +248,7 @@ export function MarketBenchmarkRibbon({
             <div
               key={bm.id}
               data-testid={`benchmark-card-${bm.id}`}
-              className="rounded-[calc(var(--app-radius-control)-2px)] border border-[color-mix(in_srgb,var(--app-border)_20%,transparent)] bg-[color-mix(in_srgb,var(--app-surface-overlay)_28%,transparent)] px-2.5 py-1.5"
+              className="px-1.5 py-1.5 sm:px-3"
             >
               {content}
             </div>
