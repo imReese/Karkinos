@@ -40,6 +40,7 @@ from server.services.market.market_universe_coverage import (
     archived_stock_status,
     automation_coverage_policy_dict,
     compute_market_coverage_evidence_fingerprint,
+    master_trading_status,
     measure_history_coverage,
     missing_exchanges,
     scoped_symbols_by_date,
@@ -135,6 +136,7 @@ class MarketUniverseAutomationService:
         self._config = config
         self._data_store = data_store or DataStore(resolve_data_dir())
         self._policy = policy or MarketUniversePolicy()
+        self._status_projections = {}
         self._capture_clock = capture_clock or (lambda: datetime.now(timezone.utc))
 
         if source is not None:
@@ -1202,7 +1204,12 @@ class MarketUniverseAutomationService:
     def _archived_status(self, trading_dates, as_of):
         root = getattr(self._data_store, "_root", None)
         return (
-            archived_stock_status(root / "research", trading_dates, as_of=as_of)
+            archived_stock_status(
+                root / "research",
+                trading_dates,
+                as_of=as_of,
+                cache=self._status_projections,
+            )
             if root
             else {}
         )
@@ -1219,8 +1226,6 @@ class MarketUniverseAutomationService:
         archive=None,
     ):
         """Reconcile dated status against the exact traded set, before exclusions."""
-        from data.store import require_stock_master_capture_evidence
-
         result: dict[str, StockSessionStatus] = {}
         if not hasattr(self._data_store, "_root") or not trading_dates:
             return result
@@ -1231,6 +1236,8 @@ class MarketUniverseAutomationService:
         )
         sessions = set(trading_dates)
         latest = max(sessions)
+        for obsolete in self._status_projections.keys() - sessions - {"archive"}:
+            del self._status_projections[obsolete]
         objects = ContentAddressedObjectStore(
             self._data_store._root / "research" / "objects"
         )
@@ -1250,33 +1257,24 @@ class MarketUniverseAutomationService:
                 else StockSessionStatus()
             )
             master_id = None
-            activity = {}
+            halted, active = set(), set(past.active)
             try:
                 master = self._data_store.get_market_universe_snapshot(
                     trade_date=day, as_of=as_of
                 )
                 if master and master.get("source_capture_ids"):
-                    starts = {}
-                    require_stock_master_capture_evidence(
-                        objects,
-                        master,
-                        dated_activity=activity,
-                        continuous_since=starts,
+                    stopped, traded, starts = master_trading_status(
+                        objects.root, master, self._status_projections
                     )
                     master_id = str(master["snapshot_id"])
+                    halted = stopped & expected
+                    active.update(traded)
                     if starts:
-                        anchors[day] = master_id, starts
+                        anchors[day] = master_id, dict(starts)
             except (ValueError, OSError, RuntimeError):
                 logger.warning("Unverified suspension evidence for %s", day)
                 continue
 
-            states = activity.get(datetime.fromisoformat(day).date(), {})
-            halted = {
-                key.symbol for key, value in states.items() if value == "0"
-            } & expected
-            active = {
-                key.symbol for key, value in states.items() if value == "1"
-            } | past.active
             supplemental = (past.archive_halts & expected) - halted
             no_trades = (past.archive_no_transactions & expected) - halted
             official, partial, checked, runs = set(), set(), set(), set()

@@ -17,7 +17,7 @@ from data.dataset.catalog import DatasetCatalog
 from data.dataset.manifest import read_daily_bar_dataset_manifest
 from data.dataset.reader import read_dataset_membership_evidence
 from data.research_market_data import select_replayable_scoped_receipts
-from data.storage.objects import ContentAddressedObjectStore
+from data.storage.objects import ContentAddressedObjectStore, ObjectRef
 from domain.instrument import a_share_identity
 from server.contracts.content_identity import content_fingerprint
 from server.services.market.history import history_session_symbols
@@ -56,8 +56,62 @@ class StockSessionStatus:
         return self.halted | self.no_transactions | self.archive_no_transactions
 
 
+class _StatusInputs(ContentAddressedObjectStore):
+    """Track the complete object dependencies of one successful status decode."""
+
+    def __init__(self, root: Path):
+        super().__init__(root)
+        self.references: set[ObjectRef] = set()
+
+    def read_bytes(self, ref: ObjectRef) -> bytes:
+        raw = super().read_bytes(ref)
+        self.references.add(ref)
+        return raw
+
+    def read_bytes_by_id(self, object_id: str) -> bytes:
+        raw = super().read_bytes_by_id(object_id)
+        self.references.add(ObjectRef(object_id, len(raw)))
+        return raw
+
+
+def _verified_projection(root, cache, slot, identity, decode):
+    # Re-select the catalog entry / verified snapshot before calling. Keep one
+    # projection per slot in this worker; reopen every dependency on every hit.
+    previous = cache.get(slot) if cache is not None else None
+    if previous and previous[0] == (root, identity):
+        objects = ContentAddressedObjectStore(root)
+        for ref in previous[1]:
+            objects.read_bytes(ref)
+        return previous[2]
+    inputs = _StatusInputs(root)
+    result = decode(inputs)
+    if cache is not None and inputs.references:
+        cache[slot] = ((root, identity), frozenset(inputs.references), result)
+    return result
+
+
+def master_trading_status(root, master, cache):
+    from data.store import require_stock_master_capture_evidence
+
+    day = master["trade_date"]
+
+    def decode(objects):
+        activity, starts = {}, {}
+        require_stock_master_capture_evidence(
+            objects, master, dated_activity=activity, continuous_since=starts
+        )
+        states = activity.get(date.fromisoformat(day), {})
+        return (
+            frozenset(k.symbol for k, v in states.items() if v == "0"),
+            frozenset(k.symbol for k, v in states.items() if v == "1"),
+            tuple(starts.items()),
+        )
+
+    return _verified_projection(root, cache, day, master["snapshot_id"], decode)
+
+
 def archived_stock_status(
-    root: Path, sessions: Sequence[str], *, as_of: datetime
+    root: Path, sessions: Sequence[str], *, as_of: datetime, cache=None
 ) -> dict[str, StockSessionStatus]:
     """Replay one registered union's raw observations for older sessions only.
 
@@ -66,7 +120,6 @@ def archived_stock_status(
     """
     from server.services.research.dataset_policy import (
         EXPLICIT_VERIFIED_SOURCE_UNION_POLICY_ID,
-        require_supported_snapshot,
     )
 
     catalog = DatasetCatalog(root)
@@ -100,61 +153,72 @@ def archived_stock_status(
         )
         if chosen is None:
             return {}
-        objects = ContentAddressedObjectStore(root / "objects")
-        snapshot = read_daily_bar_dataset_manifest(objects, chosen.ref)
-        require_supported_snapshot(snapshot)
-        if (
-            snapshot.resolver_policy_id != chosen.resolver_policy_id
-            or snapshot.cutoff != chosen.cutoff
-            or snapshot.cutoff > as_of
-            or snapshot.start_date != chosen.start_date
-            or snapshot.end_date != chosen.end_date
-            or snapshot.instrument_count != chosen.instrument_count
-            or snapshot.partition_count != chosen.partition_count
-        ):
-            raise ValueError("market_history_archive_identity_mismatch")
-        evidence = {}
-        no_activity = {}
-        halted = read_dataset_membership_evidence(
-            objects,
-            snapshot,
-            cross_section_evidence=evidence,
-            no_transaction_evidence=no_activity,
+        result = _verified_projection(
+            root / "objects",
+            cache,
+            "archive",
+            (chosen, frozenset(historical)),
+            lambda objects: _archive_projection(objects, chosen, historical),
         )
-        declared = {
-            k for k in snapshot.instruments if k.instrument_type is InstrumentType.STOCK
-        }
-        result = {}
-        for membership in snapshot.session_memberships:
-            d = membership.partition_date
-            if d not in historical or membership.available_at > as_of:
-                continue
-            excluded = declared.intersection(halted.get(d, ()))
-            if not excluded.isdisjoint(
-                membership.instruments
-            ) or not excluded.isdisjoint(membership.maintenance_instruments):
-                raise ValueError("market_history_archive_trading_conflict")
-            status = evidence[d][1]
-            inactive = excluded.intersection(no_activity.get(d, ()))
-            result[d.isoformat()] = StockSessionStatus(
-                dataset_id=chosen.ref.dataset_id,
-                archive_halts=frozenset(k.symbol for k in excluded - inactive),
-                archive_no_transactions=frozenset(k.symbol for k in inactive),
-                active=frozenset(
-                    k.symbol for k, v in status.items() if k in declared and v == "1"
-                ),
-                partial=frozenset(
-                    k.symbol
-                    for k, v in status.items()
-                    if k in declared and v == "not_full_day"
-                ),
-            )
-        return result
+        return dict(result)
     except (ValueError, TypeError, KeyError, OSError, RuntimeError):
         logging.getLogger(__name__).warning(
             "Cannot verify archived trading status", exc_info=True
         )
         return {}
+
+
+def _archive_projection(objects, chosen, historical):
+    from server.services.research.dataset_policy import require_supported_snapshot
+
+    snapshot = read_daily_bar_dataset_manifest(objects, chosen.ref)
+    require_supported_snapshot(snapshot)
+    if (
+        snapshot.resolver_policy_id != chosen.resolver_policy_id
+        or snapshot.cutoff != chosen.cutoff
+        or snapshot.start_date != chosen.start_date
+        or snapshot.end_date != chosen.end_date
+        or snapshot.instrument_count != chosen.instrument_count
+        or snapshot.partition_count != chosen.partition_count
+    ):
+        raise ValueError("market_history_archive_identity_mismatch")
+    evidence = {}
+    no_activity = {}
+    halted = read_dataset_membership_evidence(
+        objects,
+        snapshot,
+        cross_section_evidence=evidence,
+        no_transaction_evidence=no_activity,
+    )
+    declared = {
+        k for k in snapshot.instruments if k.instrument_type is InstrumentType.STOCK
+    }
+    result = {}
+    for membership in snapshot.session_memberships:
+        d = membership.partition_date
+        if d not in historical or membership.available_at > snapshot.cutoff:
+            continue
+        excluded = declared.intersection(halted.get(d, ()))
+        if not excluded.isdisjoint(membership.instruments) or not excluded.isdisjoint(
+            membership.maintenance_instruments
+        ):
+            raise ValueError("market_history_archive_trading_conflict")
+        status = evidence[d][1]
+        inactive = excluded.intersection(no_activity.get(d, ()))
+        result[d.isoformat()] = StockSessionStatus(
+            dataset_id=chosen.ref.dataset_id,
+            archive_halts=frozenset(k.symbol for k in excluded - inactive),
+            archive_no_transactions=frozenset(k.symbol for k in inactive),
+            active=frozenset(
+                k.symbol for k, v in status.items() if k in declared and v == "1"
+            ),
+            partial=frozenset(
+                k.symbol
+                for k, v in status.items()
+                if k in declared and v == "not_full_day"
+            ),
+        )
+    return result
 
 
 def automation_coverage_policy_dict(policy: MarketUniversePolicy) -> dict[str, Any]:

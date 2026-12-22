@@ -4,6 +4,8 @@ from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
+import pytest
+
 from data.dataset.catalog import DatasetCatalog
 from data.dataset.manifest import (
     publish_daily_bar_dataset_manifest,
@@ -86,6 +88,7 @@ def test_archive_only_exempts_exact_older_halts_at_a_replayable_cutoff(tmp_path)
     assert states[days[0]].active == {"600000"}
     assert states[days[1]].archive_halts == {"600000"}
     assert states[days[1]].dataset_id == ref.dataset_id
+    assert service._verified_session_halts(*args, as_of=CAPTURED_AT) == {}
     stats = measure_history_coverage(
         policy=MarketUniversePolicy(),
         frames={},
@@ -271,3 +274,46 @@ def test_archive_preserves_beijing_no_transaction_without_claiming_a_halt(tmp_pa
     assert svc._verified_session_halts(
         days, prices, [], members, [], as_of=bse.CAPTURED_AT + timedelta(hours=1)
     )[day].conflicts == {members[0]}
+
+
+def test_repeated_status_read_revalidates_master_bytes_and_cutoff(
+    tmp_path, monkeypatch
+):
+    from data.market.capture import read_provider_capture
+    from data.storage.objects import ContentAddressedObjectStore
+    from server.services.market.market_universe_truth import normalize_a_share_members
+    from tests.data.providers import test_official_stock_master as master
+
+    svc = _service(tmp_path)
+    objects = ContentAddressedObjectStore(tmp_path / "research" / "objects")
+    rows, refs, started, completed = master._capture(objects)
+    day = master.DAYS[-1].isoformat()
+    members = [r["symbol"] for r in rows]
+    svc._data_store.save_market_universe_snapshot(
+        trade_date=day,
+        provider_name="akshare",
+        members=normalize_a_share_members(members),
+        source_capture_ids=refs,
+        source_metadata=rows,
+        capture_started_at=started,
+        capture_completed_at=completed,
+    )
+    full = [dict(trade_date=day, symbols=[s for s in members if s != "000001"])]
+
+    def verify(at):
+        return svc._verified_session_halts([day], full, [], members, [], as_of=at)
+
+    assert verify(completed)[day].master_halts == {"000001"}
+    monkeypatch.setattr(
+        "pandas.read_excel",
+        lambda *args, **kwargs: pytest.fail("unchanged workbook was decoded again"),
+    )
+    assert verify(completed)[day].master_halts == {"000001"}
+    assert not verify(completed - timedelta(microseconds=1))
+    captures = [read_provider_capture(objects, objects.resolve_ref(i)) for i in refs]
+    raw = next(c.raw_object_ref for c in captures if c.provider == "szse")
+    path = objects._path_for(raw.object_id)
+    data = path.read_bytes()
+    path.chmod(0o600)
+    path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+    assert not verify(completed)

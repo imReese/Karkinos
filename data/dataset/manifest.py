@@ -126,7 +126,8 @@ def read_daily_bar_dataset_manifest(
     if payload != canonical_payload:
         raise DatasetManifestIntegrityError("dataset_manifest_not_canonical")
 
-    return deserialize_daily_bar_dataset_manifest(payload)
+    del payload, canonical_payload
+    return _snapshot_from_payload(value)
 
 
 def serialize_daily_bar_dataset_manifest(
@@ -203,14 +204,10 @@ def deserialize_daily_bar_dataset_manifest(
     本函数验证 manifest 的 schema 和 domain 语义，但不会访问
     ObjectStore 中被引用的 Revision / Materialization。
     """
-    if not isinstance(
-        payload,
-        bytes,
-    ):
-        raise TypeError("dataset_manifest_payload_must_be_bytes")
+    return _snapshot_from_payload(_decode_manifest_json(payload))
 
-    value = _decode_manifest_json(payload)
 
+def _snapshot_from_payload(value: object) -> DailyBarDatasetSnapshot:
     root = _require_object(
         value,
         field="root",
@@ -593,8 +590,19 @@ def _decode_manifest_json(payload: bytes) -> object:
     except UnicodeDecodeError as exc:
         raise DatasetManifestIntegrityError("dataset_manifest_utf8_invalid") from exc
 
+    # A large manifest repeats the same stock descriptors in thousands of
+    # shards and memberships. Share only exact pairs within this decode.
+    instruments: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def share_instrument(item):
+        if len(item) == 2:
+            symbol, kind = item.get("symbol"), item.get("instrument_type")
+            if isinstance(symbol, str) and isinstance(kind, str):
+                return instruments.setdefault((symbol, kind), item)
+        return item
+
     try:
-        return json.loads(text)
+        return json.loads(text, object_hook=share_instrument)
     except json.JSONDecodeError as exc:
         raise DatasetManifestIntegrityError("dataset_manifest_json_invalid") from exc
 

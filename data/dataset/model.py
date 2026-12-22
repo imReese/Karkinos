@@ -298,9 +298,10 @@ class DailyBarDatasetSnapshot:
                 raise ValueError("dataset_membership_policy_required")
             if len({item.partition_date for item in memberships}) != len(memberships):
                 raise ValueError("dataset_membership_date_duplicate")
-            if {item.partition_date for item in memberships} != {
-                item.partition_date for item in partitions
-            }:
+            by_date: dict[date, list[DailyBarDatasetPartition]] = {}
+            for part in partitions:
+                by_date.setdefault(part.partition_date, []).append(part)
+            if {item.partition_date for item in memberships} != by_date.keys():
                 raise ValueError("dataset_membership_date_coverage_mismatch")
             if set(instruments) != {
                 instrument
@@ -315,9 +316,7 @@ class DailyBarDatasetSnapshot:
                 ):
                     raise ValueError("dataset_membership_after_cutoff")
                 supplied: set[InstrumentKey] = set()
-                for part in partitions:
-                    if part.partition_date != membership.partition_date:
-                        continue
+                for part in by_date[membership.partition_date]:
                     if not part.instruments:
                         raise ValueError("dataset_shard_instruments_required")
                     if supplied.intersection(part.instruments):
