@@ -2492,12 +2492,21 @@ test('daily diagnostics loads on demand and separates service status from blocke
           history: {
             status: 'blocked',
             uncovered: 120,
+            latest_uncovered: 3,
+            missing_exchanges: ['BSE'],
+            halted: 80,
+            archived_halts: 71,
+            unverified: 110,
+            missing_bars: 8,
+            conflicts: 2,
             session_status: {
               primary: 'access_denied',
               verification: 'degraded',
               code: '10001011',
-              unresolved_count: 3,
-              unresolved_symbols: ['600001', '600002', '600003'],
+              market_unresolved_count: 3,
+              market_unresolved_symbols: ['600001', '600002', '600003'],
+              unresolved_count: 1,
+              unresolved_symbols: ['600001'],
               eastmoney: {
                 status: 'checked',
                 overlap_count: 3,
@@ -2569,6 +2578,7 @@ test('daily diagnostics loads on demand and separates service status from blocke
     within(panel).getByText(/腾讯和新浪收盘记录共同确认连续停牌 0 只/),
   ).toBeVisible();
   expect(within(panel).getByText(/600001 · 600002 · 600003/)).toBeVisible();
+  expect(within(panel).getByText(/买入筛选范围内待核实 1 只/)).toBeVisible();
   expect(within(panel).getByText(/2026-12-15 · 买入 2 · 卖出 1/)).toBeVisible();
   await user.click(within(panel).getByText('次日预演 · 只读'));
   expect(within(panel).getByText(/资金不足一手 · 24/)).toBeVisible();
@@ -2578,6 +2588,14 @@ test('daily diagnostics loads on demand and separates service status from blocke
   ).toBeVisible();
   expect(within(panel).getByText(/example · 100 \/ 100/)).not.toBeVisible();
   await user.click(within(panel).getByText('全市场研究历史'));
+  expect(within(panel).getByText(/交易所日线整批缺失 · BSE/)).toBeVisible();
+  expect(
+    within(panel).getByText(/最近交易日缺口 3 个，历史遗留 117 个/),
+  ).toBeVisible();
+  expect(
+    within(panel).getByText(/有交易记录但缺日线 8 · 状态待核实 110 · 冲突 2/),
+  ).toBeVisible();
+  expect(within(panel).getByText(/其中归档核实停牌 71/)).toBeVisible();
   expect(
     within(panel).getByText(/主库日线 · fixture.*每日 158–166 条/),
   ).toBeVisible();

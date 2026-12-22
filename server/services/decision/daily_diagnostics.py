@@ -62,6 +62,8 @@ def _session_status(data, expected, recovery):
             "code",
             "retry_at",
             "cooling_down",
+            "market_unresolved_count",
+            "market_unresolved_symbols",
             "unresolved_count",
             "unresolved_symbols",
             "exchange_failures",
@@ -85,7 +87,7 @@ def _session_status(data, expected, recovery):
         }
     if not session:
         return {}
-    missing = session.get("unresolved_count")
+    missing = session.get("market_unresolved_count", session.get("unresolved_count"))
     if not expected or not data.get("trade_date") or data.get("error"):
         verification = "unavailable"
     elif data["trade_date"] != expected:
@@ -193,15 +195,25 @@ def _coverage(db, expected):
         ),
         "reason": next(iter(data.get("blockers") or []), None),
         "measured_at": measured_at,
+        "provider": stats.get("daily_bar_provider"),
         "coverage_start": stats.get("verified_history_start_date"),
         "uncovered": stats.get("full_market_uncovered_symbol_session_count"),
         "exchanges": stats.get("uncovered_symbol_sessions_by_exchange") or {},
         "halted": stats.get("verified_halt_session_count"),
+        "archived_halts": stats.get("archived_halt_count"),
+        "conflicts": stats.get("trading_status_conflict_count"),
+        "missing_bars": stats.get("missing_bar_count"),
+        "unverified": stats.get("unverified_session_count"),
+        "latest_uncovered": stats.get("latest_session_uncovered"),
+        "missing_exchanges": stats.get("missing_exchanges", []),
         "session_status": public_status,
         "recovery": {
-            k: history[k]
-            for k in ("attempted", "recovered_rows", "retry_at", "cooling_down")
-            if k in history
+            **{
+                k: history[k]
+                for k in ("attempted", "recovered_rows", "retry_at", "cooling_down")
+                if k in history
+            },
+            "awaiting_status_days": len(object_dict(history.get("awaiting_status"))),
         },
     }
 
@@ -353,6 +365,24 @@ def build_daily_diagnostics(
         lambda: project_daily_candidate_background_schedule(db=db, now=observed),
     )
     window = schedule.get("next_reviewed_window") or {}
+    bars = (
+        _read(
+            "daily_bars",
+            lambda: latest_stock_receipt_status(
+                db.path.parent / "meta.db", through=expected
+            ),
+        )
+        if expected
+        else {"status": "unavailable"}
+    )
+    history = _read("history", lambda: _coverage(db, expected))
+    if (
+        bars.get("status") == "ready"
+        and history.get("trade_date") == bars.get("trade_date")
+        and history.get("provider") == bars.get("provider")
+        and history.get("missing_exchanges")
+    ):
+        bars = {**bars, "status": "degraded", "reason": "full_market_exchange_missing"}
     return {
         "as_of": observed.isoformat(),
         "market_date": today,
@@ -363,15 +393,8 @@ def build_daily_diagnostics(
             "components": workers,
         },
         "account": _read("account", lambda: _account(state, observed)),
-        "daily_bars": _read(
-            "daily_bars",
-            lambda: latest_stock_receipt_status(
-                db.path.parent / "meta.db", through=expected
-            ),
-        )
-        if expected
-        else {"status": "unavailable"},
-        "history": _read("history", lambda: _coverage(db, expected)),
+        "daily_bars": bars,
+        "history": history,
         "receipt_inventory": _read(
             "receipt_inventory",
             lambda: {

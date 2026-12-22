@@ -441,16 +441,19 @@ function suspensionRows(
     session.primary === 'pending' ? 'awaiting_status' : session.primary;
   const recovery = session.last_recovery;
   const verification = session.verification ?? 'unavailable';
+  const missing = session.market_unresolved_count ?? session.unresolved_count;
+  const examples =
+    session.market_unresolved_symbols ?? session.unresolved_symbols;
   return [
     {
       title: zh ? '停复牌核验' : 'Suspension checks',
       state: { status: verification, as_of: history.as_of },
       summary: [
         history.trade_date,
-        session.unresolved_count != null
+        missing != null
           ? zh
-            ? `待核实 ${session.unresolved_count} 只`
-            : `${session.unresolved_count} unverified`
+            ? `待核实 ${missing} 只`
+            : `${missing} unverified`
           : zh
             ? '尚无缺口统计'
             : 'Coverage not measured',
@@ -463,9 +466,14 @@ function suspensionRows(
         .filter(Boolean)
         .join(' · '),
       details: [
-        session.unresolved_symbols?.length
-          ? (zh ? '待核实样例 · ' : 'Examples · ') +
-            session.unresolved_symbols.join(' · ')
+        session.market_unresolved_count != null &&
+        session.unresolved_count != null
+          ? zh
+            ? `买入筛选范围内待核实 ${session.unresolved_count} 只`
+            : `${session.unresolved_count} unverified in the buy universe`
+          : null,
+        examples?.length
+          ? (zh ? '待核实样例 · ' : 'Examples · ') + examples.join(' · ')
           : null,
         session.eastmoney?.status === 'conflict'
           ? (zh
@@ -500,9 +508,13 @@ function suspensionRows(
       action:
         verification === 'ready'
           ? null
-          : zh
-            ? '查看买入筛选结果。未核实的缺口可能影响排名。'
-            : 'Check buy screening. Missing evidence can affect ranks.',
+          : session.unresolved_count === 0 && session.market_unresolved_count
+            ? zh
+              ? '待核实股票均在买入筛选范围外。'
+              : 'Pending stocks are outside the buy universe.'
+            : zh
+              ? '查看买入筛选结果。未核实的缺口可能影响排名。'
+              : 'Check buy screening. Missing evidence can affect ranks.',
     },
     {
       title: zh ? '停复牌主源' : 'Primary suspension feed',
@@ -573,12 +585,21 @@ function marketDiagnostics(
         title: zh ? '全市场研究历史' : 'Full-market research history',
         state: history,
         summary:
-          history.uncovered != null
-            ? (zh ? '上次统计缺口 ' : 'Last measured gap ') +
+          history.latest_uncovered != null && history.uncovered != null
+            ? zh
+              ? `最近交易日缺口 ${history.latest_uncovered} 个，历史遗留 ${history.uncovered - history.latest_uncovered} 个`
+              : `Latest session gaps · ${history.latest_uncovered} · Earlier sessions · ${history.uncovered - history.latest_uncovered}`
+            : history.uncovered != null
+              ? (zh ? '上次统计缺口 ' : 'Last measured gap ') +
+                history.uncovered.toLocaleString() +
+                (zh ? ' 个证券交易日' : ' symbol sessions')
+              : '—',
+        details: [
+          history.latest_uncovered != null && history.uncovered != null
+            ? (zh ? '累计缺口 ' : 'Total gap ') +
               history.uncovered.toLocaleString() +
               (zh ? ' 个证券交易日' : ' symbol sessions')
-            : '—',
-        details: [
+            : null,
           history.coverage_start && history.trade_date
             ? (zh ? '缺口统计区间 · ' : 'Coverage window · ') +
               history.coverage_start +
@@ -588,6 +609,17 @@ function marketDiagnostics(
           history.measured_at
             ? (zh ? '覆盖统计时间 · ' : 'Coverage measured · ') +
               localTime(history.measured_at)
+            : null,
+          history.missing_exchanges?.length
+            ? (zh ? '交易所日线整批缺失 · ' : 'No daily bars for exchange · ') +
+              history.missing_exchanges.join(' · ')
+            : null,
+          history.missing_bars != null &&
+          history.unverified != null &&
+          history.conflicts != null
+            ? zh
+              ? `有交易记录但缺日线 ${history.missing_bars} · 状态待核实 ${history.unverified} · 冲突 ${history.conflicts}`
+              : `Missing bars with trading evidence · ${history.missing_bars} · Unverified status · ${history.unverified} · Conflicts · ${history.conflicts}`
             : null,
           ...Object.entries(history.exchanges ?? {}).map(
             ([exchange, n]) => exchange + ' · ' + n.toLocaleString(),
@@ -599,12 +631,23 @@ function marketDiagnostics(
               (history.recovery.recovered_rows ?? 0) +
               (zh ? ' 行' : ' rows')
             : null,
+          history.recovery?.awaiting_status_days
+            ? zh
+              ? `${history.recovery.awaiting_status_days} 个交易日已复查，等待新证据`
+              : `${history.recovery.awaiting_status_days} sessions rechecked, awaiting new evidence`
+            : null,
           history.recovery?.retry_at && history.status === 'blocked'
             ? (zh ? '下次允许补数 · ' : 'Next retry allowed · ') +
               localTime(history.recovery.retry_at)
             : null,
           history.halted != null
             ? (zh ? '已核实停牌 ' : 'Verified halts ') + history.halted
+            : null,
+          history.archived_halts != null
+            ? (zh
+                ? '其中归档核实停牌 '
+                : 'Of which verified from archives · ') +
+              history.archived_halts.toLocaleString()
             : null,
           ...(receipt_inventory?.ranges ?? []).map((r) =>
             [
@@ -646,9 +689,13 @@ function marketDiagnostics(
         action:
           history.status === 'ready'
             ? null
-            : zh
-              ? '按交易所核对历史缺口。今日筛选结果请查看“今日正式决策”。'
-              : 'Check historical gaps by exchange. See Daily decision for today’s screening result.',
+            : history.missing_exchanges?.length
+              ? zh
+                ? '请检查缺失交易所的数据源覆盖范围。'
+                : 'Check provider coverage for the missing exchange.'
+              : zh
+                ? '按交易所核对历史缺口。今日筛选结果请查看“今日正式决策”。'
+                : 'Check historical gaps by exchange. See Daily decision for today’s screening result.',
       },
       {
         title: zh ? '数据源额度' : 'Provider budget',

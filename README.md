@@ -233,7 +233,9 @@ account confirmation, live quotes and pre-trade risk remain mandatory.
 An exit ticket may appear while new buys are still blocked. The morning
 ticket, daily history and evening preview distinguish incomplete screening
 from a completed scan with no buys. In Daily diagnostics, expand **Suspension
-checks** to see the affected session, missing symbols and provider retry time.
+checks** to compare pending market-wide checks with gaps in the buy universe.
+**Full-market research history** separates the latest session from older gaps
+and distinguishes missing prices, unverified status, conflicts and verified halts.
 Later evidence does not add trades to a published morning decision.
 
 If a frozen selection changes, expand the day in **Decision** to inspect

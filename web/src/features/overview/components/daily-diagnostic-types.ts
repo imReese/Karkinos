@@ -43,9 +43,16 @@ export type DailyDiagnostics = {
     uncovered?: number;
     exchanges?: Record<string, number>;
     halted?: number;
+    archived_halts?: number | null;
+    conflicts?: number | null;
+    missing_bars?: number | null;
+    unverified?: number | null;
+    latest_uncovered?: number | null;
+    missing_exchanges?: string[];
     measured_at?: string | null;
     recovery?: {
       attempted?: number;
+      awaiting_status_days?: number;
       recovered_rows?: number;
       retry_at?: string;
       cooling_down?: boolean;
@@ -56,6 +63,8 @@ export type DailyDiagnostics = {
       last_recovery?: { resolved: number; as_of?: string | null };
       code?: string | null;
       retry_at?: string | null;
+      market_unresolved_count?: number;
+      market_unresolved_symbols?: string[];
       unresolved_count?: number;
       unresolved_symbols?: string[];
       exchange_resolved_count?: number;
