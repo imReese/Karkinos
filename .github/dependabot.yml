@@ -12,7 +12,7 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     groups:
-      python-minor-and-patch:
+      py:
         patterns:
           - "*"
         update-types:
@@ -31,7 +31,7 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     groups:
-      npm-minor-and-patch:
+      web:
         patterns:
           - "*"
         update-types:
@@ -50,7 +50,7 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     groups:
-      actions-minor-and-patch:
+      ci:
         patterns:
           - "*"
         update-types:
@@ -68,8 +68,12 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 5
+    # Keep the runtime aligned with .python-version until a planned migration.
+    ignore:
+      - dependency-name: python
+        versions: [">=3.13.a"]
     groups:
-      docker-minor-and-patch:
+      images:
         patterns:
           - "*"
         update-types:
