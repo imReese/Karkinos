@@ -1168,6 +1168,10 @@ test('shows the published sell size and current blocker before any disclosure', 
   const entry = ticket.entries[0]!;
   entry.side = 'sell';
   entry.display_name = '合成能源';
+  entry.last_observation!.within_limit = false;
+  entry.last_observation!.valid_until = new Date(
+    Date.now() - 1000,
+  ).toISOString();
   entry.quantity = 100;
   ticket.notification_status = 'console_only';
   ticket.buy_screening = {
@@ -1202,8 +1206,21 @@ test('shows the published sell size and current blocker before any disclosure', 
   renderPage('zh');
   const card = await screen.findByTestId('overview-strategy-recommendation');
   const review = await within(card).findByTestId('morning-ticket-review');
-  expect(review).toHaveTextContent(/卖出.*合成能源.*600001.*早盘计划.*100 股/);
+  const summary = within(review).getByRole('table', { name: '早盘原计划' });
+  expect(
+    within(summary).getByRole('columnheader', { name: '参考价' }),
+  ).toBeVisible();
+  const row = within(summary).getByRole('row', { name: /合成能源/ });
+  expect(row).toHaveTextContent(/卖出.*合成能源.*100 股.*20\.50/);
+  expect(row).not.toHaveTextContent(/不低于|20\.10|20\.25|09:36:02/);
   expect(review).not.toHaveTextContent('900 股');
+  expect(within(review).getByText(/本机日志/)).not.toBeVisible();
+  await userEvent.click(within(review).getByText('价格与通知明细'));
+  expect(within(review).getByText(/仅历史观察/)).toBeVisible();
+  expect(
+    within(review).getByRole('table', { name: '价格明细' }),
+  ).toHaveTextContent(/600001.*20\.50.*09:36:02/);
+  expect(review).not.toHaveTextContent('超出原限价');
   expect(within(card).getByText('当前不可确认')).toBeVisible();
   expect(within(card).getByText(/早盘扫描后行情数据有更新/)).toBeVisible();
   expect(within(review).getByText(/买入筛选未完成/)).toBeVisible();
@@ -1252,10 +1269,15 @@ test('keeps the signal close, published limit and observation separate when revi
   const review = await screen.findByTestId('morning-ticket-review');
   expect(review).toBeVisible();
   expect(review).toHaveTextContent('当前分配 0 股');
-  expect(review).not.toHaveTextContent('早盘计划');
+  const summary = within(review).getByRole('table', { name: '早盘原计划' });
+  expect(summary).toHaveTextContent(/买入.*合成股票.*—.*20\.50.*当前分配 0 股/);
+  expect(summary).not.toHaveTextContent(/不高于|20\.10|20\.25/);
+  expect(within(review).getByText('观察价')).not.toBeVisible();
+  await userEvent.click(within(review).getByText('价格与通知明细'));
+  expect(within(review).getByRole('table', { name: '价格明细' })).toBeVisible();
   expect(review).toHaveTextContent('在原限价内');
   expect(review).toHaveTextContent(
-    /合成股票.*20\.10.*09-11.*20\.50.*09:36:02.*20\.25.*10:05:10.*-1\.22%/,
+    /信号收盘价.*早盘限价.*观察价.*合成股票.*20\.10.*09-11.*20\.50.*09:36:02.*20\.25.*10:05:10.*-1\.22%/,
   );
   expect(review).toHaveTextContent('账户暂无关联记录');
   expect(review).toHaveTextContent('通知回执未核实');
