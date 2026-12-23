@@ -107,8 +107,9 @@ It reads the exact current dev commit's gate through the GitHub API and never
 executes candidate code with branch-write credentials. It never falls back to
 an older green ancestor or dispatches another verification protocol.
 
-`candidate.yml` builds an exact promoted main commit and signs a manifest binding
-its native archive checksums and container digest. `release.yml` verifies the
+[Release preparation](docs/ENGINEERING.md#candidate-and-stable-release-authority)
+runs `candidate.yml` on demand for an exact promoted main commit and signs a
+manifest binding its native archive checksums and container digest. `release.yml` verifies the
 immutable SemVer tag, exact commit, manifest, artifact digests, and attestations,
 then publishes the already-built bytes. New candidates use manifest v3; installed
 readers preserve read-only compatibility with already-published v2 manifests and

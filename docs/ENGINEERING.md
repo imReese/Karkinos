@@ -179,10 +179,19 @@ dev never falls back to an older green ancestor.
 
 ### Candidate and stable release authority
 
-`candidate.yml` builds artifact bytes from an exact promoted main commit. It runs
-after successful promotion, on a main push, or by explicit dispatch on main. Its
-signed manifest binds the commit, version, native archive checksums, and container
-image digest. Native archives also carry candidate provenance attestations.
+Ordinary verification ends with promotion to `main`. Only an explicit dispatch
+of `candidate.yml` on `main` builds the two macOS archives and the multi-platform
+container image. The requested SHA must match the dispatch commit. The signed
+manifest binds that commit, version, native archive checksums and image digest.
+Native archives also carry candidate provenance attestations.
+
+Before tagging, `python tools/cut_release.py vX.Y.Z` reuses the same unexpired
+bundle the publisher would select for the exact commit. Otherwise it waits for
+an active build or dispatches one build for the current `main` tip. A historical
+commit needs an existing bundle. A failed build, a 90-minute wait timeout or
+inconsistent evidence stops tagging. Repeating the command checks existing
+runs first. Use `--dry-run` for a read-only readiness check. To prepare a bundle
+without tagging, run **Release Candidate** manually on `main` with its full SHA.
 
 `release.yml` resolves an immutable stable SemVer tag to its promoted main commit.
 Before trusting manifest digests, it verifies the candidate attestation's repository,

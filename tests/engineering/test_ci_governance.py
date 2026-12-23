@@ -48,6 +48,12 @@ def test_single_ci_workflow_verifies_every_dev_push_and_pull_request() -> None:
     _named_job(config, "Promotion Gate")
 
 
+def test_candidate_build_requires_explicit_dispatch_with_commit() -> None:
+    triggers = _workflow(".github/workflows/candidate.yml")["on"]
+    assert set(triggers) == {"workflow_dispatch"}
+    assert triggers["workflow_dispatch"]["inputs"]["commit_sha"]["required"] == "true"
+
+
 def test_trading_safety_always_contributes_to_promotion_gate() -> None:
     config = _workflow(".github/workflows/ci.yml")
     python_id = "backend"

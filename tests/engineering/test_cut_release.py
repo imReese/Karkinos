@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-import urllib.error
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -82,7 +82,9 @@ def published_candidate(monkeypatch):
     monkeypatch.setattr(
         cut_release,
         "query_candidate_workflow",
-        lambda *a, **k: {"run_id": 123, "run_url": "https://example.invalid/candidate"},
+        MagicMock(
+            return_value={"run_id": 123, "run_url": "https://example.invalid/candidate"}
+        ),
     )
     return writes
 
@@ -100,6 +102,7 @@ def test_explicit_commit_checks_target_version_before_publication(
 
     assert status == (0 if success else 1)
     if success:
+        assert cut_release.query_candidate_workflow.call_args.kwargs["prepare"] is True
         assert published_candidate == [
             ["git", "tag", "-a", tag, old, "-m", f"Release version {tag[1:]}"],
             ["git", "push", "origin", tag],
@@ -137,6 +140,7 @@ def test_default_head_dry_run_keeps_publication_disabled(
     result = json.loads(capsys.readouterr().out)
     assert result["commit_sha"] == current
     assert result["dry_run"] is True
+    assert cut_release.query_candidate_workflow.call_args.kwargs["prepare"] is False
     assert published_candidate == []
 
 
@@ -230,119 +234,212 @@ def test_verify_origin_main_ancestry_fails_when_not_ancestor():
             cut_release.verify_origin_main_ancestry(Path("/tmp"), "a" * 40, fetch=False)
 
 
-def test_query_candidate_workflow_fails_when_run_missing():
-    fake_response = MagicMock()
-    fake_response.read.return_value = json.dumps({"workflow_runs": []}).encode("utf-8")
-    fake_response.__enter__.return_value = fake_response
-
-    with patch("urllib.request.urlopen", return_value=fake_response):
-        with pytest.raises(
-            cut_release.CutReleaseError, match="candidate_workflow_not_found"
-        ):
-            cut_release.query_candidate_workflow("test/repo", "a" * 40)
-
-
-def test_query_candidate_workflow_fails_when_pending():
-    fake_run = {
-        "id": 12345,
+def _candidate(run_id=12345, **extra):
+    return {
+        "id": run_id,
+        "name": "Release Candidate",
+        "path": ".github/workflows/candidate.yml",
+        "event": "workflow_dispatch",
         "head_sha": "a" * 40,
         "head_branch": "main",
-        "status": "in_progress",
-        "conclusion": None,
-    }
-    fake_response = MagicMock()
-    fake_response.read.return_value = json.dumps({"workflow_runs": [fake_run]}).encode(
-        "utf-8"
-    )
-    fake_response.__enter__.return_value = fake_response
-
-    with patch("urllib.request.urlopen", return_value=fake_response):
-        with pytest.raises(
-            cut_release.CutReleaseError, match="candidate_workflow_in_progress"
-        ):
-            cut_release.query_candidate_workflow("test/repo", "a" * 40)
-
-
-def test_query_candidate_workflow_fails_when_failed():
-    fake_run = {
-        "id": 12345,
-        "head_sha": "a" * 40,
-        "head_branch": "main",
-        "status": "completed",
-        "conclusion": "failure",
-    }
-    fake_response = MagicMock()
-    fake_response.read.return_value = json.dumps({"workflow_runs": [fake_run]}).encode(
-        "utf-8"
-    )
-    fake_response.__enter__.return_value = fake_response
-
-    with patch("urllib.request.urlopen", return_value=fake_response):
-        with pytest.raises(
-            cut_release.CutReleaseError, match="candidate_workflow_failed"
-        ):
-            cut_release.query_candidate_workflow("test/repo", "a" * 40)
-
-
-def test_query_candidate_workflow_fails_when_artifact_missing():
-    commit = "a" * 40
-    fake_run = {
-        "id": 12345,
-        "head_sha": commit,
-        "head_branch": "main",
+        "head_repository": {"full_name": "test/repo"},
+        "repository": {"full_name": "test/repo"},
         "status": "completed",
         "conclusion": "success",
-        "html_url": "https://github.com/test/repo/actions/runs/12345",
+        "updated_at": "2026-09-01T01:00:00Z",
+        "html_url": f"https://github.com/test/repo/actions/runs/{run_id}",
+        **extra,
     }
-    runs_resp = MagicMock()
-    runs_resp.read.return_value = json.dumps({"workflow_runs": [fake_run]}).encode(
-        "utf-8"
-    )
-    runs_resp.__enter__.return_value = runs_resp
-
-    artifacts_resp = MagicMock()
-    artifacts_resp.read.return_value = json.dumps(
-        {"artifacts": [{"name": f"other-artifact-{commit}", "expired": False}]}
-    ).encode("utf-8")
-    artifacts_resp.__enter__.return_value = artifacts_resp
-
-    with patch("urllib.request.urlopen", side_effect=[runs_resp, artifacts_resp]):
-        with pytest.raises(
-            cut_release.CutReleaseError, match="candidate_artifacts_missing"
-        ):
-            cut_release.query_candidate_workflow("test/repo", commit)
 
 
-def test_query_candidate_workflow_succeeds_when_all_artifacts_present():
-    commit = "a" * 40
-    fake_run = {
-        "id": 12345,
-        "head_sha": commit,
-        "head_branch": "main",
-        "status": "completed",
-        "conclusion": "success",
-        "html_url": "https://github.com/test/repo/actions/runs/12345",
+def _runs(*runs):
+    return {"workflow_runs": list(runs), "total_count": len(runs)}
+
+
+def _bundle(**extra):
+    return {
+        "total_count": 1,
+        "artifacts": [
+            {
+                "id": 456,
+                "name": "karkinos-candidate-" + "a" * 40,
+                "expired": False,
+                "size_in_bytes": 101,
+                "digest": "sha256:" + "b" * 64,
+                "workflow_run": {
+                    "id": 12345,
+                    "head_sha": "a" * 40,
+                    "head_branch": "main",
+                },
+                **extra,
+            }
+        ],
     }
-    runs_resp = MagicMock()
-    runs_resp.read.return_value = json.dumps({"workflow_runs": [fake_run]}).encode(
-        "utf-8"
+
+
+def _query(*, prepare=False):
+    return cut_release.query_candidate_workflow(
+        "test/repo", "a" * 40, token="fixture", prepare=prepare
     )
-    runs_resp.__enter__.return_value = runs_resp
 
-    artifacts_resp = MagicMock()
-    artifacts_resp.read.return_value = json.dumps(
-        {
-            "artifacts": [
-                {"name": f"karkinos-candidate-{commit}", "expired": False},
-            ]
-        }
-    ).encode("utf-8")
-    artifacts_resp.__enter__.return_value = artifacts_resp
 
-    with patch("urllib.request.urlopen", side_effect=[runs_resp, artifacts_resp]):
-        info = cut_release.query_candidate_workflow("test/repo", commit)
+@pytest.mark.parametrize(
+    ("responses", "reason"),
+    [
+        ([_runs()], "candidate_workflow_not_found"),
+        (
+            [_runs(_candidate(status="in_progress", conclusion=None))],
+            "candidate_workflow_in_progress",
+        ),
+        ([_runs(_candidate(conclusion="failure"))], "candidate_workflow_failed"),
+        (
+            [_runs(_candidate()), {"total_count": 0, "artifacts": []}],
+            "candidate_artifacts_missing",
+        ),
+        ([_runs(_candidate()), _bundle(expired=True)], "candidate_artifacts_missing"),
+    ],
+)
+def test_read_only_check_never_builds_or_waits(responses, reason):
+    with (
+        patch.object(cut_release.download_candidate, "_request", side_effect=responses),
+        patch.object(cut_release, "_dispatch_candidate") as dispatch,
+        patch.object(cut_release, "_wait_for_candidate") as wait,
+    ):
+        with pytest.raises(cut_release.CutReleaseError, match=reason):
+            _query()
+        dispatch.assert_not_called()
+        wait.assert_not_called()
+
+
+def test_reuse_matches_publisher_even_with_newer_skipped_run():
+    runs = _runs(
+        _candidate(12346, conclusion="skipped"), _candidate(event="workflow_run")
+    )
+    with (
+        patch.object(
+            cut_release.download_candidate, "_request", side_effect=[runs, _bundle()]
+        ),
+        patch.object(cut_release, "_dispatch_candidate") as dispatch,
+    ):
+        info = _query(prepare=True)
         assert info["run_id"] == 12345
         assert info["run_url"] == "https://github.com/test/repo/actions/runs/12345"
+        dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "initial",
+    [
+        [_runs()],
+        [
+            _runs(_candidate(42)),
+            _bundle(
+                expired=True,
+                workflow_run={"id": 42, "head_sha": "a" * 40, "head_branch": "main"},
+            ),
+        ],
+    ],
+)
+def test_missing_bundle_builds_once_and_validates_completed_run(initial):
+    responses = [
+        *initial,
+        {"object": {"sha": "a" * 40}},
+        _candidate(status="queued", conclusion=None),
+        _candidate(),
+        _runs(_candidate()),
+        _bundle(),
+    ]
+    with (
+        patch.object(
+            cut_release.download_candidate, "_request", side_effect=responses
+        ) as read,
+        patch.object(
+            cut_release.download_candidate,
+            "_open",
+            return_value=BytesIO(b'{"workflow_run_id":12345}'),
+        ) as dispatch,
+        patch.object(cut_release.time, "sleep") as sleep,
+    ):
+        assert _query(prepare=True)["run_id"] == 12345
+        dispatch.assert_called_once()
+        request = dispatch.call_args.args[0]
+        assert request.get_method() == "POST"
+        assert request.full_url.endswith(
+            "/test/repo/actions/workflows/candidate.yml/dispatches"
+        )
+        assert json.loads(request.data) == {
+            "ref": "main",
+            "inputs": {"commit_sha": "a" * 40},
+        }
+        assert read.call_args_list[-3].args[0].endswith("/actions/runs/12345")
+        sleep.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("responses", "reason"),
+    [
+        ([_runs(), {"object": {"sha": "b" * 40}}], "candidate_requires_current_main"),
+        (
+            [_runs(_candidate(status="queued")), _candidate(conclusion="failure")],
+            "candidate_workflow_failed",
+        ),
+        (
+            [_runs(_candidate(status="queued")), _candidate(head_sha="b" * 40)],
+            "candidate_workflow_identity_mismatch",
+        ),
+        (
+            [
+                _runs(_candidate(status="queued")),
+                _candidate(),
+                _runs(_candidate(12346)),
+            ],
+            "candidate_workflow_identity_mismatch",
+        ),
+        (
+            [_runs(_candidate()), _bundle(digest="bad")],
+            "candidate_artifact_expired_or_invalid",
+        ),
+    ],
+)
+def test_conflicts_and_failed_builds_do_not_start_another_build(responses, reason):
+    with (
+        patch.object(cut_release.download_candidate, "_request", side_effect=responses),
+        patch.object(cut_release.download_candidate, "_open") as dispatch,
+    ):
+        with pytest.raises(cut_release.CutReleaseError, match=reason):
+            _query(prepare=True)
+        dispatch.assert_not_called()
+
+
+def test_existing_candidate_wait_is_bounded():
+    with (
+        patch.object(
+            cut_release.download_candidate,
+            "_request",
+            return_value=_runs(_candidate(status="queued")),
+        ),
+        patch.object(cut_release.time, "monotonic", side_effect=[0, 10000]),
+        patch.object(cut_release, "_dispatch_candidate") as dispatch,
+    ):
+        with pytest.raises(
+            cut_release.CutReleaseError, match="candidate_workflow_timeout"
+        ):
+            _query(prepare=True)
+        dispatch.assert_not_called()
+
+
+def test_tag_created_while_waiting_blocks_publication(
+    release_history, published_candidate
+):
+    root, _, _ = release_history
+    with patch.object(
+        cut_release,
+        "check_remote_tag",
+        side_effect=[None, cut_release.CutReleaseError("remote_tag_exists")],
+    ):
+        with pytest.raises(cut_release.CutReleaseError, match="remote_tag_exists"):
+            cut_release.cut_release(root, "v0.4.1")
+    assert published_candidate == []
 
 
 def test_check_remote_tag_fails_if_tag_exists():

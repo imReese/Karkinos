@@ -129,7 +129,7 @@ def _request(url: str, token: str) -> object:
         url,
         headers={
             "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
+            **({"Authorization": f"Bearer {token}"} if token else {}),
             "User-Agent": "karkinos-release-candidate-fetcher/1",
             "X-GitHub-Api-Version": "2022-11-28",
         },
@@ -328,9 +328,9 @@ def _timestamp(value: object, error: str) -> datetime:
     return parsed
 
 
-def _select_workflow_run(
+def select_workflow_run(
     runs: list[object], *, repository: str, commit_sha: str
-) -> dict[str, object]:
+) -> dict[str, object] | None:
     matches: list[tuple[datetime, int, dict[str, object]]] = []
     seen: set[int] = set()
     for run in runs:
@@ -365,7 +365,7 @@ def _select_workflow_run(
         )
         matches.append((completed_at, run_id, run))
     if not matches:
-        raise ValueError("candidate_successful_workflow_run_missing")
+        return None
     return max(matches, key=lambda item: (item[0], item[1]))[2]
 
 
@@ -437,6 +437,56 @@ def read_candidate_selection(
     return selection
 
 
+class CandidateUnavailable(ValueError):
+    """The bundle is missing or expired, so a new build may be needed."""
+
+
+def candidate_artifact(
+    *, api_url: str, repository: str, commit_sha: str, token: str, run_id: int
+) -> dict[str, object]:
+    """Use identical artifact binding checks before tagging and downloading."""
+    name = f"karkinos-candidate-{commit_sha}"
+    matches = [
+        item
+        for item in _artifact_pages(
+            api_url=api_url,
+            repository=repository,
+            token=token,
+            run_id=run_id,
+            name=name,
+        )
+        if isinstance(item, dict) and item.get("name") == name
+    ]
+    if not matches:
+        raise CandidateUnavailable("candidate_artifact_missing_or_ambiguous")
+    if len(matches) != 1:
+        raise ValueError("candidate_artifact_missing_or_ambiguous")
+    artifact = matches[0]
+    if artifact.get("expired") is True:
+        raise CandidateUnavailable("candidate_artifact_expired_or_invalid")
+    artifact_id = artifact.get("id")
+    size = artifact.get("size_in_bytes")
+    digest = artifact.get("digest")
+    workflow_run = artifact.get("workflow_run")
+    digest_match = (
+        _ARTIFACT_DIGEST.fullmatch(digest) if isinstance(digest, str) else None
+    )
+    if (
+        type(artifact_id) is not int
+        or artifact_id <= 0
+        or artifact.get("expired") is not False
+        or type(size) is not int
+        or not 0 < size <= _MAX_ARCHIVE_BYTES
+        or digest_match is None
+        or not isinstance(workflow_run, dict)
+        or workflow_run.get("id") != run_id
+        or workflow_run.get("head_sha") != commit_sha
+        or workflow_run.get("head_branch") != "main"
+    ):
+        raise ValueError("candidate_artifact_expired_or_invalid")
+    return artifact
+
+
 def fetch_candidate(
     *,
     repository: str,
@@ -458,7 +508,7 @@ def fetch_candidate(
     _reject_symlink_ancestors(output.parent)
     if os.path.lexists(output):
         raise ValueError("candidate_output_already_exists")
-    run = _select_workflow_run(
+    run = select_workflow_run(
         _workflow_run_pages(
             api_url=api_url,
             repository=repository,
@@ -468,50 +518,25 @@ def fetch_candidate(
         repository=repository,
         commit_sha=commit_sha,
     )
+    if run is None:
+        raise ValueError("candidate_successful_workflow_run_missing")
     run_id = run["id"]
     assert isinstance(run_id, int)
-    name = f"karkinos-candidate-{commit_sha}"
-    matches = [
-        item
-        for item in _artifact_pages(
-            api_url=api_url,
-            repository=repository,
-            token=token,
-            run_id=run_id,
-            name=name,
-        )
-        if isinstance(item, dict) and item.get("name") == name
-    ]
-    if len(matches) != 1:
-        raise ValueError("candidate_artifact_missing_or_ambiguous")
-    artifact = matches[0]
-    artifact_id = artifact.get("id")
-    size = artifact.get("size_in_bytes")
-    digest = artifact.get("digest")
-    workflow_run = artifact.get("workflow_run")
-    digest_match = (
-        _ARTIFACT_DIGEST.fullmatch(digest) if isinstance(digest, str) else None
+    artifact = candidate_artifact(
+        api_url=api_url,
+        repository=repository,
+        commit_sha=commit_sha,
+        token=token,
+        run_id=run_id,
     )
-    if (
-        type(artifact_id) is not int
-        or artifact_id <= 0
-        or artifact.get("expired") is not False
-        or type(size) is not int
-        or not 0 < size <= _MAX_ARCHIVE_BYTES
-        or digest_match is None
-        or not isinstance(workflow_run, dict)
-        or workflow_run.get("id") != run_id
-        or workflow_run.get("head_sha") != commit_sha
-        or workflow_run.get("head_branch") != "main"
-    ):
-        raise ValueError("candidate_artifact_expired_or_invalid")
+    artifact_id = artifact["id"]
     # Construct the API endpoint so artifact metadata cannot redirect the token.
     payload = _download(
         f"{api_url}/repos/{repository}/actions/artifacts/{artifact_id}/zip", token
     )
-    if len(payload) != size:
+    if len(payload) != artifact["size_in_bytes"]:
         raise ValueError("candidate_artifact_download_size_mismatch")
-    if hashlib.sha256(payload).hexdigest() != digest_match.group(1):
+    if "sha256:" + hashlib.sha256(payload).hexdigest() != artifact["digest"]:
         raise ValueError("candidate_artifact_download_digest_mismatch")
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(f".{output.name}.download-{uuid.uuid4().hex}")

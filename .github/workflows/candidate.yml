@@ -1,11 +1,6 @@
 name: Release Candidate
 
-on: # zizmor: ignore[dangerous-triggers] builds and attests only the exact trusted main source
-  push:
-    branches: [main]
-  workflow_run:
-    workflows: [Promote verified dev]
-    types: [completed]
+on:
   workflow_dispatch:
     inputs:
       commit_sha:
@@ -20,7 +15,7 @@ env:
   UV_VERSION: "0.11.28"
 
 concurrency:
-  group: release-candidate-${{ github.repository }}-${{ github.event_name == 'workflow_dispatch' && inputs.commit_sha || github.sha }}
+  group: release-candidate-${{ github.repository }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -30,13 +25,7 @@ jobs:
       ${{
         github.repository == 'imReese/Karkinos' &&
         github.ref == 'refs/heads/main' &&
-        (
-          github.event_name != 'workflow_run' ||
-          (
-            github.event.workflow_run.head_branch == 'main' &&
-            github.event.workflow_run.conclusion == 'success'
-          )
-        )
+        github.event_name == 'workflow_dispatch'
       }}
     runs-on: ubuntu-24.04
     permissions:
@@ -56,7 +45,7 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_COMMIT_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_sha || github.sha }}
+          TARGET_COMMIT_SHA: ${{ inputs.commit_sha }}
         run: |
           set -euo pipefail
           [[ "${TARGET_COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]]

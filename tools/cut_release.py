@@ -3,7 +3,7 @@
 
 This tool guarantees that a release tag is never created or pushed unless:
 1. Local git working tree is clean;
-2. Codebase versions in server, web, and tests match the target tag exactly;
+2. Codebase versions in server, web, and the npm lockfile match the target tag exactly;
 3. The target commit has already been promoted to and merged into origin/main;
 4. The Release Candidate workflow has completed successfully on main with
    attested candidate artifacts (Docker image + macOS native bundles);
@@ -20,11 +20,15 @@ import os
 import re
 import subprocess
 import sys
-import urllib.error
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tools import download_candidate
 
 _SEMVER_TAG = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -183,91 +187,129 @@ def get_github_token() -> str | None:
     return None
 
 
+def _dispatch_candidate(base: str, commit_sha: str, token: str) -> int:
+    if not token:
+        raise CutReleaseError(
+            "candidate_token_missing: authenticate with gh or set GH_TOKEN"
+        )
+    # Dispatch uses a branch ref. The workflow also checks github.sha against
+    # the input in case main advances between this read and the dispatch.
+    ref = download_candidate._request(f"{base}/git/ref/heads/main", token)
+    target = ref.get("object") if isinstance(ref, dict) else None
+    if not isinstance(target, dict) or target.get("sha") != commit_sha:
+        raise CutReleaseError(
+            "candidate_requires_current_main: cannot build a different SHA"
+        )
+    request = urllib.request.Request(
+        f"{base}/actions/workflows/candidate.yml/dispatches",
+        data=json.dumps({"ref": "main", "inputs": {"commit_sha": commit_sha}}).encode(),
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2026-03-10",
+        },
+    )
+    with download_candidate._open(request, timeout=30) as response:
+        result = json.load(response)
+    run_id = result.get("workflow_run_id") if isinstance(result, dict) else None
+    if type(run_id) is not int or run_id <= 0:
+        raise CutReleaseError(
+            "candidate_dispatch_unconfirmed: check Actions before retrying"
+        )
+    return run_id
+
+
+def _wait_for_candidate(base: str, commit_sha: str, token: str, run_id: int) -> None:
+    print(
+        f"Waiting for Release Candidate run {run_id} at {commit_sha}", file=sys.stderr
+    )
+    deadline = time.monotonic() + 90 * 60
+    while time.monotonic() < deadline:
+        run = download_candidate._request(f"{base}/actions/runs/{run_id}", token)
+        if (
+            not isinstance(run, dict)
+            or run.get("id") != run_id
+            or run.get("head_branch") != "main"
+            or run.get("head_sha") != commit_sha
+        ):
+            raise CutReleaseError("candidate_workflow_identity_mismatch")
+        if run.get("status") == "completed":
+            if run.get("conclusion") != "success":
+                raise CutReleaseError(f"candidate_workflow_failed: run {run_id}")
+            return
+        time.sleep(20)
+    raise CutReleaseError(f"candidate_workflow_timeout: run {run_id}")
+
+
 def query_candidate_workflow(
     repository: str,
     commit_sha: str,
     token: str | None = None,
     api_url: str = "https://api.github.com",
+    *,
+    prepare: bool = False,
 ) -> dict[str, Any]:
-    """Verify that Release Candidate workflow succeeded on main and has required artifacts."""
-    query = urlencode({"branch": "main", "head_sha": commit_sha, "per_page": 10})
-    url = f"{api_url}/repos/{repository}/actions/workflows/candidate.yml/runs?{query}"
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "karkinos-cut-release",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    req = urllib.request.Request(url, headers=headers)
+    """Reuse the publisher's exact bundle, or prepare it once before tagging."""
+    token = token or ""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise CutReleaseError("candidate_repository_invalid")
+    base = f"{api_url}/repos/{repository}"
+    waiting_for = None
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        raise CutReleaseError(
-            f"candidate_api_http_error: HTTP {exc.code} querying candidate runs"
-        ) from exc
-    except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
-        raise CutReleaseError(
-            "candidate_api_network_error: failed to contact GitHub API"
-        ) from exc
+        while True:
+            runs = download_candidate._workflow_run_pages(
+                api_url=api_url,
+                repository=repository,
+                commit_sha=commit_sha,
+                token=token,
+            )
+            selected = download_candidate.select_workflow_run(
+                runs, repository=repository, commit_sha=commit_sha
+            )
+            if waiting_for is not None and (
+                not selected or selected["id"] != waiting_for
+            ):
+                raise CutReleaseError("candidate_workflow_identity_mismatch")
+            reason = "candidate_workflow_not_found"
+            if selected:
+                run_id = selected["id"]
+                assert isinstance(run_id, int)
+                try:
+                    artifact = download_candidate.candidate_artifact(
+                        api_url=api_url,
+                        repository=repository,
+                        commit_sha=commit_sha,
+                        token=token,
+                        run_id=run_id,
+                    )
+                except download_candidate.CandidateUnavailable:
+                    reason = "candidate_artifacts_missing"
+                else:
+                    return {
+                        "run_id": run_id,
+                        "run_url": selected.get("html_url"),
+                        "artifacts": [artifact["name"]],
+                    }
+            elif runs:
+                reason = "candidate_workflow_failed"
 
-    runs = [
-        r
-        for r in data.get("workflow_runs", [])
-        if r.get("head_sha") == commit_sha and r.get("head_branch") == "main"
-    ]
-    if not runs:
-        raise CutReleaseError(
-            f"candidate_workflow_not_found: No Release Candidate workflow run found on main for {commit_sha[:8]}.\n"
-            "Wait for candidate.yml to trigger and complete on main before pushing a release tag."
-        )
-
-    latest_run = runs[0]
-    status = latest_run.get("status")
-    conclusion = latest_run.get("conclusion")
-    run_id = latest_run.get("id")
-
-    if status != "completed":
-        raise CutReleaseError(
-            f"candidate_workflow_in_progress: Release Candidate run {run_id} is currently '{status}'.\n"
-            "Pushing the tag now would deadlock release.yml under immutable tag rules.\n"
-            f"View run: https://github.com/{repository}/actions/runs/{run_id}"
-        )
-
-    if conclusion != "success":
-        raise CutReleaseError(
-            f"candidate_workflow_failed: Release Candidate run {run_id} finished with conclusion '{conclusion}'.\n"
-            "Cannot cut a release from a failed candidate build."
-        )
-
-    # Verify candidate artifacts
-    artifacts_url = f"{api_url}/repos/{repository}/actions/runs/{run_id}/artifacts"
-    art_req = urllib.request.Request(artifacts_url, headers=headers)
-    try:
-        with urllib.request.urlopen(art_req, timeout=30) as resp:
-            art_data = json.loads(resp.read().decode("utf-8"))
-    except (OSError, urllib.error.URLError, json.JSONDecodeError) as exc:
-        raise CutReleaseError("failed_to_fetch_candidate_artifacts") from exc
-
-    artifact_names = {
-        a["name"] for a in art_data.get("artifacts", []) if not a.get("expired")
-    }
-    required_artifacts = [
-        f"karkinos-candidate-{commit_sha}",
-    ]
-    missing = [name for name in required_artifacts if name not in artifact_names]
-    if missing:
-        raise CutReleaseError(
-            f"candidate_artifacts_missing: Required artifacts not found in candidate run {run_id}: {missing}"
-        )
-
-    return {
-        "run_id": run_id,
-        "run_url": latest_run.get("html_url"),
-        "artifacts": sorted(artifact_names),
-    }
+            pending = next(
+                (
+                    r["id"]
+                    for r in runs
+                    if isinstance(r, dict) and r.get("status") != "completed"
+                ),
+                None,
+            )
+            if pending:
+                reason = "candidate_workflow_in_progress"
+            if not prepare or waiting_for is not None:
+                raise CutReleaseError(f"{reason}: no usable candidate for {commit_sha}")
+            waiting_for = pending or _dispatch_candidate(base, commit_sha, token)
+            _wait_for_candidate(base, commit_sha, token, waiting_for)
+    except (ValueError, OSError) as exc:
+        raise CutReleaseError(f"candidate_check_failed: {exc}") from exc
 
 
 def check_remote_tag(repo_root: Path, tag: str) -> None:
@@ -306,10 +348,10 @@ def cut_release(
     check_codebase_versions(repo_root, version, commit_sha=commit_sha)
     verify_origin_main_ancestry(repo_root, commit_sha, fetch=fetch)
 
-    token = get_github_token()
-    candidate_info = query_candidate_workflow(repository, commit_sha, token=token)
-
     check_remote_tag(repo_root, tag)
+    candidate_info = query_candidate_workflow(
+        repository, commit_sha, token=get_github_token(), prepare=not dry_run
+    )
 
     result = {
         "tag": tag,
@@ -322,6 +364,11 @@ def cut_release(
 
     if dry_run:
         return result
+
+    # The build may have queued for a long time. Recheck mutable inputs.
+    check_working_tree_clean(repo_root)
+    verify_origin_main_ancestry(repo_root, commit_sha, fetch=fetch)
+    check_remote_tag(repo_root, tag)
 
     # Create annotated tag locally
     try:
@@ -379,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run all pre-flight verifications without creating or pushing tag.",
+        help="Check readiness without dispatching a build or creating or pushing a tag.",
     )
     parser.add_argument(
         "--no-fetch",
