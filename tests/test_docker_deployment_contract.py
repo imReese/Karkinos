@@ -129,7 +129,7 @@ def test_docker_runtime_uses_the_python_and_uv_release_baseline() -> None:
     dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
 
     assert "FROM node:24.24.0-alpine3.24" in dockerfile
-    assert "FROM python:3.12.13-slim-trixie" in dockerfile
+    assert "FROM python:3.12.15-slim-trixie" in dockerfile
     assert "FROM node:24-alpine" not in dockerfile
     assert "FROM python:3.12-slim" not in dockerfile
     assert "FROM python:3.14-slim" not in dockerfile
