@@ -9,7 +9,7 @@ COPY web/test-fixtures/shadow-observations.ts web/test-fixtures/publication-poli
 RUN npm run build
 
 # ---- Stage 2: Python runtime ----
-FROM python:3.12.13-slim-trixie@sha256:229a2c5bfa27522db7815ea81f9bed70af17ccb9de9fc7ad142b1877b5830d36
+FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
 ARG UV_VERSION=0.11.28
 ARG VERSION=dev
