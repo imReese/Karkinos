@@ -423,7 +423,6 @@ function useManualOrderStatusMutation(action: 'confirm' | 'reject') {
         queryClient.invalidateQueries({
           queryKey: ['trading-manual-orders'],
         }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-risk-summary'] }),
         queryClient.invalidateQueries({ queryKey: ['account-state'] }),
       ]);
     },

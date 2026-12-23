@@ -63,9 +63,6 @@ from server.http.ai_shadow_research_automation import (
 from server.http.ai_shadow_research_qualification import (
     create_router as create_shadow_research_qualification_router,
 )
-from server.services.research.factory import (
-    strategy_research_model_timeout_seconds as _model_timeout_seconds,
-)
 
 
 class StrategyResearchSelectionPayload(BaseModel):
@@ -451,11 +448,6 @@ async def _run_sealed_holdout_test(payload: SealedTestPayload) -> JSONResponse:
         return _status_response(result)
     except Exception as exc:
         _raise_http(exc)
-
-
-def _strategy_research_model_timeout_seconds(settings: Any | None) -> float:
-    """Compatibility export for the former route-level timeout helper."""
-    return _model_timeout_seconds(settings)
 
 
 def _database_path(db: Any) -> Path:

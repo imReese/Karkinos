@@ -287,7 +287,6 @@ export function useControlledLedgerCorrectionApplyMutation() {
         queryClient.invalidateQueries({ queryKey: ['operations', 'today'] }),
         queryClient.invalidateQueries({ queryKey: ['account-overview'] }),
         queryClient.invalidateQueries({ queryKey: ['account-state'] }),
-        queryClient.invalidateQueries({ queryKey: ['account-equity-curve'] }),
         queryClient.invalidateQueries({
           queryKey: ['account-equity-curve-series'],
         }),
@@ -296,12 +295,10 @@ export function useControlledLedgerCorrectionApplyMutation() {
           queryKey: ['account-truth-import-runs'],
         }),
         queryClient.invalidateQueries({ queryKey: ['account-truth-reports'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-risk-summary'] }),
         queryClient.invalidateQueries({
           queryKey: ['portfolio-explainability'],
         }),
         queryClient.invalidateQueries({ queryKey: ['portfolio-positions'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-allocation'] }),
         queryClient.invalidateQueries({ queryKey: ['portfolio-snapshot'] }),
         queryClient.invalidateQueries({
           queryKey: ['portfolio-live-holdings'],

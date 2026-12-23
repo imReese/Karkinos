@@ -190,7 +190,6 @@ export function useUpdateDataSourceSettingsMutation() {
         queryClient.invalidateQueries({ queryKey: ['market-research-board'] }),
         queryClient.invalidateQueries({ queryKey: ['portfolio-snapshot'] }),
         queryClient.invalidateQueries({ queryKey: ['portfolio-positions'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-allocation'] }),
         queryClient.invalidateQueries({
           queryKey: ['portfolio-live-holdings'],
         }),

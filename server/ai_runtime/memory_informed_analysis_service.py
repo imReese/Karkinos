@@ -16,7 +16,6 @@ from server.contracts.memory_informed_analysis import (
 )
 
 from .contracts import (
-    EvidenceBoundContextSnapshot,
     JsonObject,
     ResearchWorkflow,
     StoredArtifact,
@@ -187,15 +186,6 @@ class HumanMemoryInformedFixtureAnalysisServiceBase:
             evidence_repository=self._evidence_repository,
             retrieval_id=record.request.retrieval_id,
             context_snapshot_id=record.context_snapshot_id,
-        )
-
-    def _current_records(
-        self,
-        context: EvidenceBoundContextSnapshot,
-    ) -> tuple[CanonicalEvidenceRecord, ...]:
-        return self.load_current_records(
-            evidence_repository=self._evidence_repository,
-            context=context,
         )
 
     def _orchestrator(

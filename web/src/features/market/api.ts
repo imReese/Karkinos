@@ -361,7 +361,6 @@ export function useRefreshMarketQuotesMutation() {
         queryClient.invalidateQueries({ queryKey: ['market-research-board'] }),
         queryClient.invalidateQueries({ queryKey: ['portfolio-snapshot'] }),
         queryClient.invalidateQueries({ queryKey: ['portfolio-positions'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-allocation'] }),
         queryClient.invalidateQueries({
           queryKey: ['portfolio-live-holdings'],
         }),
@@ -395,7 +394,6 @@ export function useRefreshConfirmedFundNavMutation() {
         }),
         queryClient.invalidateQueries({ queryKey: ['portfolio-snapshot'] }),
         queryClient.invalidateQueries({ queryKey: ['portfolio-positions'] }),
-        queryClient.invalidateQueries({ queryKey: ['portfolio-allocation'] }),
         queryClient.invalidateQueries({
           queryKey: ['portfolio-live-holdings'],
         }),
@@ -502,7 +500,6 @@ export function useMarketBarsBackfillMutation() {
         queryClient.invalidateQueries({
           queryKey: ['account-equity-curve-series'],
         }),
-        queryClient.invalidateQueries({ queryKey: ['account-equity-curve'] }),
         queryClient.invalidateQueries({ queryKey: ['account-state'] }),
         queryClient.invalidateQueries({ queryKey: ['account-overview'] }),
       ]);

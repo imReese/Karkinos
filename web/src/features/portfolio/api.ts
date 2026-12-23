@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query';
 import { apiClient } from '../../shared/api/client';
 import { visiblePersistedProjectionRefetchInterval } from '../../shared/api/query-policy';
 import type {
-  AllocationItem,
   LiveHoldingsResponse,
   PortfolioSnapshot,
 } from '../../shared/portfolio-evidence/contracts';
@@ -84,16 +83,6 @@ export type PortfolioCockpit = {
   risk_alerts: unknown[];
   construction_recommendations: PortfolioConstructionRecommendation[];
 };
-
-export function useAllocationQuery() {
-  return useQuery({
-    queryKey: ['portfolio-allocation'],
-    queryFn: () => apiClient<AllocationItem[]>('/api/portfolio/allocation'),
-    staleTime: 15_000,
-    refetchInterval: visiblePersistedProjectionRefetchInterval,
-    refetchOnWindowFocus: true,
-  });
-}
 
 export function usePortfolioSnapshotQuery() {
   return useQuery({

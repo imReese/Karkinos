@@ -160,14 +160,11 @@ function invalidatePortfolioQueries(
   return Promise.all([
     queryClient.invalidateQueries({ queryKey: ['account-overview'] }),
     queryClient.invalidateQueries({ queryKey: ['account-state'] }),
-    queryClient.invalidateQueries({ queryKey: ['account-equity-curve'] }),
     queryClient.invalidateQueries({
       queryKey: ['account-equity-curve-series'],
     }),
-    queryClient.invalidateQueries({ queryKey: ['portfolio-risk-summary'] }),
     queryClient.invalidateQueries({ queryKey: ['portfolio-explainability'] }),
     queryClient.invalidateQueries({ queryKey: ['portfolio-positions'] }),
-    queryClient.invalidateQueries({ queryKey: ['portfolio-allocation'] }),
     queryClient.invalidateQueries({ queryKey: ['portfolio-snapshot'] }),
     queryClient.invalidateQueries({ queryKey: ['market-research-board'] }),
     queryClient.invalidateQueries({ queryKey: ['ledger-entries'] }),

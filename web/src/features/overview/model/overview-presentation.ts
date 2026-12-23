@@ -210,17 +210,6 @@ export function overviewSessionLabels(
   return { drivers: labels.sessionDrivers };
 }
 
-export function shortDate(value: string | null | undefined) {
-  if (!value) return '--';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '--';
-  return new Intl.DateTimeFormat('en-US', {
-    month: '2-digit',
-    day: '2-digit',
-    timeZone: 'Asia/Shanghai',
-  }).format(date);
-}
-
 export function pnlTone(value: number | null | undefined) {
   return typeof value !== 'number' || value === 0
     ? 'text-[var(--app-text)]'

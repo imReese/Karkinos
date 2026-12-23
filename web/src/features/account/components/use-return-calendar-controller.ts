@@ -87,7 +87,3 @@ export function useReturnCalendarController(
     },
   };
 }
-
-export type ReturnCalendarController = ReturnType<
-  typeof useReturnCalendarController
->;

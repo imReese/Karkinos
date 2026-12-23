@@ -7,15 +7,6 @@ import { formatCurrency, formatPercent } from '../../../shared/format';
 import { formatAssetClassLabel } from '../../../shared/asset-class';
 import type { AllocationItem } from '../api';
 
-export type AllocationSectorGroup = {
-  assetClass: string;
-  label: string;
-  color: string;
-  value: number;
-  weight: number;
-  count: number;
-};
-
 const ASSET_CLASS_COLORS: Record<string, string> = {
   stock: 'var(--app-accent)',
   fund: 'var(--app-info-indicator)',

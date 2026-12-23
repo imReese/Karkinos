@@ -173,13 +173,6 @@ def resolve_instrument_types_by_symbol(
     return result
 
 
-def _instrument_types_by_symbol(
-    config: Any,
-    entries: Sequence[LedgerEntry],
-) -> dict[str, InstrumentType]:
-    return resolve_instrument_types_by_symbol(config, entries)
-
-
 def _quotes_matching_instrument_types(
     latest_quotes: Mapping[str, Mapping[str, Any]],
     instrument_types: Mapping[str, InstrumentType],

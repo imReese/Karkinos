@@ -67,11 +67,6 @@ export type AccountOverview = {
   valuation_blockers?: string[];
 };
 
-export type EquityPoint = {
-  timestamp: string;
-  equity: number;
-};
-
 export type EquitySeriesPoint = {
   timestamp: string;
   total: number | null;
@@ -287,16 +282,6 @@ export function useAccountOverviewQuery(enabled = true) {
   });
 }
 
-export function useEquityCurveQuery() {
-  return useQuery({
-    queryKey: ['account-equity-curve'],
-    queryFn: () => apiClient<EquityPoint[]>('/api/portfolio/equity-curve'),
-    staleTime: 15_000,
-    refetchInterval: visiblePersistedProjectionRefetchInterval,
-    refetchOnWindowFocus: true,
-  });
-}
-
 export function useEquityCurveSeriesQuery(
   range: EquityCurveRange = 'all',
   enabled = true,
@@ -368,17 +353,6 @@ export function useAccountStateQuery({
     },
     staleTime: 10_000,
     placeholderData: (previousData) => previousData,
-    refetchInterval: visiblePersistedProjectionRefetchInterval,
-    refetchOnWindowFocus: true,
-  });
-}
-
-export function useRiskSummaryQuery(enabled = true) {
-  return useQuery({
-    queryKey: ['portfolio-risk-summary'],
-    queryFn: () => apiClient<RiskSummaryItem[]>('/api/portfolio/risk-summary'),
-    staleTime: 15_000,
-    enabled,
     refetchInterval: visiblePersistedProjectionRefetchInterval,
     refetchOnWindowFocus: true,
   });
