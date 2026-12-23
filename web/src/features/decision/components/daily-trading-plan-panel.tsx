@@ -32,8 +32,8 @@ import {
   tradingPlanConstraintLabel,
 } from './decision-trading-plan-model';
 import { StatusPill } from './decision-lane-panels';
+import { currentTicket } from './ticket-review-model';
 import {
-  currentTicket,
   quoteTime,
   MorningTicketReview,
   NotificationChannel,

@@ -1,9 +1,8 @@
 import { getErrorMessage } from '../../../shared/error-message';
 import type { AppCopy } from '../../../shared/i18n/context';
 import {
-  currentTicket,
+  resolveTicketReview,
   tradingPlanBlockerLabel,
-  publishedTicket,
   type DailyTradingPlanResponse,
   type PublishedTicketSummary,
 } from '../overview-feature-boundary';
@@ -18,20 +17,10 @@ export function overviewReview(
   const plan = current?.plan_date === marketDate ? current : undefined;
   const publication =
     summary?.decision_date === marketDate ? summary : undefined;
-  const morning = publishedTicket(publication);
-  const reviewed = plan && currentTicket(plan);
   const generation = publication?.generation;
-  const conflict = Boolean(
-    morning &&
-    plan &&
-    (morning.scan_run_id !==
-      plan.account_action_recommendation?.promoted_scan?.run_id ||
-      (reviewed && reviewed.published_at !== morning.published_at)),
-  );
   return {
     plan,
-    conflict,
-    ticket: morning ?? reviewed,
+    ...resolveTicketReview(plan, plan ? summary : publication),
     channel: publication?.notification ?? plan?.notification,
     currentGeneration: generation?.run_date === marketDate ? generation : null,
   };

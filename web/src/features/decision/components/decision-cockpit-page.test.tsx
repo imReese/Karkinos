@@ -1,3 +1,4 @@
+import '@testing-library/jest-dom/vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   act,
@@ -1678,6 +1679,23 @@ test('loads the saved daily decision before starting dependent reads', async () 
   const intradayRequest = new Promise<Response>((resolve) => {
     resolveIntraday = resolve;
   });
+  const published = {
+    read_only: true,
+    authorizes_execution: false,
+    scan_run_id: 'scan',
+    day: '2026-09-23',
+    published_at: '2026-09-23T09:36:00+08:00',
+    notification_status: 'console_only',
+    entries: [
+      {
+        symbol: '600001',
+        side: 'buy',
+        action_id: 1,
+        limit_price: '10.25',
+        actual: { status: 'no_linked_record' },
+      },
+    ],
+  };
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.includes('/api/decision/ticket-review'))
@@ -1690,23 +1708,7 @@ test('loads the saved daily decision before starting dependent reads', async () 
           status: 'completed_with_candidates',
           scan_run_id: 'scan',
         },
-        ticket_review: {
-          read_only: true,
-          authorizes_execution: false,
-          scan_run_id: 'scan',
-          day: '2026-09-23',
-          published_at: '2026-09-23T09:36:00+08:00',
-          notification_status: 'console_only',
-          entries: [
-            {
-              symbol: '600001',
-              side: 'buy',
-              action_id: 1,
-              limit_price: '10.25',
-              actual: { status: 'no_linked_record' },
-            },
-          ],
-        },
+        ticket_review: published,
       });
     if (url.includes('/api/decision/today')) return todayRequest;
     if (url.includes('/api/decision/intraday')) return intradayRequest;
@@ -1778,10 +1780,11 @@ test('loads the saved daily decision before starting dependent reads', async () 
             gaps: [{ strategy_id: 'demo', unresolved: 1 }],
           },
           account_action_recommendation: {
+            decision_date: '2026-09-23',
             promoted_scan: { run_id: 'scan' },
             reason_codes: [],
           },
-          ticket_review: { published_at: '2026-09-23T09:36:00+08:00' },
+          ticket_review: published,
           order_intents: [],
           candidate_pool: [],
           blockers: [],
@@ -1819,6 +1822,33 @@ test('loads the saved daily decision before starting dependent reads', async () 
 
   await waitFor(() =>
     expect(screen.queryByTestId('decision-intraday-state')).toBeNull(),
+  );
+
+  const original = queryClient.getQueryData<PublishedTicketSummary>([
+    'decision',
+    'ticket-review',
+  ])!;
+  const morning = original.ticket_review!;
+  await act(async () => {
+    queryClient.setQueryData(['decision', 'ticket-review'], {
+      ...original,
+      ticket_review: {
+        ...morning,
+        entries: morning.entries.map((row) => ({ ...row, symbol: '600002' })),
+      },
+    });
+  });
+  expect(
+    await screen.findByText(/Manual confirmation is paused/),
+  ).toBeVisible();
+  expect(screen.getByTestId('morning-ticket-review')).toHaveTextContent(
+    '600002',
+  );
+  await act(async () => {
+    queryClient.setQueryData(['decision', 'ticket-review'], original);
+  });
+  await waitFor(() =>
+    expect(screen.queryByText(/Manual confirmation is paused/)).toBeNull(),
   );
 
   // A newer publication must remove stale actions even while a plan refresh

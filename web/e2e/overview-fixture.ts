@@ -228,6 +228,24 @@ export async function installOverviewFixture(page: Page) {
   await page.route('**/api/decision/today', (route) =>
     route.fulfill({ json: overviewDecisionFixture }),
   );
+  // Keep the independently fetched publication on the fixture's trading day.
+  const day = overviewDecisionFixture.decision_date;
+  await page.route('**/api/decision/ticket-review', (route) =>
+    route.fulfill({
+      json: {
+        decision_date: day,
+        generation: {
+          run_date: day,
+          status: 'not_generated',
+          scan_run_id: null,
+        },
+        ticket_review: null,
+        read_only: true,
+        authorizes_execution: false,
+        notification: { type: 'console', configured: true },
+      },
+    }),
+  );
   await page.route('**/api/decision/trading-plan', (route) =>
     route.fulfill({ json: overviewTradingPlanFixture }),
   );

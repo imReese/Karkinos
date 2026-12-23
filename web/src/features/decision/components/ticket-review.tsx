@@ -6,7 +6,7 @@ import {
 import { useQuoteExpired } from './decision-trading-plan-model';
 import { handleClientNavigation } from '../../../shared/routing/client-navigate';
 import type { Locale } from '../../../shared/preferences/context';
-import type { DailyTradingPlanResponse, PublishedTicketSummary } from '../api';
+import type { DailyTradingPlanResponse } from '../api';
 import type { TicketMark, TicketReview } from '../ticket-review-contract';
 
 import { BuyScreeningNotice } from './buy-screening';
@@ -82,45 +82,6 @@ export function NotificationChannel({
   );
 }
 
-function boundTicket(
-  review: TicketReview | null | undefined,
-  day: string | null,
-  scanId?: string | null,
-) {
-  return review?.read_only === true &&
-    review.authorizes_execution === false &&
-    review.day === day &&
-    review.scan_run_id === scanId &&
-    review.entries.length
-    ? review
-    : null;
-}
-
-export function publishedTicket(summary?: PublishedTicketSummary) {
-  const generation = summary?.generation;
-  return summary?.read_only === true &&
-    summary.authorizes_execution === false &&
-    generation?.status === 'completed_with_candidates' &&
-    generation.run_date === summary.decision_date
-    ? boundTicket(
-        summary.ticket_review,
-        summary.decision_date,
-        generation.scan_run_id,
-      )
-    : null;
-}
-
-export function currentTicket(plan: DailyTradingPlanResponse) {
-  const recommendation = plan.account_action_recommendation;
-  return recommendation?.decision_date === plan.plan_date
-    ? boundTicket(
-        plan.ticket_review,
-        plan.plan_date,
-        recommendation.promoted_scan?.run_id,
-      )
-    : null;
-}
-
 const time = new Intl.DateTimeFormat('en-GB', {
   hour: '2-digit',
   minute: '2-digit',
@@ -190,6 +151,63 @@ function TicketPrice({
       </span>
       {stamp}
     </td>
+  );
+}
+
+export function TicketExecution({
+  actual,
+  quantity,
+  zh,
+  reported,
+}: {
+  actual: TicketReview['entries'][number]['actual'];
+  quantity?: number;
+  zh: boolean;
+  reported?: TicketReview['entries'][number]['reported_status'];
+}) {
+  if (actual.status !== 'fills_linked') {
+    if (reported === 'filled')
+      return <span>{zh ? '自报全部执行' : 'Reported full'}</span>;
+    if (reported === 'partial')
+      return <span>{zh ? '自报部分执行' : 'Reported partial'}</span>;
+    const labels = {
+      no_linked_record: zh ? '暂无关联记录' : 'No linked records',
+      order_recorded_no_fill: zh
+        ? '有订单，暂无关联成交'
+        : 'Order recorded, no linked fills',
+      confirmed_not_executed: zh ? '人工确认未操作' : 'Confirmed no action',
+      review_changed: zh
+        ? '复核证据已变化，请重新核对'
+        : 'Review evidence changed',
+      unavailable: zh ? '成交证据待核验' : 'Execution evidence unavailable',
+    };
+    return labels[actual.status];
+  }
+  return (
+    <span>
+      {quantity != null && Number(actual.quantity) < quantity
+        ? zh
+          ? '部分成交'
+          : 'Partially filled'
+        : quantity != null && Number(actual.quantity) > quantity
+          ? zh
+            ? '成交超出计划'
+            : 'Filled above plan'
+          : zh
+            ? '已关联成交'
+            : 'Linked fills'}{' '}
+      {Number(actual.quantity)} {zh ? '股' : 'shares'} · {zh ? '均价' : 'Avg.'}{' '}
+      {formatCurrency(Number(actual.average_price), {
+        maximumFractionDigits: 4,
+      })}
+      {actual.commission != null && (
+        <>
+          {' '}
+          · {zh ? '记录佣金' : 'Recorded commission'}{' '}
+          {formatCurrency(Number(actual.commission))}
+        </>
+      )}
+    </span>
   );
 }
 
@@ -282,28 +300,12 @@ export function MorningTicketReview({
           </span>
         )}
         {!noLinks && (
-          <span>
-            {item.actual.status === 'fills_linked'
-              ? (zh ? '成交均价 ' : 'Fill avg. ') +
-                formatCurrency(Number(item.actual.average_price), {
-                  maximumFractionDigits: 4,
-                })
-              : item.reported_status === 'filled'
-                ? zh
-                  ? '自报全部执行'
-                  : 'Reported full'
-                : item.reported_status === 'partial'
-                  ? zh
-                    ? '自报部分执行'
-                    : 'Reported partial'
-                  : item.actual.status === 'confirmed_not_executed'
-                    ? zh
-                      ? '已确认未操作'
-                      : 'Confirmed no action'
-                    : zh
-                      ? '暂无可核验成交'
-                      : 'No verified fills'}
-          </span>
+          <TicketExecution
+            actual={item.actual}
+            quantity={item.quantity}
+            zh={zh}
+            reported={item.reported_status}
+          />
         )}
       </>
     );

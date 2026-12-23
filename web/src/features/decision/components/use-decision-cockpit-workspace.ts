@@ -25,7 +25,7 @@ import {
 } from '../api';
 import { primaryExecutionReconciliationItemForRun } from './decision-execution-evidence-model';
 import { decisionGateMatrixItems } from './decision-gate-model';
-import { publishedTicket } from './ticket-review';
+import { resolveTicketReview } from './ticket-review-model';
 import { usePlanReview } from './decision-trading-plan-model';
 
 function reviewedActionIds(
@@ -134,7 +134,6 @@ export function useDecisionCockpitWorkspace() {
   const labels = copy.decision;
   const { locale } = usePreferences();
   const publication = usePublishedTicketsQuery(true);
-  const ticket = publication.isError ? null : publishedTicket(publication.data);
   const today = useDecisionReviewQuery();
   const primaryDecisionReady = Boolean(today.data);
   const intraday = useIntradayDecisionQuery(primaryDecisionReady);
@@ -150,18 +149,11 @@ export function useDecisionCockpitWorkspace() {
     () => reviewedActionIds(today.data, reviewPlan),
     [today.data, reviewPlan],
   );
-  // Publication can advance while the previous plan is still cached.
-  const publicationChanged = Boolean(
-    today.data &&
-    !publication.isError &&
-    ((publication.data?.decision_date &&
-      publication.data.decision_date !== today.data.decision_date) ||
-      (ticket &&
-        (ticket.scan_run_id !==
-          tradingPlan.data?.account_action_recommendation?.promoted_scan
-            ?.run_id ||
-          ticket.published_at !==
-            tradingPlan.data?.ticket_review?.published_at))),
+  const summary = publication.isError ? undefined : publication.data;
+  const { ticket, conflict: publicationChanged } = resolveTicketReview(
+    tradingPlan.data,
+    summary,
+    today.data?.decision_date,
   );
   const reviewMismatch = Boolean(
     publicationChanged ||

@@ -8,10 +8,12 @@ export {
 export {
   MorningTicketReview,
   NotificationChannel,
-  currentTicket,
-  publishedTicket,
   quoteTime,
 } from '../decision/components/ticket-review';
+export {
+  publishedTicket,
+  resolveTicketReview,
+} from '../decision/components/ticket-review-model';
 export {
   usePlanReview,
   tradingPlanBlockerLabel,

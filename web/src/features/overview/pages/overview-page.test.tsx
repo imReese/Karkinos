@@ -2644,3 +2644,150 @@ test('daily diagnostics loads on demand and separates service status from blocke
     expect(screen.queryByRole('dialog', { name: '每日运行诊断' })).toBeNull(),
   );
 });
+
+test('checks the same publication and current quantities before linking a repriced plan', async () => {
+  const plan = manualReviewPlanFixture();
+  const ticket = morningFixture();
+  ticket.entries[0]!.quantity = 200;
+  const rec = plan.account_action_recommendation!;
+  rec.promoted_scan.status = 'completed';
+  rec.reason_codes = ['manual_confirmation_required'];
+  const action = {
+    action_id: 11,
+    symbol: '600001',
+    side: 'buy',
+    asset_class: 'stock',
+    estimated_quantity: 100,
+    submission_status: 'manual_confirmation_required',
+  };
+  rec.actions = [action];
+  plan.order_intents = [
+    {
+      ...action,
+      target_weight: 0.1,
+      estimated_price: 20.6,
+      quantity_basis: 'board_lot',
+      estimated_gross_amount: 2060,
+      estimated_total_fee: 5,
+      estimated_net_cash_impact: -2065,
+      available_cash_before: 5000,
+      available_cash_after: 2935,
+      cash_status: 'sufficient',
+      cash_shortfall: 0,
+      constraint_checks: [],
+      fee_breakdown: {},
+      risk_gate_status: 'passed',
+      manual_confirmation_status: 'ready_for_manual_confirmation',
+      does_not_submit_broker_order: true,
+      evidence_refs: [],
+    },
+  ];
+  const fetch = installFetch(accountFixture(), false, plan);
+  const normal = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input) =>
+    String(input).endsWith('/api/decision/ticket-review')
+      ? Response.json({
+          decision_date: ticket.day,
+          generation: {
+            run_date: ticket.day,
+            status: 'completed_with_candidates',
+            scan_run_id: ticket.scan_run_id,
+          },
+          ticket_review: ticket,
+          read_only: true,
+          authorizes_execution: false,
+        } satisfies PublishedTicketSummary)
+      : normal(input),
+  );
+  const { client } = renderPage('zh');
+  const summary = await screen.findByRole('table', { name: '早盘原计划' });
+  expect(summary).toHaveTextContent(/200 股.*20\.50/);
+  const link = () => screen.queryByRole('link', { name: '复核交易队列' });
+  await screen.findByText(/早盘记录与当前计划不一致/);
+  expect(link()).toBeNull();
+  const update = async (next: DailyTradingPlanResponse) => {
+    await act(async () => {
+      client.setQueryData(['decision', 'trading-plan'], next);
+    });
+  };
+  const matched = { ...plan, ticket_review: ticket };
+  for (const delta of [
+    {
+      ticket_review: {
+        ...ticket,
+        entries: [{ ...ticket.entries[0]!, symbol: '600002' }],
+      },
+    },
+    { order_intents: [{ ...plan.order_intents[0]!, side: 'sell' }] },
+    { order_intents: [{ ...plan.order_intents[0]!, action_id: 12 }] },
+    { order_intents: [{ ...plan.order_intents[0]!, estimated_quantity: 0 }] },
+    { order_intents: [{ ...plan.order_intents[0]!, estimated_quantity: 200 }] },
+  ]) {
+    await update(matched);
+    await waitFor(() => expect(link()).toBeVisible());
+    await update({ ...matched, ...delta });
+    await waitFor(() => expect(link()).toBeNull());
+    expect(summary).toBeVisible();
+  }
+  await update(matched);
+  await waitFor(() => expect(link()).toBeVisible());
+  await act(async () => {
+    client.setQueryData(['decision', 'ticket-review'], {
+      decision_date: '2026-09-15',
+      generation: {
+        run_date: '2026-09-15',
+        status: 'not_generated',
+        scan_run_id: null,
+      },
+      ticket_review: null,
+      read_only: true,
+      authorizes_execution: false,
+    } satisfies PublishedTicketSummary);
+  });
+  await waitFor(() => expect(link()).toBeNull());
+});
+
+test('distinguishes linked fill quantities and unresolved execution evidence on the original plan', async () => {
+  const plan = tradingPlanFixture();
+  const ticket = morningFixture();
+  const entry = ticket.entries[0]!;
+  const fills = {
+    status: 'fills_linked' as const,
+    average_price: '20.00',
+    fill_count: 1,
+  };
+  ticket.entries = [
+    { ...entry, quantity: 100, actual: { ...fills, quantity: '50' } },
+    {
+      ...entry,
+      quantity: 100,
+      action_id: 12,
+      actual: { ...fills, quantity: '100' },
+    },
+    {
+      ...entry,
+      quantity: 100,
+      action_id: 13,
+      actual: { ...fills, quantity: '200' },
+    },
+    { ...entry, action_id: 14, actual: { status: 'order_recorded_no_fill' } },
+    { ...entry, action_id: 15, actual: { status: 'review_changed' } },
+    { ...entry, action_id: 16, actual: { status: 'unavailable' } },
+    { ...entry, action_id: 17, reported_status: 'partial' },
+  ];
+  plan.ticket_review = ticket;
+  installFetch(accountFixture(), false, plan);
+  renderPage('zh');
+  const table = await screen.findByRole('table', { name: '早盘原计划' });
+  for (const label of [
+    '部分成交 50 股',
+    '已关联成交 100 股',
+    '成交超出计划 200 股',
+    '有订单，暂无关联成交',
+    '复核证据已变化',
+    '成交证据待核验',
+    '自报部分执行',
+  ]) {
+    expect(table).toHaveTextContent(label);
+  }
+});

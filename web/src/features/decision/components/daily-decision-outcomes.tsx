@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 
 import { apiClient } from '../../../shared/api/client';
 import { formatCurrency, formatTimestamp } from '../../../shared/format';
-import { quoteTime } from './ticket-review';
+import { TicketExecution, quoteTime } from './ticket-review';
 import { TicketAnalysis } from './ticket-analysis';
 import type {
   AccountReview,
@@ -159,17 +159,6 @@ export function TicketComparison({
 }) {
   const zh = locale === 'zh';
   const { plan, actual } = review;
-  const labels = {
-    no_linked_record: zh ? '暂无关联记录' : 'No linked records',
-    order_recorded_no_fill: zh
-      ? '有订单，暂无关联成交'
-      : 'Order recorded, no linked fills',
-    confirmed_not_executed: zh ? '人工确认未操作' : 'Confirmed no action',
-    review_changed: zh
-      ? '复核证据已变化，请重新核对'
-      : 'Review evidence changed',
-    unavailable: zh ? '成交证据待核验' : 'Execution evidence unavailable',
-  };
   return (
     <div className="my-2 space-y-1 text-sm tabular-nums">
       {referenceDate && referenceClose != null && (
@@ -191,35 +180,7 @@ export function TicketComparison({
       </div>
       <div>
         {zh ? '账户' : 'Account'} ·{' '}
-        {actual.status === 'fills_linked' ? (
-          <span>
-            {Number(actual.quantity) < plan.quantity
-              ? zh
-                ? '部分成交'
-                : 'Partially filled'
-              : Number(actual.quantity) > plan.quantity
-                ? zh
-                  ? '成交超出计划'
-                  : 'Filled above plan'
-                : zh
-                  ? '已关联成交'
-                  : 'Linked fills'}{' '}
-            {Number(actual.quantity)} {zh ? '股' : 'shares'} ·{' '}
-            {zh ? '均价' : 'Avg.'}{' '}
-            {formatCurrency(Number(actual.average_price), {
-              maximumFractionDigits: 4,
-            })}
-            {actual.commission != null && (
-              <>
-                {' '}
-                · {zh ? '记录佣金' : 'Recorded commission'}{' '}
-                {formatCurrency(Number(actual.commission))}
-              </>
-            )}
-          </span>
-        ) : (
-          labels[actual.status]
-        )}
+        <TicketExecution actual={actual} quantity={plan.quantity} zh={zh} />
       </div>
       {observation !== undefined && (
         <p className="app-muted text-xs">

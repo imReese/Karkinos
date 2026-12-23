@@ -477,10 +477,9 @@ export function OverviewStrategyRecommendation({
   const requestedLevel: PresentationLevel =
     recommendation?.presentation?.level ??
     fallbackPresentationLevel(recommendation);
-  const presentationLevel =
-    conflict || (requestedLevel === 'manual_review' && !ready)
-      ? 'blocked'
-      : requestedLevel;
+  const reviewBlocked =
+    conflict || (requestedLevel === 'manual_review' && !ready);
+  const presentationLevel = reviewBlocked ? 'blocked' : requestedLevel;
   const presentationActions =
     presentationLevel === 'manual_review'
       ? (recommendation?.actions ?? [])
@@ -725,7 +724,7 @@ export function OverviewStrategyRecommendation({
               ).trim()}
             />
             <p className="app-type-body font-semibold text-[var(--app-text)]">
-              {conflict || (requestedLevel === 'manual_review' && !ready)
+              {reviewBlocked
                 ? copy.decision.tradingPlanReviewBlocked
                 : recommendationHeading(plan, copy)}
             </p>
