@@ -23,7 +23,7 @@ dependencies = [
     "ruff>=0.17.6",
     "baostock>=0.9.4,<1",
     "pytdx>=1.72",
-    "pypdf>=6.21.0,<7",
+    "pypdf>=7.2.0,<8",
 ]
 
 [project.optional-dependencies]
