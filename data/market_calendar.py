@@ -806,12 +806,14 @@ class TushareMarketCalendarProvider:
         closed_reasons: dict[str, str] = {}
         for record in records:
             date_text = _normalize_provider_date(record.get("cal_date"))
-            if not date_text:
+            if not date_text or not date_text.startswith(f"{year}-"):
                 continue
             if _provider_is_open(record.get("is_open")):
                 open_dates.add(date_text)
             else:
                 closed_reasons[date_text] = "Exchange closed"
+        if not open_dates:
+            raise ValueError(f"Tushare returned no trading days for {exchange} {year}")
         return build_static_market_calendar_snapshot(
             exchange=exchange,
             year=year,
@@ -849,9 +851,11 @@ class AkShareMarketCalendarProvider:
         for record in records:
             for key in ("trade_date", "交易日", "date", "calendarDate"):
                 date_text = _normalize_provider_date(record.get(key))
-                if date_text and date_text.startswith(str(year)):
+                if date_text and date_text.startswith(f"{year}-"):
                     open_dates.add(date_text)
                     break
+        if not open_dates:
+            raise ValueError(f"AkShare returned no trading days for {exchange} {year}")
         return build_static_market_calendar_snapshot(
             exchange=exchange,
             year=year,
@@ -937,12 +941,16 @@ def parse_sse_official_holiday_notice(
 
     day_labels: dict[str, str] = {}
     reopen_dates: list[str] = []
+    weekday = r"(?:（[^）]+）|\([^)]*\))?"
     for holiday_name in _SSE_REQUIRED_HOLIDAY_NAMES:
         description = holiday_descriptions[holiday_name]
-        range_match = re.search(
+        # Match the whole closure clause so a broken range cannot become a
+        # single-day closure or pick up a later weekend note.
+        range_match = re.match(
             r"(?P<start_month>\d{1,2})月(?P<start_day>\d{1,2})日"
-            r".*?至(?:(?P<end_month>\d{1,2})月)?(?P<end_day>\d{1,2})日"
-            r".*?休市",
+            rf"{weekday}\s*"
+            r"(?:至\s*(?:(?P<end_month>\d{1,2})月)?(?P<end_day>\d{1,2})日"
+            rf"{weekday}\s*)?休市",
             description,
         )
         if range_match is None:
@@ -952,7 +960,7 @@ def parse_sse_official_holiday_notice(
         start_month = int(range_match.group("start_month"))
         start_day = int(range_match.group("start_day"))
         end_month = int(range_match.group("end_month") or start_month)
-        end_day = int(range_match.group("end_day"))
+        end_day = int(range_match.group("end_day") or start_day)
         start = date(normalized_year, start_month, start_day)
         end = date(normalized_year, end_month, end_day)
         if end < start:
@@ -964,8 +972,8 @@ def parse_sse_official_holiday_notice(
 
         reopen_match = re.search(
             r"(?P<month>\d{1,2})月(?P<day>\d{1,2})日"
-            r"(?:（[^）]+）|\([^)]*\))?起照常开市",
-            description,
+            rf"{weekday}起照常开市",
+            description[range_match.end() :],
         )
         if reopen_match is None:
             raise ValueError(f"official SSE reopen date is unparseable: {holiday_name}")

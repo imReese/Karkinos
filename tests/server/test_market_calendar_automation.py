@@ -322,6 +322,68 @@ async def test_december_worker_waits_for_next_notice_without_publishing_next_yea
     assert next_run["status"] == "failed"
 
 
+@pytest.mark.parametrize(
+    ("current_verified", "provider_available", "expected"),
+    [
+        (True, True, ["completed"]),
+        (False, True, ["failed", "completed"]),
+        (True, False, ["failed"]),
+    ],
+)
+def test_december_notice_rollover_requires_verified_current_calendar(
+    tmp_path, monkeypatch, current_verified, provider_available, expected
+):
+    from tests.data.test_market_calendar import _SSE_SINGLE_DAY_NOTICE
+
+    db = AppDatabase(tmp_path / "calendar.db")
+    db.init_sync()
+    now = datetime(2026, 12, 25, tzinfo=_SHANGHAI)
+    if current_verified:
+        _service(db, _Provider(_snapshot()), _NoticeProvider(_notice())).sync_year(
+            2026, now=now - timedelta(days=1)
+        )
+    else:
+        db.upsert_market_calendar_snapshot_sync(_snapshot())
+    previous = db.get_market_calendar_snapshot_sync(exchange="SSE", year=2026)
+
+    page = SimpleNamespace(
+        content=_SSE_SINGLE_DAY_NOTICE.encode(), raise_for_status=lambda: None
+    )
+    monkeypatch.setattr("requests.get", lambda *a, **kw: page)
+    closed = set(
+        "0101 0205 0208 0209 0210 0211 0212 0405 0503 0504 0505 0609 0915 1001 1004 1005 1006 1007".split()
+    )
+    days = (date(2027, 1, 1) + timedelta(days=i) for i in range(365))
+    snapshot = build_static_market_calendar_snapshot(
+        exchange="SSE",
+        year=2027,
+        provider="unit_fixture",
+        open_dates=[
+            d.isoformat()
+            for d in days
+            if d.weekday() < 5 and d.strftime("%m%d") not in closed
+        ],
+    )
+    provider = (
+        SimpleNamespace(fetch_snapshot=lambda **kwargs: snapshot)
+        if provider_available
+        else _UnavailableProvider(TimeoutError("provider unavailable"))
+    )
+    service = _service(db, provider, SseOfficialHolidayNoticeProvider())
+
+    runs = service.run_due(now=now)
+
+    assert [run["status"] for run in runs] == expected
+    assert json.loads(runs[-1]["payload_json"])["year"] == 2027
+    assert db.get_market_calendar_snapshot_sync(exchange="SSE", year=2026) == previous
+    following = db.get_market_calendar_snapshot_sync(exchange="SSE", year=2027)
+    if provider_available:
+        assert following["official_verification_status"] == "verified"
+        assert following["trading_day_count"] == 243
+    else:
+        assert following is None
+
+
 def _routed_service(db, providers, notice_provider):
     calls = []
 
