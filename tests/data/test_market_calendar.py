@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import date, timedelta
+from types import SimpleNamespace
+
+import pytest
 
 from data.market_calendar import (
     MARKET_CALENDAR_SCHEMA_VERSION,
@@ -12,6 +16,7 @@ from data.market_calendar import (
     MarketCalendarDayType,
     MarketCalendarSnapshot,
     StaticHolidayLabelProvider,
+    build_market_calendar_provider,
     build_static_market_calendar_snapshot,
     parse_sse_official_holiday_notice,
     verify_official_market_calendar,
@@ -27,6 +32,19 @@ _SSE_NOTICE_FIXTURE = """
 <tr><td>端午节：</td><td>6月19日（星期五）至6月21日（星期日）休市，6月22日（星期一）起照常开市。</td></tr>
 <tr><td>中秋节：</td><td>9月25日（星期五）至9月27日（星期日）休市，9月28日（星期一）起照常开市。</td></tr>
 <tr><td>国庆节：</td><td>10月1日（星期四）至10月7日（星期三）休市，10月8日（星期四）起照常开市。</td></tr>
+</tbody></table>
+"""
+
+_SSE_SINGLE_DAY_NOTICE = """
+<strong>2027年休市安排</strong>
+<table><tbody>
+<tr><td>元旦：</td><td>1月1日至1月3日休市，1月4日起照常开市。</td></tr>
+<tr><td>春节：</td><td>2月5日至13日休市，2月15日起照常开市。另外，2月14日为周末休市。</td></tr>
+<tr><td>清明节：</td><td>4月3日至4月5日休市，4月6日起照常开市。</td></tr>
+<tr><td>劳动节：</td><td>5月1日至5月5日休市，5月6日起照常开市。</td></tr>
+<tr><td>端午节：</td><td>6月9日（星期三）休市，6月10日（星期四）起照常开市。</td></tr>
+<tr><td>中秋节：</td><td>9月15日（星期三）休市，9月16日（星期四）起照常开市。</td></tr>
+<tr><td>国庆节：</td><td>10月1日至10月7日休市，10月8日起照常开市。</td></tr>
 </tbody></table>
 """
 
@@ -164,6 +182,46 @@ def test_parse_sse_official_holiday_notice_requires_complete_annual_table() -> N
         assert "端午节" in str(exc)
     else:  # pragma: no cover - assertion guard
         raise AssertionError("incomplete official notice must fail closed")
+
+
+@pytest.mark.parametrize("provider", ["akshare", "tushare"])
+def test_provider_without_requested_year_cannot_report_every_day_closed(
+    monkeypatch, provider
+) -> None:
+    sdk = SimpleNamespace(
+        tool_trade_date_hist_sina=lambda: [{"trade_date": "2026-12-31"}],
+        pro_api=lambda: SimpleNamespace(trade_cal=lambda **kwargs: []),
+    )
+    monkeypatch.setitem(sys.modules, provider, sdk)
+    with pytest.raises(ValueError, match="2027"):
+        build_market_calendar_provider(provider).fetch_snapshot(
+            exchange="SSE", year=2027
+        )
+
+
+def test_sse_notice_distinguishes_single_days_ranges_and_weekend_notes() -> None:
+    notice = parse_sse_official_holiday_notice(_SSE_SINGLE_DAY_NOTICE, year=2027)
+
+    assert {
+        d: label for d, label in notice.day_labels.items() if d[5:7] in {"06", "09"}
+    } == {
+        "2027-06-09": "端午节休市",
+        "2027-09-15": "中秋节休市",
+    }
+    assert {"2027-06-10", "2027-09-16"} <= set(notice.reopen_dates)
+    assert notice.day_labels["2027-02-13"] == "春节休市"
+    assert "2027-02-14" not in notice.day_labels
+
+
+@pytest.mark.parametrize(
+    "closure", ["6月9日至休市", "6月9日至6月8日休市", "6月9日、6月11日休市"]
+)
+def test_sse_notice_rejects_malformed_ranges_instead_of_treating_as_single_days(
+    closure: str,
+) -> None:
+    document = _SSE_SINGLE_DAY_NOTICE.replace("6月9日（星期三）休市", closure)
+    with pytest.raises(ValueError, match="端午节"):
+        parse_sse_official_holiday_notice(document, year=2027)
 
 
 def test_verify_official_market_calendar_accepts_only_exact_supported_dates() -> None:

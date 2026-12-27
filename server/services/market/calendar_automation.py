@@ -25,6 +25,7 @@ from server.contracts.market_calendar import (
     MarketCalendarAutomationPublication,
     MarketCalendarVerificationCommand,
 )
+from server.services.market.calendar import validate_verified_market_calendar
 from server.services.market.hours import get_shanghai_now
 
 logger = logging.getLogger(__name__)
@@ -63,15 +64,25 @@ class MarketCalendarAutomationService:
 
     def run_due(self, *, now: datetime | None = None) -> list[dict[str, Any]]:
         current = get_shanghai_now(now)
-        # A December preview is recorded separately until SSE publishes the
-        # next notice. Only calendars due for verification belong in the job result.
-        results = []
-        for year in market_calendar_automation_years(current):
-            run = self._run_year(year=year, now=current)
-            if year > current.year and run["status"] == "awaiting_notice":
-                continue
-            results.append(run)
-        return results
+        years = market_calendar_automation_years(current)
+        if len(years) == 1:
+            return [self._run_year(year=current.year, now=current)]
+
+        # SSE replaces the annual table in December. Once it has rolled over,
+        # keep verified current-year evidence and report the new year's result,
+        # including any provider failure.
+        following = self._run_year(year=years[1], now=current)
+        if _run_payload(following).get("published_year") == years[1]:
+            stored = self._db.get_market_calendar_snapshot_sync(
+                exchange="SSE", year=current.year
+            )
+            if validate_verified_market_calendar(stored).verified:
+                return [following]
+
+        present = self._run_year(year=current.year, now=current)
+        if following["status"] == "awaiting_notice":
+            return [present]
+        return [present, following]
 
     def sync_year(self, year: int, *, now: datetime | None = None) -> dict[str, Any]:
         """为明确的数据准备请求补齐指定年份，复用同一核验和发布流程。"""
@@ -152,6 +163,7 @@ class MarketCalendarAutomationService:
             return self._record_failure(
                 run_id, run_date, now, base_payload, failures, candidates
             )
+        base_payload["published_year"] = notice.year
         first_mismatch = None
         for provider_name in available_candidates:
             try:
