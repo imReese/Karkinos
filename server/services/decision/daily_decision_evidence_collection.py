@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import traceback
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -134,6 +136,16 @@ async def collect_daily_decision_evidence(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        # Keep the failing stage observable without logging account data,
+        # SQL, the exception message or a traceback containing source lines.
+        logging.getLogger(__name__).warning(
+            "Daily candidate risk failed (%s) at %s",
+            type(exc).__name__,
+            " -> ".join(
+                f"{frame.f_code.co_qualname}:{line}"
+                for frame, line in traceback.walk_tb(exc.__traceback__)
+            ),
+        )
         return record_cycle(
             status="risk_gate_failed",
             plan_date=plan_date,

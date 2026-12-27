@@ -1273,7 +1273,9 @@ def test_automatic_evidence_chain_fails_closed_on_incomplete_risk_evidence(
     assert notifier.messages == []
 
 
-def test_daily_candidate_preserves_distinct_sanitized_risk_failures(tmp_path) -> None:
+def test_daily_candidate_preserves_distinct_sanitized_risk_failures(
+    tmp_path, caplog
+) -> None:
     db = AppDatabase(tmp_path / "app.db")
     db.init_sync()
     state = {"error": "risk-source-a"}
@@ -1296,6 +1298,8 @@ def test_daily_candidate_preserves_distinct_sanitized_risk_failures(tmp_path) ->
     state["error"] = "risk-source-b"
     second = asyncio.run(service.run_once())
 
+    assert "run_risk:" in caplog.text
+    assert "risk-source-" not in caplog.text
     assert first["status"] == "risk_gate_failed"
     assert first["decision_outcome"] == "no_action"
     assert first["risk"]["error_type"] == "RuntimeError"

@@ -1113,3 +1113,61 @@ def test_fund_publication_recovery_incident_still_blocks_stock_pre_trade_risk(
     assert result["status"] == "blocked_by_evidence_drift"
     assert {"code": "valuation_publication_recovery_required"} in result["blockers"]
     _assert_no_risk_batch_writes(db)
+
+
+@pytest.mark.parametrize("outcome", ["released", "drift", "held"])
+def test_risk_batch_revalidates_after_writer_contention(tmp_path, monkeypatch, outcome):
+    from server.persistence import pre_trade_risk_uow
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    _add_action(db, source_signal_id=1, symbol="600001", target_weight=0.01, price=10)
+    tasks = _allocated_tasks(db)
+    evidence = _persisted_evidence_binding(db)
+    connect = pre_trade_risk_uow.connect_sqlite
+    conflicts = []
+
+    class ContendedConnection(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            try:
+                return super().execute(sql, *args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+                    conflicts.append(exc.sqlite_errorcode)
+                    if outcome != "held":
+                        writer.commit()
+                raise
+
+    def open_contended(*args, **kwargs):
+        return connect(*args, **kwargs, factory=ContendedConnection)
+
+    def evaluate():
+        return run_pre_trade_risk_batch(
+            db=db,
+            context_provider=StaticContextProvider(_context(cash="100000")),
+            policy=PreTradePolicy(execution_mode="manual"),
+            tasks=tasks,
+            evidence_binding=evidence,
+        )
+
+    monkeypatch.setattr(pre_trade_risk_uow, "connect_sqlite", open_contended)
+    with sqlite3.connect(db.path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        if outcome == "drift":
+            writer.execute(
+                "UPDATE action_tasks SET price=price+1 WHERE id=?", (tasks[0]["id"],)
+            )
+        if outcome == "held":
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                evaluate()
+            assert len(conflicts) > 1
+        else:
+            result = evaluate()
+            assert len(conflicts) == 1
+            if outcome == "released":
+                assert result["status"] == "completed"
+                assert len(db.get_risk_decisions_sync()) == 1
+                assert len(db.list_events_sync(source="risk_decisions")) == 1
+                return
+            assert result["status"] == "blocked_by_evidence_drift"
+    _assert_no_risk_batch_writes(db)

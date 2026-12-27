@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from core.types import InstrumentKey
-from server.persistence.connection import DateTimeNow, connect_sqlite
+from server.persistence.connection import DateTimeNow, connect_sqlite, retry_on_locked
 from server.persistence.event_log import insert_event_sync
 from server.persistence.quote_current_materialization import (
     assert_quote_current_materialization_on_connection,
@@ -106,7 +106,14 @@ class PreTradeRiskUnitOfWork:
         with connect_sqlite(self._path, timeout=2) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout=2000")
-            conn.execute("BEGIN IMMEDIATE")
+
+            # Retry only lock acquisition. Never replay the scan or a batch
+            # that may have written decisions. Validate after the last wait.
+            @retry_on_locked(max_retries=3)
+            def begin() -> None:
+                conn.execute("BEGIN IMMEDIATE")
+
+            begin()
             blockers = _final_validation_blockers(
                 conn,
                 writes=writes,
