@@ -147,9 +147,13 @@ For a local backtest, `uv run --locked python -m tools.run_backtest` uses the
 configured initial cash. Add `--capital-grid` to compare CNY 16,000, 50,000,
 100,000, 200,000 and 500,000, or pass your own amounts, for example
 `--capital-grid 30000 80000 150000`. The command loads bars once and starts
-each run with a fresh strategy and an empty portfolio. It keeps the configured
-strategy and the backtest engine's execution assumptions. It does not change
-account settings or recommendations.
+each run with a fresh strategy and an empty portfolio. The grid uses next-bar
+close fills, 10 bp slippage per side and a 1% per-bar volume cap. For the
+stress case, add `--slippage-bps 25`. Explicit `--slippage-bps 10` or
+`--slippage-bps 25` also enables that cap for a single configured balance.
+With neither flag the original execution defaults apply. These options keep
+the configured strategy and data. They do not load private research archives
+or change account settings or recommendations.
 
 The default `market_data.source_policy` is **`free_cn_research_v1`**. The data worker automatically captures one daily-bar source and persists its quality result; this alone does not publish a Dataset or establish historical point-in-time availability. The separate `market_data.verification_source_policy` defaults to the same versioned policy and applies only to explicit two-source research verification. Its preferred pair is BaoStock and Tencent daily bars through the AKShare SDK: these are different upstreams, while `tencent` and `akshare_tencent` share the Tencent upstream and cannot count as two sources. For a fixed research interval, `POST /api/backtest/datasets/verified-jobs` enqueues checks for verified, closed SSE sessions and returns each job's `source_policy_id`; `GET /api/backtest/datasets/verified-jobs/{job_id}` reports its status and policy. After those jobs succeed, `POST /api/backtest/datasets/verified-interval` freezes their exact job IDs into one verification-bound Dataset. Backtests, comparisons, and parameter sweeps bind its `dataset_id` explicitly. Cross-source agreement does not establish historical point-in-time availability or total returns, and does not grant strategy promotion. Existing Dataset IDs and replay semantics remain unchanged. TuShare and TDX are optional enhancement sources. AI providers, notifications, fees, server settings, paths, and environment-variable precedence are documented in the [configuration guide](docs/guides/configuration.md).
 

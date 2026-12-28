@@ -876,7 +876,10 @@ def test_backtest_tool_uses_loaded_runtime_config_from_json(tmp_path, monkeypatc
             return FakeHandler()
 
     class FakeEngine:
-        def __init__(self, strategy, instruments, data_handlers, initial_cash):
+        def __init__(
+            self, strategy, instruments, data_handlers, initial_cash, execution_config
+        ):
+            assert execution_config is None
             captured["initial_cash"] = initial_cash
 
         def run(self):
@@ -906,6 +909,53 @@ def test_backtest_tool_uses_loaded_runtime_config_from_json(tmp_path, monkeypatc
 
     assert captured["initial_cash"] == Decimal("200000")
     assert captured["instrument_type"] is InstrumentType.STOCK
+
+
+@pytest.mark.parametrize(
+    ("options", "buy_price"),
+    [([], "10.1101"), (["--slippage-bps", "25"], "10.12525")],
+)
+def test_backtest_grid_prices_each_fill_and_resets_bar_capacity(
+    monkeypatch, options, buy_price
+):
+    import pandas as pd
+
+    from data.handler import DataHandler
+    from domain.instrument import make_stock
+    from tools import run_backtest
+
+    symbol = Symbol("600519")
+    prices = [10] * 20 + [10.1] * 3
+    bars = pd.DataFrame(
+        {
+            "timestamp": pd.bdate_range("2026-03-02", periods=len(prices)),
+            **{key: prices for key in ("open", "close", "high", "low")},
+            "volume": 100000,
+        }
+    )
+    handler = DataHandler(
+        bars, symbol, asset_class=AssetClass.STOCK, instrument_type=InstrumentType.STOCK
+    )
+    runtime = SimpleNamespace(
+        watchlist=[(symbol, AssetClass.STOCK)],
+        instruments={symbol: make_stock(symbol, "fixture")},
+        instrument_types={symbol: InstrumentType.STOCK},
+        data_manager=SimpleNamespace(get_bars=lambda *args, **kwargs: handler),
+    )
+    monkeypatch.setattr(
+        run_backtest, "load_selected_runtime_environment_file", lambda: None
+    )
+    monkeypatch.setattr(run_backtest, "load_runtime_config", BacktestConfig)
+    monkeypatch.setattr(run_backtest, "create_runtime_context", lambda config: runtime)
+    results = []
+    monkeypatch.setattr(run_backtest, "generate_report", results.append)
+    run_backtest.main(["--capital-grid", "16000", "100000", *options])
+    assert len(results) == 2
+    for result in results:
+        (fill,) = result.fills
+        assert fill.fill_quantity == 1000
+        assert fill.fill_price == Decimal(buy_price)
+        assert fill.fee_breakdown["commission"] == "5"
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "NaN", "Infinity", "0.001", "16000.00"])

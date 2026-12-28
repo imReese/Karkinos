@@ -13,7 +13,8 @@ from datetime import datetime
 from decimal import Decimal
 
 from analytics.report import generate_report
-from backtest.engine import BacktestEngine
+from backtest.costs import RESEARCH_COST_STRESS_BPS, RESEARCH_MAX_VOLUME_PARTICIPATION
+from backtest.engine import BacktestEngine, research_execution_config
 from core.event_bus import EventBus
 from server.bootstrap import (
     build_strategy,
@@ -43,7 +44,14 @@ def main(argv: list[str] | None = None) -> None:
         metavar="CNY",
         help="按本金分别从空仓回测，省略金额时使用 1.6、5、10、20、50 万元",
     )
-    grid = parser.parse_args(argv).capital_grid
+    parser.add_argument(
+        "--slippage-bps",
+        type=int,
+        choices=[int(bp) for bp in RESEARCH_COST_STRESS_BPS],
+        help="指定单边滑点并启用研究成交量限制，本金对比默认 10 bp",
+    )
+    args = parser.parse_args(argv)
+    grid = args.capital_grid
     if grid and len(set(grid)) != len(grid):
         parser.error("本金档位不能重复")
 
@@ -75,6 +83,14 @@ def main(argv: list[str] | None = None) -> None:
 
     # DataHandler restarts on iteration. Only market inputs are shared across runs.
     capitals = (config.initial_cash,) if grid is None else grid or DEFAULT_CAPITALS
+    bps = args.slippage_bps
+    if grid is not None and bps is None:
+        bps = RESEARCH_COST_STRESS_BPS[0]
+    if bps is not None:
+        print(
+            f"单边滑点 {bps} bp，单根 K 线成交量上限 "
+            f"{RESEARCH_MAX_VOLUME_PARTICIPATION:.0%}，下一根 K 线收盘撮合"
+        )
     rows = []
     for cash in capitals:
         engine = BacktestEngine(
@@ -82,6 +98,11 @@ def main(argv: list[str] | None = None) -> None:
             instruments=runtime.instruments,
             data_handlers=data_handlers,
             initial_cash=cash,
+            execution_config=(
+                research_execution_config(slippage_bps=Decimal(bps))
+                if bps is not None
+                else None
+            ),
         )
         result = engine.run()
         print(generate_report(result))
