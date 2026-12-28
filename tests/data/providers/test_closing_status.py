@@ -379,19 +379,23 @@ def test_legacy_unscoped_session_replays_without_modifying_the_capture(evidence)
 
 
 @pytest.mark.parametrize("issue", [None, "break", "reason", "intraday", "no_close"])
-def test_full_previous_day_and_continuous_notice_need_exact_join(
-    tmp_path, monkeypatch, issue
+@pytest.mark.parametrize("elapsed", [0, 3])
+def test_adjacent_notices_need_exact_join_on_each_session(
+    tmp_path, monkeypatch, issue, elapsed
 ):
-    prior = DAY - timedelta(days=1)
+    first_day = DAY - timedelta(days=elapsed)
+    prior = first_day - timedelta(days=1)
     stamp = prior.strftime("%Y%m%d")
     previous = sse._row(
         type="LSTP", stopTime="WH", startStopDate=stamp, endStopDate=stamp
     )
     current = sse._row(
-        startStopDate=DAY.strftime("%Y%m%d"), endStopDate="", endStopReason=""
+        startStopDate=first_day.strftime("%Y%m%d"), endStopDate="", endStopReason=""
     )
     if issue == "break":
-        previous["startStopDate"] = previous["endStopDate"] = START.strftime("%Y%m%d")
+        previous["startStopDate"] = previous["endStopDate"] = (
+            prior - timedelta(days=1)
+        ).strftime("%Y%m%d")
     if issue == "reason":
         previous["stopReason"] = "其他事项"
     if issue == "intraday":
@@ -429,3 +433,28 @@ def test_full_previous_day_and_continuous_notice_need_exact_join(
     )
     assert starts == {"600000": prior}
     assert [r["symbol"] for r in rows if r.get("trade_status") == "0"] == ["600000"]
+
+
+@pytest.mark.parametrize("end", ["15:00:00", "14:59:59"])
+def test_continuous_notice_must_cover_the_entire_final_session(evidence, end):
+    objects, collect, _, notices = evidence
+    for notice in notices:
+        notice["SUSPEND_END_TIME"] = f"{DAY} {end}"
+    refs, failures, detail = collect()
+    assert not failures
+    if end == "14:59:59":
+        assert not refs
+        return
+    assert detail["closing_confirmed_count"] == 2
+    _, roster, _, _ = master._capture(objects, roster_only=True)
+    starts = {}
+    rows, _, _ = read_official_stock_master_captures(
+        objects, [*roster, *refs], trade_date=DAY, continuous_since=starts
+    )
+    assert starts == {"300001": START, "600000": START}
+    assert {r["symbol"] for r in rows if r.get("trade_status") == "0"} == set(starts)
+    for ref in refs:
+        with pytest.raises(ValueError):
+            read_official_stock_master_captures(
+                objects, [*roster, *(r for r in refs if r != ref)], trade_date=DAY
+            )

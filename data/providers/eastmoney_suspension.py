@@ -90,17 +90,20 @@ def _observations(body, day, symbols, captured_at):
             continue
         if start > opening or (end and end < close):
             observations[symbol] = "partial"
-        elif end is None or end > captured_at:
-            observations[symbol] = "open"
-            if (
-                row.get("SUSPEND_EXPIRE") == "连续停牌"
-                and start.time() == time(9, 30)
-                and row.get("SUSPEND_START_DATE") == f"{start.date()} 00:00:00"
-                and (end is None or end.date() > day)
-            ):
-                continuing[symbol] = start.date()
-        else:
-            observations[symbol] = "full"
+            continue
+        open_notice = end is None or end > captured_at
+        observations[symbol] = "open" if open_notice else "full"
+        # A continuous halt may end at today's close. Its start still needs
+        # an exchange match and both dated closing proofs for this session.
+        if (
+            row.get("SUSPEND_EXPIRE") == "连续停牌"
+            and start.time() == time(9, 30)
+            and row.get("SUSPEND_START_DATE") == f"{start.date()} 00:00:00"
+            and (
+                end is None or end == close or (end > captured_at and end.date() > day)
+            )
+        ):
+            continuing[symbol] = start.date()
     return observations, continuing
 
 

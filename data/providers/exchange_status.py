@@ -41,28 +41,30 @@ class _ExchangePage:
     all_markers: dict[str, str]
 
 
-def _adjacent_request(day):
+def _adjacent_request(day, start):
     request = sse.session_request(day)
-    request["params"]["startStopDate"] = (day - timedelta(days=1)).strftime("%Y%m%d")
+    request["params"]["startStopDate"] = start.strftime("%Y%m%d")
     return request
 
 
-def _adjacent_start(rows, day):
+def adjacent_suspension_start(rows, day):
     """An explicit full-day WH followed immediately by LXTP can form one interval."""
     if len(rows) != 2:
         return None
     prior, current = sorted(rows, key=lambda r: r["startStopDate"])
-    yesterday = day - timedelta(days=1)
+    first = datetime.strptime(current["startStopDate"], "%Y%m%d").date()
+    if first > day:
+        return None
+    previous_day = first - timedelta(days=1)
     if (
         prior["controlType"] == current["controlType"] == "TR"
         and prior["type"] == "LSTP"
         and prior["stopTime"] == "WH"
         and prior["startStopDate"]
         == prior["endStopDate"]
-        == yesterday.strftime("%Y%m%d")
+        == previous_day.strftime("%Y%m%d")
         and current["type"] == "LXTP"
         and not current["stopTime"]
-        and current["startStopDate"] == day.strftime("%Y%m%d")
         and not current["endStopDate"]
         and not current["endStopReason"]
         and prior["stopReason"]
@@ -70,7 +72,7 @@ def _adjacent_start(rows, day):
         and prior["productName"]
         and prior["productName"] == current["productName"]
     ):
-        return yesterday
+        return previous_day
     return None
 
 
@@ -79,12 +81,17 @@ def _read(store, capture, day, keys) -> _ExchangePage:
     scoped = "stock_master_symbols" in request
     if capture.provider == "sse_suspension":
         request.pop("stock_master_symbols", None)
-        adjacent = scoped and request == _adjacent_request(day)
-        if not adjacent and request != sse.session_request(day):
-            raise ValueError("stock_master_sse_status_request_invalid")
-        _, _, statuses = sse.read_sse_structured_suspension_status(
+        _, window, statuses = sse.read_sse_structured_suspension_status(
             store, capture.capture_ref, selected_instruments=keys
         )
+        adjacent = scoped and window.start_date < day
+        expected = (
+            _adjacent_request(day, window.start_date)
+            if adjacent
+            else sse.session_request(day)
+        )
+        if request != expected:
+            raise ValueError("stock_master_sse_status_request_invalid")
         body = json.loads(read_provider_raw_payload(store, capture))
         if body["pageHelp"]["pageCount"] > 1:
             raise ValueError("stock_master_sse_status_incomplete")
@@ -117,16 +124,16 @@ def _read(store, capture, day, keys) -> _ExchangePage:
             page_status = sse.page_statuses(
                 body["result"],
                 all_stocks,
-                day - timedelta(days=1) if adjacent else day,
+                window.start_date,
                 day,
                 capture.started_at,
             ).get(day, {})
         if adjacent:
             for symbol in json.loads(capture.request_json)["stock_master_symbols"]:
-                start = _adjacent_start(
+                start = adjacent_suspension_start(
                     [row for row in body["result"] if row["productCode"] == symbol], day
                 )
-                if start is None or symbol not in candidates:
+                if start != window.start_date or symbol not in candidates:
                     raise ValueError("stock_master_sse_interval_not_continuous")
                 starts[symbol] = start
         counts = Counter(row["productCode"] for row in body["result"])
@@ -365,25 +372,25 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
         )
         eligible = _matching_notices(store, check, day, admitted)
         if not eligible and not refs:
-            # Some feeds combine yesterday's full-day notice with a new
-            # continuous suspension. Require both records in one scoped page.
+            # One feed may include the preceding full-day halt in the
+            # interval. Recheck both notices even on later sessions.
             _, ongoing = read_suspensions(store, check, day, set(markers))
             adjacent = {
-                s
+                s: ongoing[s]
                 for page in admitted.values()
                 for s, start in page.continuing.items()
-                if s.startswith("6")
-                and start == day
-                and ongoing.get(s) == day - timedelta(days=1)
+                if s.startswith("6") and ongoing.get(s) == start - timedelta(days=1)
             }
             if adjacent:
                 try:
+                    # One bounded page per pass, scoped to one start date.
+                    first = max(adjacent.values())
                     joined = capture_notice(
                         store,
                         "sse_suspension",
-                        _adjacent_request(day),
+                        _adjacent_request(day, first),
                         now,
-                        symbols=adjacent,
+                        symbols={s for s, start in adjacent.items() if start == first},
                     )
                     admitted = {joined.capture_id: _read(store, joined, day, keys)}
                     eligible = _matching_notices(store, check, day, admitted)

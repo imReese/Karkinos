@@ -343,3 +343,24 @@ def test_one_roster_check_does_not_delay_another_stocks_price(tmp_path, monkeypa
     assert result["status_run_id"]
     assert calls == [(DAY, {"600001"})]
     assert result["recovered_rows"] == 1
+
+
+def test_historical_join_uses_same_start_as_verified_closing_notices(tmp_path):
+    from datetime import date
+
+    def query(req):
+        req["params"]["endStopDate"] = "20200120"
+
+    prior = sh._row(
+        type="LSTP", stopTime="WH", startStopDate="20200114", endStopDate="20200114"
+    )
+    current = sh._row(startStopDate="20200115", endStopDate="", endStopReason="")
+    objects, capture = sh._capture(
+        tmp_path, rows=[current, prior], mutate_request=query
+    )
+    _, states = read_historical_status(
+        objects, {DAY: ["600000"]}, [capture.capture_id], through="2020-01-20"
+    )
+    # This is only a possible start. A later close and every intermediate
+    # session still need to be verified by reconcile_continuations.
+    assert states[DAY, "600000"] == date(2020, 1, 14)

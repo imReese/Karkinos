@@ -20,7 +20,7 @@ from data.providers import szse_memo_suspension as szse
 from data.providers.bse import BseDailyBarProvider
 from data.providers.bse_official_activity import read_bse_official_historical_activity
 from data.providers.bse_sina_history import request_for
-from data.providers.exchange_status import capture_notice
+from data.providers.exchange_status import adjacent_suspension_start, capture_notice
 from domain.instrument import a_share_identity
 
 _MAX_PAGES = 8
@@ -102,6 +102,9 @@ def capture_historical_status(objects, sessions, *, through: date, clock=None):
 def _open_start(venue, rows, day):
     """Return only the opening date of an unambiguous, still open notice."""
     if venue == "SSE":
+        joined = adjacent_suspension_start(rows, date.fromisoformat(day))
+        if joined is not None:
+            return joined
         stamp = day.replace("-", "")
         relevant = [
             r
