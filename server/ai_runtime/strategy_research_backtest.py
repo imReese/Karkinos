@@ -217,6 +217,7 @@ class _FormulaSignalStrategy(Strategy):
                 minimum_history_rows=minimum_history_rows,
                 max_positions=self._allocation_slots,
                 max_symbol_weight=Decimal(str(self._canonical_target_weight)),
+                retain_entry_ranking=self._retain_session_decisions,
                 entry_board_policy=entry_board_policy,
                 nontrading_symbols=(
                     session_nontrading_instruments(day)

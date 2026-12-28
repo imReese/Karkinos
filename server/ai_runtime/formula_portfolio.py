@@ -23,6 +23,7 @@ from domain.research_targets import (
     FORMULA_GROSS_WEIGHT,
     FORMULA_MAX_POSITIONS,
     allocate_formula_targets,
+    rank_formula_entries,
 )
 from server.ai_runtime.formula_dsl import (
     cross_section_expression_available,
@@ -598,6 +599,7 @@ def formula_session_targets(
     minimum_history_rows: int = 120,
     entry_board_policy: Mapping[str, Any] | None = None,
     nontrading_symbols: Sequence[str] | None = None,
+    retain_entry_ranking: bool = False,
 ) -> dict[str, Any]:
     """One session decision shared by backtest, paper and account adapters."""
     held = {str(s): q for s, q in quantities.items() if q > 0}
@@ -636,6 +638,21 @@ def formula_session_targets(
             quantity,
             slippage_bps=slippage_bps,
         )
+
+    if retain_entry_ranking:
+        # An enter forecast can be board-blocked. Only rank the allocation input.
+        ranked = rank_formula_entries(
+            entries=entries, held=held, exits=exits, liquidity=liquidity
+        )
+        ranks = {symbol: rank for rank, symbol in enumerate(ranked, start=1)}
+        for forecast in forecasts:
+            name = forecast["symbol"]
+            if name in ranks:
+                forecast.update(
+                    entry_rank=ranks[name],
+                    ranking_liquidity=str(liquidity[name]),
+                    lot_size=str(lots[name]),
+                )
 
     decision = allocate_formula_targets(
         entries=entries,

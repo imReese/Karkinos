@@ -71,6 +71,23 @@ def test_more_than_40_symbols_use_global_ranking_actual_cash_and_later_fills():
     selected = strategy.session_decisions[59]["selected_entries"]
     assert selected == ["600080", "600079", "600078", "600077"]
     assert selected == reversed_strategy.session_decisions[59]["selected_entries"]
+    for replay in (strategy, reversed_strategy):
+        decision = replay.session_decisions[59]
+        ranked = sorted(decision["forecasts"], key=lambda row: row["entry_rank"])
+        assert [row["symbol"] for row in ranked] == [
+            f"600{i:03d}" for i in reversed(range(81))
+        ]
+        assert ranked[4]["entry_rank"] == 5
+        assert Decimal(ranked[4]["lot_size"]) == 100
+        assert Decimal(ranked[4]["ranking_liquidity"]) < Decimal(
+            ranked[3]["ranking_liquidity"]
+        )
+        assert decision["rejected_entries"][ranked[4]["symbol"]] == "position_limit"
+        assert all(
+            "entry_rank" not in row
+            for row in replay.session_decisions[60]["forecasts"]
+            if row["symbol"] in selected
+        )
     assert {str(fill.symbol) for fill in result.fills} == set(selected)
     assert all(
         fill.timestamp.date() > pd.Timestamp("2026-03-01").date()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
 from fractions import Fraction
 from typing import TypedDict, TypeGuard
@@ -81,6 +81,20 @@ class FormulaAllocation(TypedDict):
     rejected_entries: dict[str, str]
 
 
+def rank_formula_entries(
+    *,
+    entries: Iterable[str],
+    held: Iterable[str],
+    exits: Iterable[str],
+    liquidity: Mapping[str, Decimal],
+) -> list[str]:
+    """Order eligible entry signals before slots, purchase quotes or later fills."""
+    return sorted(
+        set(entries) - set(held) - set(exits),
+        key=lambda symbol: (-liquidity.get(symbol, Decimal(0)), symbol),
+    )
+
+
 def allocate_formula_targets(
     *,
     entries: Sequence[str],
@@ -136,9 +150,8 @@ def allocate_formula_targets(
     entry_quantities = {}
     purchase_costs = {}
     rejected = {}
-    ranked = sorted(
-        set(entries) - set(held) - set(exits),
-        key=lambda symbol: (-liquidity.get(symbol, Decimal(0)), symbol),
+    ranked = rank_formula_entries(
+        entries=entries, held=held, exits=exits, liquidity=liquidity
     )
     for symbol in ranked:
         if remaining_slots <= 0:

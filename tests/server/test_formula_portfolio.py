@@ -195,6 +195,18 @@ def test_account_entry_mask_preserves_full_forecasts_and_allows_maintenance_exit
     data = prepared({s: frame(["2026-09-17", "2026-09-18"]) for s in symbols})
     mask = freeze_entry_board_policy(None, "2026-09-18")
     result = decide(data, eligible_symbols=symbols, entry_board_policy=mask)
+    assert all("entry_rank" not in row for row in result["forecasts"])
+    retained = decide(
+        data,
+        eligible_symbols=symbols,
+        entry_board_policy=mask,
+        retain_entry_ranking=True,
+    )
+    assert {
+        row["symbol"]: row["entry_rank"]
+        for row in retained["forecasts"]
+        if "entry_rank" in row
+    } == {"600000": 1}
     assert result["selected_entries"] == ["600000"]
     assert {row["symbol"] for row in result["forecasts"]} == set(symbols)
     assert {row["action"] for row in result["forecasts"]} == {"enter"}
