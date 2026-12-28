@@ -908,11 +908,29 @@ def test_backtest_tool_uses_loaded_runtime_config_from_json(tmp_path, monkeypatc
     assert captured["instrument_type"] is InstrumentType.STOCK
 
 
+@pytest.mark.parametrize("value", ["0", "-1", "NaN", "Infinity", "0.001", "16000.00"])
+def test_backtest_grid_rejects_invalid_or_duplicate_capital(value, capsys):
+    from tools import run_backtest
+
+    with pytest.raises(SystemExit) as error:
+        run_backtest.main(["--capital-grid", "16000", value])
+    assert error.value.code == 2
+    assert "本金" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
-    "instrument_type", [InstrumentType.ETF, InstrumentType.OPEN_END_FUND]
+    ("instrument_type", "amounts", "expected"),
+    [
+        (InstrumentType.ETF, [], [16000, 50000, 100000, 200000, 500000]),
+        (
+            InstrumentType.OPEN_END_FUND,
+            ["32000.50", "9000"],
+            [Decimal("32000.50"), 9000],
+        ),
+    ],
 )
 def test_backtest_tool_preserves_fund_identity_through_real_runtime(
-    tmp_path, monkeypatch, capsys, instrument_type
+    tmp_path, monkeypatch, capsys, instrument_type, amounts, expected
 ):
     import pandas as pd
 
@@ -964,7 +982,7 @@ def test_backtest_tool_preserves_fund_identity_through_real_runtime(
 
     monkeypatch.setattr(DataManager, "get_bars", get_bars)
 
-    run_backtest.main([])
+    run_backtest.main(["--capital-grid", *amounts])
 
     assert len(consumed) == 2
     assert all(event.asset_class is AssetClass.FUND for event in consumed)
@@ -972,7 +990,15 @@ def test_backtest_tool_preserves_fund_identity_through_real_runtime(
     assert [event.close for event in consumed] == [
         Decimal(str(prices[instrument_type]))
     ] * 2
-    assert "2 根K线" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "2 根K线" in output
+    assert output.count("回测天数") == len(expected)
+    assert [
+        Decimal(line.split()[1].replace(",", ""))
+        for line in output.splitlines()
+        if line.startswith("初始资金")
+    ] == expected
+    assert config.initial_cash == Decimal("100000")
 
 
 @pytest.mark.parametrize(
