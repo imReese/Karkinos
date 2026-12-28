@@ -11,7 +11,7 @@ license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "akshare>=1.18.97",
-    "tushare>=1.4.29",
+    "tushare>=1.4.30",
     "tdxaidata==1.0.2",
     "pandas>=3.1.2",
     "numpy>=2.5.5",
@@ -20,7 +20,7 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "cryptography>=51.0.1",
     "xlrd>=2.0.2",
-    "ruff>=0.17.7",
+    "ruff>=0.17.8",
     "baostock>=0.9.4,<1",
     "pytdx>=1.72",
     "pypdf>=7.2.0,<8",
@@ -34,10 +34,10 @@ dev = [
     "pytest-xdist>=3.9.0",
     "pip-audit==2.10.1",
     "pre-commit>=4.7.0",
-    "mypy>=2.4.1",
+    "mypy>=2.5.0",
 ]
 server = [
-    "fastapi>=0.168.1",
+    "fastapi>=0.168.3",
     "uvicorn[standard]>=0.57.0",
     "aiosqlite>=0.22.1",
     "websockets>=17.4",
