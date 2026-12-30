@@ -441,8 +441,9 @@ def test_closing_checks_resolve_a_prior_continuation_after_primary_denial(
     assert not market.db.get_action_tasks_sync()
 
 
+@pytest.mark.parametrize("delisting", [False, True])
 def test_partial_recovery_rechecks_only_the_remaining_stock(
-    market, tmp_path, monkeypatch
+    market, tmp_path, monkeypatch, delisting
 ):
     import requests
 
@@ -464,6 +465,10 @@ def test_partial_recovery_rechecks_only_the_remaining_stock(
         "_observed_symbols",
         lambda *args: original(*args) - {"600001"},
     )
+    last = master.NOW.date() + timedelta(days=2)
+    second_notice = _notice("600001")
+    if delisting:
+        second_notice["SUSPEND_END_TIME"] = f"{last} 15:00:00"
     _shanghai_page(
         tmp_path,
         monkeypatch,
@@ -472,11 +477,11 @@ def test_partial_recovery_rechecks_only_the_remaining_stock(
             sse._row(
                 productCode="600001",
                 startStopDate=START.strftime("%Y%m%d"),
-                endStopDate="",
-                endStopReason="",
+                endStopDate=last.strftime("%Y%m%d") if delisting else "",
+                endStopReason="终止上市" if delisting else "",
             ),
         ],
-        [_full_day("600000"), _notice("600001")],
+        [_full_day("600000"), second_notice],
     )
 
     def timeout(request):

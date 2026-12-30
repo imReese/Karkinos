@@ -65,6 +65,7 @@ def _observations(body, day, symbols, captured_at):
         raise ValueError("eastmoney_status_page_incomplete")
     observations = {}
     continuing = {}
+    scheduled = {}
     seen = set()
     for row in rows:
         symbol = row["SECURITY_CODE"]
@@ -104,7 +105,23 @@ def _observations(body, day, symbols, captured_at):
             )
         ):
             continuing[symbol] = start.date()
-    return observations, continuing
+            if (
+                exchange == "SH"
+                and end is not None
+                and end > captured_at
+                and end.date() > day
+                and end.time() == time(15)
+            ):
+                scheduled[symbol] = (start.date(), end.date())
+        elif (
+            exchange == "SZ"
+            and row.get("SUSPEND_EXPIRE") == "停牌一天"
+            and row.get("SUSPEND_START_DATE") == f"{day} 00:00:00"
+            and start == opening
+            and end == close
+        ):
+            scheduled[symbol] = (day, day)
+    return observations, continuing, scheduled
 
 
 def read_suspensions(store, capture, day, symbols):
@@ -154,7 +171,7 @@ def compare_suspensions(store, *, day, symbols, exchange_status, clock):
     )
     detail = {"capture_id": capture.capture_id}
     try:
-        observations, _ = read_suspensions(store, capture, day, symbols)
+        observations, _, _ = read_suspensions(store, capture, day, symbols)
     except ValueError:
         return {**detail, "status": "invalid"}
     shared = observations.keys() & exchange_status.keys()

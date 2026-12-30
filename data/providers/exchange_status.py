@@ -37,8 +37,9 @@ _MAX_SHENZHEN_REQUESTS = 5
 class _ExchangePage:
     # Selected facts can explain missing bars. Other rows can only veto a page.
     selected: dict[InstrumentKey, str]
-    continuing: dict[str, date]
+    opening_starts: dict[str, date]
     all_markers: dict[str, str]
+    scheduled_ends: dict[str, date]
 
 
 def _adjacent_request(day, start):
@@ -106,9 +107,10 @@ def _read(store, capture, day, keys) -> _ExchangePage:
         raise ValueError("stock_master_status_source_invalid")
     observations = statuses.get(day, {})
     # Keep the native replay's unknown marker intact. Only an unambiguous
-    # continuous notice effective by the open may use both closing feeds.
+    # halt effective by the open may use both closing feeds.
     candidates = {k.symbol for k, v in observations.items() if v == "unknown"}
     starts = {}
+    scheduled_ends: dict[str, date] = {}
     page_status = observations
     if capture.provider == "sse_suspension":
         # Validate conflicts across the entire page, but never use unrelated
@@ -145,12 +147,18 @@ def _read(store, capture, day, keys) -> _ExchangePage:
                 and row["controlType"] == "TR"
                 and row["type"] == "LXTP"
                 and not row["stopTime"]
-                and not row["endStopDate"]
-                and not row["endStopReason"]
             ):
-                starts[symbol] = datetime.strptime(
-                    row["startStopDate"], "%Y%m%d"
-                ).date()
+                start = datetime.strptime(row["startStopDate"], "%Y%m%d").date()
+                end = row["endStopDate"]
+                if not end and not row["endStopReason"]:
+                    starts[symbol] = start
+                elif row["endStopReason"] == "终止上市" and end > day.strftime(
+                    "%Y%m%d"
+                ):
+                    # The terminal date is scheduled. Only today's close can
+                    # be proved here, never an earlier or a future session.
+                    starts[symbol] = start
+                    scheduled_ends[symbol] = datetime.strptime(end, "%Y%m%d").date()
     elif symbol in candidates:
         rows = json.loads(read_provider_raw_payload(store, capture))[0]["data"]
         if len(rows) == 1:
@@ -161,23 +169,43 @@ def _read(store, capture, day, keys) -> _ExchangePage:
                 and not row["fpkssj"]
             ):
                 starts[symbol] = date.fromisoformat(row["tpkssj"].removesuffix(" 开市"))
+            elif (
+                row["tpsj"] == "1天"
+                and row["tpkssj"] == f"{day} 开市"
+                and row["fpkssj"] == f"{day + timedelta(days=1)} 开市"
+            ):
+                # A future reopening is a plan. Only the closed session may
+                # be confirmed, and only with a separate one-day notice.
+                starts[symbol] = day
+                scheduled_ends[symbol] = day
     return _ExchangePage(
         observations,
         {s: d for s, d in starts.items() if d <= day},
         {k.symbol: v for k, v in page_status.items()},
+        scheduled_ends,
     )
 
 
-def _matching_notices(store, comparison, day, pages):
-    starts = {}
+def _matching_notices(store, comparison, day, pages) -> dict[str, date | None]:
+    """Map eligible symbols to a continuous start, or None for this close only."""
     markers = {}
     for page in pages.values():
-        starts.update(page.continuing)
         markers.update(page.all_markers)
-    records, ongoing = read_suspensions(store, comparison, day, set(markers))
+    records, ongoing, scheduled = read_suspensions(store, comparison, day, set(markers))
     if conflicting_symbols(records, markers):
         raise ValueError("stock_master_trading_status_conflict")
-    return {s for s, d in starts.items() if ongoing.get(s) == d}
+    matches: dict[str, date | None] = {}
+    for page in pages.values():
+        for symbol, start in page.opening_starts.items():
+            end = page.scheduled_ends.get(symbol)
+            if end is not None:
+                if scheduled.get(symbol) == (start, end):
+                    matches[symbol] = None
+            elif start == day and scheduled.get(symbol) == (day, day):
+                matches[symbol] = None
+            elif ongoing.get(symbol) == start:
+                matches[symbol] = start
+    return matches
 
 
 def _closing_proofs(store, day, pages, checks):
@@ -198,6 +226,7 @@ def _closing_proofs(store, day, pages, checks):
             raise ValueError("stock_master_closing_binding_invalid")
         batches[tuple(ids)].append(capture)
     confirmed = {}
+    starts = {}
     # Legacy captures supported a single unbound comparison and quote pair.
     # Resolve explicitly bound pairs before the legacy one.
     for ids in sorted(batches, reverse=True):
@@ -208,17 +237,21 @@ def _closing_proofs(store, day, pages, checks):
         comparison = comparisons.pop(match.pop())
         group = {cid: pages[cid] for cid in selected if cid in pages}
         eligible = _matching_notices(store, comparison, day, group)
-        symbols = read_closing_status(store, batches[ids], day, eligible)
+        symbols = read_closing_status(store, batches[ids], day, set(eligible))
         for symbol in symbols:
+            if eligible[symbol] is None and not ids:
+                raise ValueError("stock_master_closing_binding_invalid")
             providers = [
-                cid for cid, page in group.items() if symbol in page.continuing
+                cid for cid, page in group.items() if symbol in page.opening_starts
             ]
             if len(providers) != 1 or symbol in confirmed:
                 raise ValueError("stock_master_closing_binding_ambiguous")
             confirmed[symbol] = providers[0]
+            if eligible[symbol] is not None:
+                starts[symbol] = eligible[symbol]
     if comparisons:
         raise ValueError("stock_master_closing_pair_required")
-    return confirmed
+    return confirmed, starts
 
 
 def merge_exchange_halts(
@@ -240,7 +273,7 @@ def merge_exchange_halts(
     if len({c.request_json for c in captures}) != len(captures):
         raise ValueError("stock_master_status_observation_duplicate")
     pages = {c.capture_id: _read(store, c, day, keys) for c in captures}
-    confirmed = _closing_proofs(store, day, pages, close_checks)
+    confirmed, starts = _closing_proofs(store, day, pages, close_checks)
     halted: dict[InstrumentKey, str] = {}
     partial: set[InstrumentKey] = set()
     for cid, page in pages.items():
@@ -272,8 +305,7 @@ def merge_exchange_halts(
             )
 
     if continuous_since is not None:
-        for symbol, cid in confirmed.items():
-            continuous_since[symbol] = pages[cid].continuing[symbol]
+        continuous_since.update(starts)
 
 
 def _download(request, referer):
@@ -363,7 +395,9 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
         if conflicts.isdisjoint(page.all_markers)
     }
     refs = {cid for cid, page in admitted.items() if "0" in page.selected.values()}
-    if any(page.continuing for page in admitted.values()) and comparison["status"] in {
+    if any(page.opening_starts for page in admitted.values()) and comparison[
+        "status"
+    ] in {
         "checked",
         "conflict",
     }:
@@ -374,12 +408,14 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
         if not eligible and not refs:
             # One feed may include the preceding full-day halt in the
             # interval. Recheck both notices even on later sessions.
-            _, ongoing = read_suspensions(store, check, day, set(markers))
+            _, ongoing, _ = read_suspensions(store, check, day, set(markers))
             adjacent = {
                 s: ongoing[s]
                 for page in admitted.values()
-                for s, start in page.continuing.items()
-                if s.startswith("6") and ongoing.get(s) == start - timedelta(days=1)
+                for s, start in page.opening_starts.items()
+                if s.startswith("6")
+                and s not in page.scheduled_ends
+                and ongoing.get(s) == start - timedelta(days=1)
             }
             if adjacent:
                 try:
@@ -398,18 +434,18 @@ def capture_exchange_halts(store, *, trade_date, symbols, clock=None):
                 except (requests.RequestException, ProviderRequestDeferred, ValueError):
                     failures.add("sse_suspension")
         # Keep one bounded request per feed. Later passes see only unresolved gaps.
-        eligible = set(sorted(eligible)[:MAX_CLOSING_SYMBOLS])
-        if eligible:
+        selected = set(sorted(eligible)[:MAX_CLOSING_SYMBOLS])
+        if selected:
             notices = {
                 cid
                 for cid, page in admitted.items()
-                if not eligible.isdisjoint(page.continuing)
+                if not selected.isdisjoint(page.opening_starts)
             }
             notices.add(check.capture_id)
             closing = capture_closing_status(
-                store, day, eligible, now, notice_ids=notices
+                store, day, selected, now, notice_ids=notices
             )
-            comparison["closing_confirmed_count"] = len(eligible) if closing else 0
+            comparison["closing_confirmed_count"] = len(selected) if closing else 0
             if closing:
                 refs.update(notices, closing)
     return sorted(refs), sorted(failures), comparison

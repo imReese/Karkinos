@@ -57,7 +57,16 @@ def _notice(symbol, *, start=START):
 
 @pytest.fixture
 def evidence(tmp_path, monkeypatch, request):
-    start = getattr(request, "param", START)
+    return _market_evidence(tmp_path, monkeypatch, getattr(request, "param", START))
+
+
+def _market_evidence(
+    tmp_path, monkeypatch, start, *, scheduled=False, captured=master.NOW
+):
+    resume = f"{DAY + timedelta(days=1)} 开市" if scheduled else ""
+    notice = szse.row(
+        f"{start} 开市", resume, "1天" if scheduled else "停牌", zqdm="300001"
+    )
     params = szse_memo_suspension.session_request(DAY, "300001")["params"]
 
     def conditions(body):
@@ -65,9 +74,7 @@ def evidence(tmp_path, monkeypatch, request):
             if field["name"] in params:
                 field["defaultValue"] = params[field["name"]]
 
-    objects, sz = szse.capture(
-        tmp_path, [szse.row(f"{start} 开市", zqdm="300001")], body_change=conditions
-    )
+    objects, sz = szse.capture(tmp_path, [notice], body_change=conditions)
     _, sh = sse._capture(
         tmp_path,
         rows=[
@@ -113,7 +120,7 @@ def evidence(tmp_path, monkeypatch, request):
             objects,
             trade_date=str(DAY),
             symbols={c[2:] for c in CODES},
-            clock=lambda: master.NOW,
+            clock=lambda: captured,
         )
 
     return objects, collect, responses, notices
@@ -345,12 +352,9 @@ def test_later_closing_batch_binds_its_own_notices_without_replacing_prior_evide
             )
 
 
-def test_legacy_unscoped_session_replays_without_modifying_the_capture(evidence):
+def _unbound(objects, refs):
     from data.market.capture import capture_provider_payload
 
-    objects, collect, _, _ = evidence
-    refs, _, _ = collect()
-    _, roster, _, _ = master._capture(objects, roster_only=True)
     legacy = []
     for ref in refs:
         c = read_provider_capture(objects, objects.resolve_ref(ref))
@@ -369,6 +373,14 @@ def test_legacy_unscoped_session_replays_without_modifying_the_capture(evidence)
             completed_at=c.completed_at,
         )
         legacy.append(native.capture_id)
+    return legacy
+
+
+def test_legacy_unscoped_session_replays_without_modifying_the_capture(evidence):
+    objects, collect, _, _ = evidence
+    refs, _, _ = collect()
+    _, roster, _, _ = master._capture(objects, roster_only=True)
+    legacy = _unbound(objects, refs)
     rows, _, _ = read_official_stock_master_captures(
         objects, [*roster, *legacy], trade_date=DAY
     )
@@ -458,3 +470,189 @@ def test_continuous_notice_must_cover_the_entire_final_session(evidence, end):
             read_official_stock_master_captures(
                 objects, [*roster, *(r for r in refs if r != ref)], trade_date=DAY
             )
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_shenzhen_one_day_halt_needs_both_closes_and_has_no_history_anchor(
+    tmp_path, monkeypatch, scheduled
+):
+    objects, collect, responses, notices = _market_evidence(
+        tmp_path,
+        monkeypatch,
+        DAY,
+        scheduled=scheduled,
+        captured=master.NOW.replace(day=DAY.day, hour=10),
+    )
+    notices[1].update(SUSPEND_EXPIRE="停牌一天", SUSPEND_END_TIME=f"{DAY} 15:00:00")
+    refs, failures, details = collect()
+    assert not failures and details["closing_confirmed_count"] == 2
+    _, roster, _, _ = master._capture(objects, roster_only=True)
+    starts = {}
+    rows, _, _ = read_official_stock_master_captures(
+        objects, [*roster, *refs], trade_date=DAY, continuous_since=starts
+    )
+    assert {r["symbol"] for r in rows if r.get("trade_status") == "0"} == {
+        "300001",
+        "600000",
+    }
+    assert starts == {"600000": DAY}
+    for missing in refs:
+        with pytest.raises(ValueError):
+            read_official_stock_master_captures(
+                objects, [*roster, *(r for r in refs if r != missing)], trade_date=DAY
+            )
+    with pytest.raises(ValueError, match="closing_binding_invalid"):
+        read_official_stock_master_captures(
+            objects, [*roster, *_unbound(objects, refs)], trade_date=DAY
+        )
+    responses["sina"] = _quote("sh600000", "sina") + _quote(
+        "sz300001", "sina", {8: "1"}
+    )
+    assert not collect()[0]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"SUSPEND_EXPIRE": "连续停牌"},
+        {"SUSPEND_END_TIME": None},
+        {"SUSPEND_END_TIME": f"{DAY} 14:59:59"},
+        {"SUSPEND_START_DATE": f"{START} 00:00:00"},
+        {"SUSPEND_START_TIME": f"{DAY} 09:29:59"},
+        {"SUSPEND_START_TIME": f"{DAY} 09:30:01"},
+    ],
+)
+def test_scheduled_reopening_requires_an_exact_one_day_comparison(
+    tmp_path, monkeypatch, changes
+):
+    _, collect, _, notices = _market_evidence(
+        tmp_path,
+        monkeypatch,
+        DAY,
+        scheduled=True,
+        captured=master.NOW.replace(day=DAY.day, hour=10),
+    )
+    notices[1].update(SUSPEND_EXPIRE="停牌一天", SUSPEND_END_TIME=f"{DAY} 15:00:00")
+    notices[1].update(changes)
+    notices[0].update(SUSPEND_EXPIRE="停牌一天", SUSPEND_END_TIME=f"{DAY} 15:00:00")
+    monkeypatch.setattr(
+        closing_status, "_download", lambda req: pytest.fail("unverified notice")
+    )
+    assert not collect()[0]
+
+
+@pytest.mark.parametrize("invalid_quote", [False, True])
+def test_delisting_end_needs_the_same_notice_window_and_both_closes(
+    tmp_path, monkeypatch, invalid_quote
+):
+    last = DAY + timedelta(days=4)
+    row = sse._row(
+        startStopDate=START.strftime("%Y%m%d"),
+        endStopDate=last.strftime("%Y%m%d"),
+        endStopReason="终止上市",
+    )
+    notice = dict(_notice("600000"), SUSPEND_END_TIME=f"{last} 15:00:00")
+    objects = _shanghai_page(tmp_path, monkeypatch, [row], [notice])
+
+    def closes(request):
+        provider = "sina" if "sinajs" in request["url"] else "tencent"
+        changes = {6: "100"} if invalid_quote and provider == "tencent" else None
+        return _quote("sh600000", provider, changes)
+
+    monkeypatch.setattr(closing_status, "_download", closes)
+    refs, errors, status = capture_exchange_halts(
+        objects,
+        trade_date=str(DAY),
+        symbols={"600000"},
+        clock=lambda: master.NOW.replace(day=DAY.day, hour=10),
+    )
+    assert not errors and status["confirmed_count"] == 0
+    if invalid_quote:
+        assert not refs and status["closing_confirmed_count"] == 0
+        return
+    assert len(refs) == 4 and status["closing_confirmed_count"] == 1
+    _, roster, _, _ = master._capture(objects, roster_only=True)
+    starts = {}
+    rows, _, _ = read_official_stock_master_captures(
+        objects, [*roster, *refs], trade_date=DAY, continuous_since=starts
+    )
+    assert not starts
+    assert [r["symbol"] for r in rows if r.get("trade_status") == "0"] == ["600000"]
+    for missing in refs:
+        with pytest.raises(ValueError):
+            read_official_stock_master_captures(
+                objects, [*roster, *(r for r in refs if r != missing)], trade_date=DAY
+            )
+    with pytest.raises(ValueError, match="closing_binding_invalid"):
+        read_official_stock_master_captures(
+            objects, [*roster, *_unbound(objects, refs)], trade_date=DAY
+        )
+    with pytest.raises(ValueError):
+        read_official_stock_master_captures(
+            objects, [*roster, *refs], trade_date=DAY + timedelta(days=1)
+        )
+
+
+@pytest.mark.parametrize(
+    "exchange, portal",
+    [
+        ({"endStopReason": ""}, {}),
+        ({"endStopReason": "重要公告"}, {}),
+        ({"endStopDate": ""}, {}),
+        ({"stopTime": "AM"}, {}),
+        ({"controlType": "GB"}, {}),
+        ({"type": "LSTP"}, {}),
+        (
+            {},
+            {
+                "SUSPEND_START_TIME": f"{START - timedelta(days=1)} 09:30:00",
+                "SUSPEND_START_DATE": f"{START - timedelta(days=1)} 00:00:00",
+            },
+        ),
+        ({}, {"SUSPEND_END_TIME": None}),
+        ({}, {"SUSPEND_END_TIME": f"{DAY + timedelta(days=3)} 15:00:00"}),
+        ({}, {"SUSPEND_END_TIME": f"{DAY + timedelta(days=4)} 14:59:59"}),
+        ({}, {"SUSPEND_EXPIRE": "停牌一天"}),
+        ({}, {"SUSPEND_START_TIME": f"{START} 09:31:00"}),
+        ({}, {"SUSPEND_START_DATE": f"{DAY} 00:00:00"}),
+        (
+            {},
+            {
+                "SUSPEND_START_TIME": f"{DAY} 09:30:00",
+                "SUSPEND_START_DATE": f"{DAY} 00:00:00",
+            },
+        ),
+    ],
+)
+def test_unmatched_delisting_does_not_trigger_closing_checks(
+    tmp_path, monkeypatch, exchange, portal
+):
+    last = DAY + timedelta(days=4)
+    row = sse._row(
+        startStopDate=START.strftime("%Y%m%d"),
+        endStopDate=last.strftime("%Y%m%d"),
+        endStopReason="终止上市",
+    )
+    row.update(exchange)
+    notice = dict(_notice("600000"), SUSPEND_END_TIME=f"{last} 15:00:00")
+    notice.update(portal)
+    objects = _shanghai_page(tmp_path, monkeypatch, [row], [notice])
+    monkeypatch.setattr(
+        closing_status, "_download", lambda req: pytest.fail("unverified delisting")
+    )
+    # A dated end is not an open continuation that can be joined to an
+    # earlier one-day notice. A mismatched interval gets no second request.
+    request = requests.get
+
+    def check_day(**kwargs):
+        assert kwargs["params"]["startStopDate"] == DAY.strftime("%Y%m%d")
+        return request(**kwargs)
+
+    monkeypatch.setattr(requests, "get", check_day)
+    refs, _, _ = capture_exchange_halts(
+        objects,
+        trade_date=str(DAY),
+        symbols={"600000"},
+        clock=lambda: master.NOW.replace(day=DAY.day, hour=10),
+    )
+    assert not refs
