@@ -51,6 +51,13 @@ def _bind(source):
 
 @pytest.fixture
 def market_inputs(tmp_path, monkeypatch):
+    class PreviewClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            settled = datetime(2026, 9, 28, 9, tzinfo=timezone.utc)
+            return settled.astimezone(tz) if tz else settled.replace(tzinfo=None)
+
+    monkeypatch.setattr("server.services.research.datasets.datetime", PreviewClock)
     root = tmp_path / "research"
     db = _db(tmp_path, trading_days=DAYS)
     objects = ContentAddressedObjectStore(root / "objects")

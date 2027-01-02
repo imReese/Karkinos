@@ -9,6 +9,7 @@ import threading
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from functools import partial
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -74,6 +75,13 @@ FUTURE = datetime(2026, 9, 21, 8, 10, tzinfo=timezone.utc)
 @pytest.fixture
 def supplied(journey, monkeypatch):
     client, observations, current, _, _ = journey
+    # New services at worker admission must see the same evolving synthetic
+    # observation clock as preparation. Leave job lease timing independent.
+    monkeypatch.setattr(
+        preparation,
+        "ResearchObservationService",
+        partial(preparation.ResearchObservationService, clock=observations.clock),
+    )
     state = {"calls": [], "after_fetch": None, "partial": False, "conflict": False}
 
     class SyntheticProvider(FakeDailyProvider):

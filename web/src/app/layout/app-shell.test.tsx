@@ -137,6 +137,7 @@ function installShellStatusFetchMock({
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -867,6 +868,7 @@ test('uses full language names and fluid menu width', async () => {
 });
 
 test('shows cached quote status and valuation time from account overview', async () => {
+  vi.setSystemTime(new Date('2026-09-22T12:00:00+08:00'));
   renderShell({
     initialPath: '/portfolio',
     locale: 'zh',
@@ -936,6 +938,7 @@ test('shows cached quote status and valuation time from account overview', async
 });
 
 test('keeps compact header status read-only and provider-free', async () => {
+  vi.setSystemTime(new Date('2026-09-22T12:00:00+08:00'));
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = input.toString();
     if (url.includes('/api/portfolio/overview')) {

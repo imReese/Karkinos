@@ -2,7 +2,7 @@
 
 Synthetic prices are fixed before reservation; no market/account runtime is read.
 Provider capture, SQLite/CAS, portfolio replays and the final verifier are real.
-Only the external Account Truth readiness and valuation clock use test fixtures.
+Only the external Account Truth readiness and clocks use test fixtures.
 """
 
 from __future__ import annotations
@@ -709,6 +709,17 @@ async def test_verified_final_qualification_policy_publication_and_revocation(
         baseline_preparer=prepare_account_baseline,
         backtest_adapter=adapter,
         now=clock,
+    )
+
+    # Reopening completed evidence checks the current calendar again. Keep
+    # that clock on the synthetic qualification date, even after a year rolls.
+    class PublicationClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock().astimezone(tz) if tz else clock().replace(tzinfo=None)
+
+    monkeypatch.setattr(
+        "server.services.research.research_final_evaluation.datetime", PublicationClock
     )
     qualified = await qualification.run_once(source_run_id=run["run_id"])
     assert qualified["status"] == "completed", qualified

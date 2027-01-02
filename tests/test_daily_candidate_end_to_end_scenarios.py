@@ -1304,6 +1304,25 @@ def test_claimed_attempt_cancellation_after_window_outcome(tmp_path) -> None:
     assert strategy_task["blocking_reasons"] == ["daily_candidate_claim_unresolved"]
 
 
+def _use_valuation_clock(monkeypatch, db, instant):
+    from server.services.market.hours import get_shanghai_now
+
+    # Quote publication and read-back must describe the same synthetic session.
+    monkeypatch.setattr(
+        db._financial_facts, "_now", lambda tz=None: instant.astimezone(tz)
+    )
+
+    def session_time(now=None):
+        return get_shanghai_now(now or instant)
+
+    monkeypatch.setattr(
+        "server.projections.valuation_snapshot.get_shanghai_now", session_time
+    )
+    monkeypatch.setattr(
+        "server.projections.quote_status.get_shanghai_now", session_time
+    )
+
+
 def _setup_quote_drift_environment(
     tmp_path,
     *,
@@ -1543,6 +1562,7 @@ def test_daily_publication_recovers_across_intraday_quote_drift(
     fixed_now_sh = datetime(2026, 8, 24, 9, 38, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
     fixed_now_utc = datetime(2026, 8, 24, 1, 38, 0, tzinfo=timezone.utc)
     scanner._clock = lambda: fixed_now_sh
+    _use_valuation_clock(monkeypatch, db, fixed_now_sh)
 
     monkeypatch.setattr(
         decision_portfolio_projection,
@@ -1948,6 +1968,7 @@ def _run_sell_pipeline_control(
     fixed_now_sh = datetime(2026, 8, 24, 9, 36, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
     fixed_now_utc = datetime(2026, 8, 24, 1, 36, 0, tzinfo=timezone.utc)
     scanner._clock = lambda: fixed_now_sh
+    _use_valuation_clock(monkeypatch, db, fixed_now_sh)
     monkeypatch.setattr(
         decision_portfolio_projection,
         "get_shanghai_now",
@@ -2230,6 +2251,7 @@ def test_daily_publication_enforces_fee_inclusive_buying_power_on_quote_drift(
         scanner = env["scanner"]
         fixed_sh = datetime(2026, 8, 24, 9, 36, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
         scanner._clock = lambda: fixed_sh
+        _use_valuation_clock(monkeypatch, db, fixed_sh)
         monkeypatch.setattr(
             decision_portfolio_projection, "get_shanghai_now", lambda: fixed_sh
         )
@@ -2906,10 +2928,13 @@ def test_daily_publication_blocks_on_unhealthy_valuation(tmp_path, monkeypatch) 
     assert projected["decision"] == "no_action"
 
 
-def test_daily_publication_duplicate_attempt_is_idempotent(tmp_path) -> None:
+def test_daily_publication_duplicate_attempt_is_idempotent(
+    tmp_path, monkeypatch
+) -> None:
     """Duplicate attempts for an already completed daily decision run are idempotent."""
     env = _setup_quote_drift_environment(tmp_path)
     db = env["db"]
+    _use_valuation_clock(monkeypatch, db, env["clock_dt"])
     run_date = env["run_date"]
     decision_time = env["decision_time"]
     state = env["state"]
