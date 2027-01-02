@@ -202,7 +202,7 @@ def _stub_scheduler_dependencies(
     *,
     runtime,
     strategy_factory=None,
-    market_open: bool = True,
+    market_open: bool | None = True,
     rebuild_portfolio=None,
     fund_nav_sync=None,
     warmup_strategy=None,
@@ -229,11 +229,12 @@ def _stub_scheduler_dependencies(
     )
     if now is not None:
         monkeypatch.setattr(scheduler_module, "scheduler_now", lambda: now)
-    monkeypatch.setattr(
-        scheduler_module.TradingScheduler,
-        "_is_market_open",
-        staticmethod(lambda: market_open),
-    )
+    if market_open is not None:
+        monkeypatch.setattr(
+            scheduler_module.TradingScheduler,
+            "_is_market_open",
+            staticmethod(lambda: market_open),
+        )
     if rebuild_portfolio is not None:
         monkeypatch.setattr(
             scheduler_module,
@@ -266,6 +267,7 @@ def _run_scheduler_once(
     configure_database=None,
     observe_scheduler=None,
     instruments: dict | None = None,
+    market_open: bool | None = True,
 ) -> AppDatabase:
     from server import scheduler as scheduler_module
 
@@ -357,6 +359,7 @@ def _run_scheduler_once(
         fund_nav_sync=fund_nav_sync,
         warmup_strategy=warmup_strategy,
         now=batch_now,
+        market_open=market_open,
     )
 
     scheduler = scheduler_module.TradingScheduler(config, FakeBridge(), db=db)
@@ -2941,3 +2944,79 @@ def test_historical_backfill_uses_verified_close_and_retries_only_incomplete_ind
     assert len(calls) == 8
     assert calls[-1] == ("000001", friday, True)
     assert all(end == friday and remote for _, end, remote in calls[1:])
+
+
+def test_live_scheduler_requires_a_verified_session_and_observes_revisions(
+    tmp_path, monkeypatch
+):
+    from server.scheduler import TradingScheduler
+    from server.services.market import hours
+
+    db = AppDatabase(tmp_path / "app.db")
+    db.init_sync()
+    scheduler = TradingScheduler(_scheduler_config(), FakeBridge(), db=db)
+    here = ZoneInfo("Asia/Shanghai")
+    now = datetime(2027, 1, 1, 10, 0, tzinfo=here)
+    scheduler._scheduler_clock = lambda: now
+    localize = hours.get_shanghai_now
+    monkeypatch.setattr(
+        hours, "get_shanghai_now", lambda value=None: localize(value or now)
+    )
+    assert not scheduler.is_market_open
+    _install_verified_calendar(db, year=2026)
+    _install_verified_calendar(db, year=2027, closed_dates={"2027-01-01"})
+    assert not scheduler.is_market_open
+    now = datetime(2027, 1, 1, 13, 30, tzinfo=here)
+    assert not scheduler.is_market_open
+    now = datetime(2027, 1, 4, 1, 30, tzinfo=ZoneInfo("UTC"))
+    assert scheduler.is_market_open
+    now = datetime(2027, 1, 4, 11, 30, tzinfo=here)
+    assert not scheduler.is_market_open
+    now = datetime(2027, 1, 4, 13, 0, tzinfo=here)
+    assert scheduler.is_market_open
+    now = datetime(2027, 1, 4, 15, 0, tzinfo=here)
+    assert not scheduler.is_market_open
+
+
+@pytest.mark.parametrize("day,expected", [(1, False), (4, True)])
+def test_verified_calendar_controls_live_polling_without_suppressing_maintenance(
+    tmp_path, monkeypatch, day, expected
+):
+    from server.scheduler import TradingScheduler
+
+    stamp = datetime(2027, 1, day, 13, 20)
+    calls = []
+    for name in [
+        "_sync_fund_nav_quotes",
+        "_sync_default_market_index_quotes",
+        "_maybe_backfill_historical_bars",
+    ]:
+        monkeypatch.setattr(
+            TradingScheduler,
+            name,
+            lambda *args, key=name, **kwargs: calls.append(key),
+        )
+
+    observed = []
+    db = _run_scheduler_once(
+        monkeypatch,
+        tmp_path,
+        now=stamp,
+        market_open=None,
+        configure_database=lambda db: _install_verified_calendar(
+            db, year=2027, closed_dates={"2027-01-01"}
+        ),
+        events=[replace(_market_event("600519"), timestamp=stamp)],
+        observe_scheduler=lambda scheduler: observed.append(
+            scheduler.completed_iterations
+        ),
+    )
+    assert observed == [1]
+    assert calls == (
+        ["_sync_fund_nav_quotes", "_sync_default_market_index_quotes"]
+        if expected
+        else ["_maybe_backfill_historical_bars"]
+    )
+    assert [run["trigger"] for run in db.list_quote_fetch_runs()] == (
+        ["scheduler_poll"] if expected else []
+    )

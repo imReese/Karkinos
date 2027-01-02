@@ -31,8 +31,10 @@ from server.scheduler.post_close import SchedulerPostCloseMixin
 from server.scheduler.quote_runs import SchedulerQuoteRunMixin
 from server.scheduler.signals import handle_scheduler_signal
 from server.scheduler.values import optional_float
-from server.services.market.calendar import resolve_latest_verified_closed_trading_date
-from server.services.market.hours import is_cn_trading_session
+from server.services.market.calendar import (
+    project_market_session,
+    resolve_latest_verified_closed_trading_date,
+)
 from server.services.market.indices import default_market_index_assets
 from server.services.market.quotes import (
     build_quote_ingestion_command,
@@ -222,10 +224,10 @@ class TradingScheduler(
         with self._lock:
             self._portfolio = portfolio
 
-    @staticmethod
-    def _is_market_open() -> bool:
-        """Bug 7: 判断当前是否在 A 股交易时段内。"""
-        return is_cn_trading_session()
+    def _is_market_open(self) -> bool:
+        """Poll live quotes only in an officially verified trading session."""
+        session = project_market_session(self._db, self._scheduler_clock())
+        return session["status"] == "open"
 
     def _warmup_strategy(self, data_manager, strategy) -> None:
         """Bug 6: 用历史日线预热策略，避免前 N 个周期信号不准。
