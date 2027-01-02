@@ -172,15 +172,18 @@ class AiShadowResearchWorkerJobStore:
             raise AiShadowResearchWorkerJobRejected(
                 "research_worker_lease_seconds_invalid"
             )
+        candidates = """
+            SELECT * FROM automation_runs
+            WHERE run_type=? AND status IN ('pending', 'leased')
+            ORDER BY created_at ASC, run_id ASC
+        """
+        params = (AI_SHADOW_RESEARCH_WORKER_JOB_RUN_TYPE,)
+        # Empty polls need no writer lock. Never grant a lease from this read.
+        with self._uow.read() as reader:
+            if reader.execute(candidates + " LIMIT 1", params).fetchone() is None:
+                return None
         with self._connect(immediate=True) as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM automation_runs
-                WHERE run_type=? AND status IN ('pending', 'leased')
-                ORDER BY created_at ASC, run_id ASC
-                """,
-                (AI_SHADOW_RESEARCH_WORKER_JOB_RUN_TYPE,),
-            ).fetchall()
+            rows = conn.execute(candidates, params).fetchall()
             for raw_row in rows:
                 row = _project_row(dict(raw_row))
                 payload = row["payload"]

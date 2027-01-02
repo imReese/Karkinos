@@ -1025,3 +1025,47 @@ async def test_exhausted_verified_input_does_not_poll_until_model_cutoff(tmp_pat
     assert not AiShadowResearchJobScheduler(
         state=state, store=store
     )._should_recover_failed_job(job=row, observed_at=now + timedelta(hours=1))
+
+
+@pytest.mark.trading_safety
+def test_idle_worker_does_not_wait_for_a_writer_or_miss_a_later_job(tmp_path):
+    state, policy = _state(tmp_path)
+    path = state.require_database().path
+    store = AiShadowResearchWorkerJobStore(path)
+    now = datetime(2026, 9, 4, 18, tzinfo=SHANGHAI)
+    with sqlite3.connect(path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert store.claim_next(lease_owner="worker-a", claimed_at=now) is None
+
+    job = _enqueue_direct(state=state, policy=policy, store=store, enqueued_at=now)
+    claim = store.claim_next(lease_owner="worker-a", claimed_at=now)
+    assert claim is not None and claim["run_id"] == job["run_id"]
+    assert claim["payload"]["lease_generation"] == 1
+
+
+@pytest.mark.trading_safety
+def test_competing_workers_recheck_the_lease_after_finding_work(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    state, policy = _state(tmp_path)
+    store = AiShadowResearchWorkerJobStore(state.require_database().path)
+    now = datetime(2026, 9, 4, 18, tzinfo=SHANGHAI)
+    job = _enqueue_direct(state=state, policy=policy, store=store, enqueued_at=now)
+    ready = threading.Barrier(2, timeout=5)
+    write = store._uow.write
+
+    def both_saw_pending_job():
+        ready.wait()
+        return write()
+
+    monkeypatch.setattr(store._uow, "write", both_saw_pending_job)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(store.claim_next, lease_owner=worker, claimed_at=now)
+            for worker in ("worker-a", "worker-b")
+        ]
+        results = [f.result(timeout=10) for f in futures]
+    (winner,) = [item for item in results if item is not None]
+    assert winner["run_id"] == job["run_id"]
+    assert winner["payload"]["attempt_count"] == 1
+    assert winner["payload"]["lease_generation"] == 1
